@@ -84,6 +84,10 @@ PreviewScreen::PreviewScreen(PreviewDoc doc, Deps deps) : doc_(std::move(doc)), 
 PreviewScreen::~PreviewScreen() {
     if (shared_) *shared_->cancel = true;
     if (thread_.joinable()) thread_.join();
+    if (deps_.cache && !key_.empty()) {
+        std::error_code ec;
+        fs::remove(deps_.cache->partPath(key_), ec);
+    }
 }
 
 Rect PreviewScreen::progressRect() { return {kMargin, kHeaderH + 360, W() - 2 * kMargin, 140}; }
@@ -106,11 +110,18 @@ std::optional<PreviewEntry> PreviewScreen::ready(const PreviewDoc& doc, PreviewC
         std::ofstream out(part, std::ios::binary | std::ios::trunc);
         out << previewHtmlPage(doc.html, title, doc.baseUrl);
         if (!out) {
+            std::error_code ec;
+            fs::remove(part, ec);
             *error = "Couldn't write the page";
             return std::nullopt;
         }
     }
-    return cache.add(key, part, PreviewType::Html, title, error);
+    auto added = cache.add(key, part, PreviewType::Html, title, error);
+    if (!added) {
+        std::error_code ec;
+        fs::remove(part, ec);
+    }
+    return added;
 }
 
 std::unique_ptr<ReaderScreen> PreviewScreen::reader(const PreviewEntry& e, const PreviewDoc& doc, const Deps& deps) {
@@ -213,7 +224,10 @@ void PreviewScreen::finish(Nav& nav) {
     PreviewCache& cache = *deps_.cache;
     const std::string part = cache.partPath(key_);
     std::error_code ec;
-    if (*shared_->cancel) return;  // cancel() answered already
+    if (*shared_->cancel) {
+        fs::remove(part, ec);
+        return;  // cancel() answered already
+    }
     if (!error.empty() || !resp) {
         fs::remove(part, ec);
         return fail(error.empty() ? "The download failed" : error, nav);
@@ -231,11 +245,19 @@ void PreviewScreen::finish(Nav& nav) {
     if (type == PreviewType::Html) {  // a page: opened like a web snapshot, its links resolved against where it came from
         std::ostringstream ss;
         ss << std::ifstream(part, std::ios::binary).rdbuf();
-        std::ofstream(part, std::ios::binary | std::ios::trunc) << previewHtmlPage(ss.str(), title_, resp->url.empty() ? doc_.url : resp->url);
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        out << previewHtmlPage(ss.str(), title_, resp->url.empty() ? doc_.url : resp->url);
+        if (!out) {
+            fs::remove(part, ec);
+            return fail("Couldn't write the page", nav);
+        }
     }
     std::string err;
     auto e = cache.add(key_, part, type, title_, &err);
-    if (!e) return fail(err, nav);
+    if (!e) {
+        fs::remove(part, ec);
+        return fail(err, nav);
+    }
     open(*e, nav);
 }
 

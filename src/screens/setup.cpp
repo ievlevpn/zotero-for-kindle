@@ -77,11 +77,17 @@ Rect SetupScreen::closeRect() { return {W() - kMargin - 80, 34, 80, 96}; }
 Rect SetupScreen::connectRect() { return {kMargin, kFieldsY + kFields * kFieldStep + 20, W() - 2 * kMargin, 100}; }
 
 Config SetupScreen::config() const {
+    auto trim = [](std::string s) {
+        const size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return std::string{};
+        const size_t b = s.find_last_not_of(" \t\r\n");
+        return s.substr(a, b - a + 1);
+    };
     Config c;
-    c.userId = std::strtoll(fields_[0].text().c_str(), nullptr, 10);
-    c.apiKey = fields_[1].text();
-    c.webdavUrl = fields_[2].text();
-    c.webdavUser = fields_[3].text();
+    c.userId = std::strtoll(trim(fields_[0].text()).c_str(), nullptr, 10);
+    c.apiKey = trim(fields_[1].text());
+    c.webdavUrl = trim(fields_[2].text());
+    c.webdavUser = trim(fields_[3].text());
     c.webdavPassword = fields_[4].text();
     return c;
 }

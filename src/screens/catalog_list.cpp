@@ -69,7 +69,7 @@ void CatalogListScreen::load() {
         Row row{e.id, oneLine(e.name), "", ""};
         const std::string author = oneLine(e.author), about = oneLine(e.description);
         row.byline = author.empty() ? about : about.empty() ? author : author + " · " + about;
-        if (s) row.mark = "Installed";  // its Update is on its own page
+        if (s) row.mark = (withdrawn || !s->withdrawn.empty()) ? "Withdrawn" : "Installed";  // its Update is on its own page
         all_.push_back(std::move(row));
     }
     std::stable_sort(all_.begin(), all_.end(), [](const Row& a, const Row& b) { return folded(a.name) < folded(b.name); });
@@ -170,8 +170,12 @@ void CatalogListScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     if (!catalog_) return;
     if (checkRect().contains(g.pos)) {
-        catalog_->check(true);
-        catalog_->poll();
+        if (catalog_->busy()) {
+            wantCheck_ = true;
+        } else {
+            catalog_->check(true);
+            catalog_->poll();
+        }
         nav.damage({0, 0, W(), kTop + kLineH}, Waveform::Ui);
         return;
     }

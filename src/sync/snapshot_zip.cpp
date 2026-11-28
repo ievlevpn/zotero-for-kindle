@@ -91,8 +91,9 @@ bool installSnapshot(const AttachmentRecord& a, const std::string& zipPath, cons
         if (isSymlink(st)) return damaged("symlink " + entry);
         if (!st.m_is_supported || st.m_is_encrypted) return damaged("unsupported entry " + entry);
         if (st.m_is_directory) continue;
+        if (st.m_uncomp_size > limits.maxBytes || declared > limits.maxBytes - st.m_uncomp_size)
+            return damaged("over " + std::to_string(limits.maxBytes >> 20) + " MB unpacked");
         declared += st.m_uncomp_size;
-        if (declared > limits.maxBytes) return damaged("over " + std::to_string(limits.maxBytes >> 20) + " MB unpacked");
         files.push_back(i);
     }
     if (declared + (1u << 20) > freeBytes())

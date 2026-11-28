@@ -166,9 +166,10 @@ void CatalogService::lookUp(std::string id, int64_t everyMs) {
     }
     run(Op::LookUp, id, "", [this, entry = *e](std::string& error) {
         auto http = config_.makeHttp();
-        auto l = fetchLatest(*http, entry, config_.wallMs(), cancel_);
+        std::string why;
+        auto l = fetchLatest(*http, entry, config_.wallMs(), cancel_, &why);
         if (!l) {
-            error = "Couldn't read the plugin's latest release.";
+            error = why.empty() ? "Couldn't read the plugin's latest release." : why;
             return false;
         }
         Cache c = loadCache(config_.pluginsDir);
@@ -186,10 +187,11 @@ void CatalogService::startInstall(const std::string& id) {
     if (auto l = shown_.cache.latest.find(id); l != shown_.cache.latest.end()) cached = l->second;
     run(Op::Install, id, "Downloading…", [this, entry = *e, cached, host](std::string& error) {
         auto http = config_.makeHttp();
-        auto latest = fetchLatest(*http, entry, config_.wallMs(), cancel_);
+        std::string why;
+        auto latest = fetchLatest(*http, entry, config_.wallMs(), cancel_, &why);
         if (!latest) latest = cached;
         if (!latest) {
-            error = "Couldn't read the plugin's latest release.";
+            error = why.empty() ? "Couldn't read the plugin's latest release." : why;
             return false;
         }
         UserError err;
@@ -329,6 +331,10 @@ void CatalogService::rollBack(std::string id) { enqueue(Op::RollBack, id, "Rolli
 // Install, Update, Roll back and Remove are never dropped: one asked while another operation runs
 // waits for it (in order), its busy text showing at once.
 void CatalogService::enqueue(Op op, const std::string& id, const std::string& text) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (status_.busy == op && status_.busyId == id) return;
+    }
     for (const auto& q : queue_)
         if (q.first == op && q.second == id) return;
     queue_.emplace_back(op, id);

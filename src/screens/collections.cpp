@@ -267,7 +267,7 @@ void CollectionsScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
     }
     if (e.kind != SyncEvent::Kind::SyncFinished) return;
     onShow(nav);
-    nav.damage(contentArea(), Waveform::Quality);
+    nav.damage(sheetArea(), Waveform::Quality);
 }
 
 // ---- one collection --------------------------------------------------------------------------
@@ -289,6 +289,8 @@ Rect CollectionScreen::sortButtonRect() { return {searchRect().x - 20 - 200, 22,
 // Subcollections take kLineH, items kRowH; a page is filled greedily in that order.
 void CollectionScreen::load(Library& lib) {
     subs_ = group_ ? lib.childCollections("", group_) : lib.childCollections(entry_.collection.key);
+    const auto pins = lib.pinnedCollections();
+    for (auto& s : subs_) s.pinned = std::find(pins.begin(), pins.end(), s.collection.key) != pins.end();
     sortByName(subs_.begin(), subs_.end());
     ListQuery q;
     q.collectionKey = entry_.collection.key;  // a group's list: "", with the library
@@ -372,8 +374,8 @@ void CollectionScreen::draw(Canvas& canvas) {
     for (size_t i = 0; i < page_.size(); ++i) {
         if (page_[i].isCollection)
             drawCollectionRow(cr, rects[i], page_[i].collection.collection.name, page_[i].collection.items,
-                              page_[i].collection.hasChildren, false, keptNote(statusOf(kept_, page_[i].collection.collection.key)),
-                              page_[i].collection.kept);
+                              page_[i].collection.hasChildren, page_[i].collection.pinned,
+                              keptNote(statusOf(kept_, page_[i].collection.collection.key)), page_[i].collection.kept);
         else
             drawItemRow(cr, rects[i], page_[i].item, status_ ? status_(page_[i].item.attachmentKey) : "");
     }
@@ -538,10 +540,13 @@ void CollectionScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
         // from the library when it finished, not the whole page.
         auto rects = lineRects();
         for (size_t i = 0; i < page_.size(); ++i) {
-            if (page_[i].isCollection || (page_[i].item.attachmentKey != e.attachmentKey && page_[i].item.key != e.itemKey)) continue;
+            if (page_[i].isCollection) continue;
+            const bool matchAtt = !e.attachmentKey.empty() && page_[i].item.attachmentKey == e.attachmentKey;
+            const bool matchItem = !e.itemKey.empty() && page_[i].item.key == e.itemKey;
+            if (!matchAtt && !matchItem) continue;
             if (e.kind == SyncEvent::Kind::DownloadFinished)
                 if (auto row = nav.library().rowFor(page_[i].item.key)) page_[i].item = std::move(*row);
-            nav.damage(rects[i], Waveform::Ui);
+            nav.damage(rects[i], e.kind == SyncEvent::Kind::DownloadFinished ? Waveform::Quality : Waveform::Ui);
         }
         return;
     }

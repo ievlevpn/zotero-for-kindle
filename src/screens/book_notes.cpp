@@ -107,12 +107,18 @@ void BookNotesScreen::draw(Canvas& canvas) {
         const AnnotationRecord& a = all_[static_cast<size_t>(pager_.offset()) + k];
         drawNoteRow(cr, rects[k], a, false, authors_.count(a.key) ? authors_.at(a.key) : "", noteMarkColour(a, color_));
     }
-    drawPageIndicator(cr, {0, contentArea().y + contentArea().h - kPageIndicatorH, W(), kPageIndicatorH}, pager_.page(), pager_.pages());
+    const Rect footer{0, contentArea().y + contentArea().h - kPageIndicatorH, W(), kPageIndicatorH};
+    drawPageIndicator(cr, footer, pager_.page(), pager_.pages());
+    centredText(cr, "Hold a note to edit", {kSans, 6.5, 400, false, kTertiary}, {kMargin, footer.y, W() / 2 - kMargin, footer.h}, Align::Left);
     if (editor_) editor_->draw(cr, color_);
 }
 
 void BookNotesScreen::onGesture(const Gesture& g, Nav& nav) {
     if (editor_) {
+        // Lifting the finger (or drifting slightly) after the opening LongPress must not close the editor.
+        if (g.type == GestureType::LongPressUp || g.type == GestureType::DragStart ||
+            g.type == GestureType::DragMove || g.type == GestureType::DragEnd)
+            return;
         if (editor_->commenting() && g.type != GestureType::Tap) return;  // typing: only a tap ends it
         if (g.type == GestureType::Tap && editor_->onTap(g.pos, nav) == AnnotationEditor::Result::Open) {
             if (editor_->takeChanged()) {

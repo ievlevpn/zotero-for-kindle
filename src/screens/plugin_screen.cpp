@@ -45,6 +45,8 @@ int PluginScreen::nameReserve() const {
 
 void PluginScreen::onShow(Nav& nav) { body_.onShow(nav); }
 
+void PluginScreen::onResize(Nav& nav) { body_.reread(nav); }
+
 void PluginScreen::onTick(Nav& nav) { body_.onTick(nav); }
 
 void PluginScreen::onKey(const KeyEvent& k, Nav& nav) { body_.onKey(k, nav); }

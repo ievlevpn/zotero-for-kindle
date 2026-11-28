@@ -147,6 +147,7 @@ public:
     void applyLayout(const Layout&, Nav&);
     void turnTo(int page);
     void jumpTo(const DocPosition&);            // from Contents (menus close)
+    void jumpToToc(const TocEntry&);            // from Contents: keeps exact PDF column/slice view
     void jumpToAnnotation(const AnnotationRecord&);  // from Notes
     void closeMenus(Nav&);
     bool menusOpen() const { return menus_ != nullptr; }
@@ -222,6 +223,9 @@ public:
     bool canUndoInk() const;
     void undoInk(Nav&);
     bool penSeen() const { return penSeen_; }  // a pen was used here (the Display panel offers the choice)
+    bool penOnKindle() const { return penOnKindle_; }  // persisted: a pen has been used on this Kindle
+    static Rect noteCancelRect(Rect box);
+    static Rect noteSaveRect(Rect box);
     void commitInk();
     // commitInk, then waits (at most `timeoutMs`) until every stroke, area and note is an annotation: before
     // the book closes. Back in the menus and onClose call it; after one wait has given up, the
@@ -488,6 +492,8 @@ private:
         bool erased = false;  // a path was erased while it was being placed: place the rest again
         std::string colour = "#000000";
         uint64_t seq = 0;  // when it was written (inkSeq_): Undo takes the newest
+        int widthPx = kInkWidthPx;
+        uint64_t layoutId = 0;
     };
     std::map<uint64_t, SentInk> inkSent_;  // sent to the worker, being placed
     struct SavedInk {
@@ -495,6 +501,7 @@ private:
         int page = -1;
         std::vector<std::vector<Point>> paths;
         std::string colour = "#000000";
+        int widthPx = kInkWidthPx;
     };
     std::vector<SavedInk> inkSaved_;  // saved; drawn (and erasable) until the page comes back with it
     int64_t inkFirstMs_ = 0;          // the first pending stroke's start

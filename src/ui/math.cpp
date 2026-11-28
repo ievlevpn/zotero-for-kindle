@@ -44,7 +44,6 @@ std::string detectResDir() {
 #else
     candidates.push_back("third_party/microtex/res");
     candidates.push_back("../third_party/microtex/res");
-    candidates.push_back("/Users/ievlevpn/Playground/zotero-for-kindle/third_party/microtex/res");
 #endif
     std::error_code ec;
     for (const auto& dir : candidates) {
@@ -98,6 +97,12 @@ std::vector<Segment> scanMath(std::string_view s) {
     const size_t n = s.size();
     size_t i = 0;
     while (i < n) {
+        // Escaped backslash before delimiter: \\$ -> literal \\ followed by scanning $ normally
+        if (s[i] == '\\' && i + 1 < n && s[i + 1] == '\\') {
+            plain += "\\\\";
+            i += 2;
+            continue;
+        }
         // Escaped dollar: \$ -> literal $
         if (s[i] == '\\' && i + 1 < n && s[i + 1] == '$') {
             plain += '$';
@@ -148,6 +153,10 @@ std::vector<Segment> scanMath(std::string_view s) {
                 i = close + 2;
                 continue;
             }
+            // Unclosed $$: consume both '$' as literal text so the second '$' isn't misread as inline math.
+            plain += "$$";
+            i += 2;
+            continue;
         }
         // Inline math: $ ... $ (currency-safe: opening not followed by space, closing not preceded by space or followed by digit)
         if (s[i] == '$' && i + 1 < n && !isSpace(s[i + 1]) && s[i + 1] != '$') {
@@ -267,7 +276,7 @@ std::unique_ptr<MathGlyph> compileFormula(const std::string& latex, bool display
 
 void initMath(const std::string& resDir) {
     std::lock_guard<std::mutex> lock(mathMutex());
-    if (!resDir.empty()) {
+    if (!resDir.empty() && !gMathReady) {
         gMathResDir = resDir;
         gMathTried = false;
     }
@@ -275,9 +284,11 @@ void initMath(const std::string& resDir) {
 }
 
 bool hasMath(std::string_view utf8) {
-    if (utf8.find('$') != std::string_view::npos) return true;
-    if (utf8.find("\\(") != std::string_view::npos) return true;
-    if (utf8.find("\\[") != std::string_view::npos) return true;
+    if (utf8.find('$') == std::string_view::npos && utf8.find("\\(") == std::string_view::npos &&
+        utf8.find("\\[") == std::string_view::npos)
+        return false;
+    for (const auto& seg : scanMath(utf8))
+        if (seg.kind != Segment::Kind::Plain) return true;
     return false;
 }
 
@@ -312,7 +323,8 @@ KeptMathText::KeptMathText(std::string_view utf8, const TextStyle& style, int wi
     std::string combined;
     std::vector<ShapeSpan> shapes;
 
-    for (const auto& seg : segments) {
+    for (size_t si = 0; si < segments.size(); ++si) {
+        const auto& seg = segments[si];
         if (seg.kind == Segment::Kind::Plain) {
             combined += seg.text;
             continue;
@@ -330,7 +342,11 @@ KeptMathText::KeptMathText(std::string_view utf8, const TextStyle& style, int wi
         MathGlyph* ptr = glyph.get();
         impl_->glyphs.push_back(std::move(glyph));
         shapes.push_back({start, end, ptr});
-        if (display) combined += '\n';
+        if (display) {
+            const bool nextStartsNl = si + 1 < segments.size() && segments[si + 1].kind == Segment::Kind::Plain &&
+                                      !segments[si + 1].text.empty() && segments[si + 1].text.front() == '\n';
+            if (!nextStartsNl) combined += '\n';
+        }
     }
     // Trim trailing newline added after a terminal display equation.
     while (!combined.empty() && combined.back() == '\n' && utf8.back() != '\n') combined.pop_back();

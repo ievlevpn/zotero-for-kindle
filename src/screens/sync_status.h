@@ -17,9 +17,16 @@ namespace zk {
 class SyncStatus {
 public:
     void onEvent(const SyncEvent&, int64_t nowMs);
-    void reset() {  // a new sync service: nothing is running
+    void setFedByHook(bool on) { fedByHook_ = on; }
+    bool fedByHook() const { return fedByHook_; }
+    void reset() {  // a new account or sync service: clear every field from the previous one
         syncing_ = false;
         progress_ = {};
+        lastFinishedMs_ = -1;
+        error_.reset();
+        uploading_ = 0;
+        pushError_.reset();
+        groupProblem_.clear();
     }
     bool syncing() const { return syncing_ || uploading_ > 0; }
     bool hasError() const { return error_.has_value() || pushError_.has_value(); }
@@ -36,6 +43,7 @@ private:
     int64_t uploading_ = 0;                // changes going up now
     std::optional<UserError> pushError_;  // the last upload failed: its changes are still unsent
     std::string groupProblem_;            // the last sync: "Lab: can't sync" (My Library fine)
+    bool fedByHook_ = false;              // fed unconditionally in App's eventHook (never held when off Home)
 };
 
 // 6560 -> "6,560".

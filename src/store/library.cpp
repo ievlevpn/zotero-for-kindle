@@ -8,6 +8,8 @@
 #include <array>
 #include <filesystem>
 #include <map>
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
@@ -1540,7 +1542,8 @@ std::optional<ItemDetails> Library::details(const std::string& itemKey) {
     for (auto& c : collections()) all[c.key] = c;
     for (const auto& key : d.item.collections) {
         std::string path;
-        for (auto it = all.find(key); it != all.end(); it = all.find(it->second.parentKey)) {
+        std::set<std::string> visited;
+        for (auto it = all.find(key); it != all.end() && visited.insert(it->first).second; it = all.find(it->second.parentKey)) {
             path = path.empty() ? it->second.name : it->second.name + " › " + path;
             if (it->second.parentKey.empty()) break;
         }
@@ -1884,7 +1887,7 @@ std::vector<std::string> Library::openedItemKeys(int64_t lib, int limit) {
     return guarded([&] {
         Stmt st = db_.prepare(
             "SELECT itemKey FROM reading_state WHERE openedMs > 0 AND coalesce((SELECT lib FROM items WHERE key = "
-            "reading_state.itemKey), 0) IN (SELECT 0 UNION SELECT id FROM libraries WHERE enabled = 1 AND gone = 0) "
+            "reading_state.itemKey), 0) IN (SELECT 0 UNION SELECT id FROM libraries WHERE enabled = 1 AND gone = 0 AND keyRead = 1) "
             "AND (?1 < 0 OR coalesce((SELECT lib FROM items WHERE key = reading_state.itemKey), 0) = ?1) "
             "ORDER BY openedMs DESC LIMIT ?2");
         st.bind(1, lib).bind(2, int64_t{limit});
@@ -1993,7 +1996,7 @@ std::optional<ReadingState> Library::lastOpened() {
         Stmt st = db_.prepare(
             "SELECT itemKey, attachmentKey, openedMs, progress, location FROM reading_state WHERE openedMs > 0 "
             "AND coalesce((SELECT lib FROM items WHERE key = reading_state.itemKey), 0) IN "
-            "(SELECT 0 UNION SELECT id FROM libraries WHERE enabled = 1 AND gone = 0) "
+            "(SELECT 0 UNION SELECT id FROM libraries WHERE enabled = 1 AND gone = 0 AND keyRead = 1) "
             "AND EXISTS (SELECT 1 FROM items i WHERE i.key = reading_state.itemKey" + notTrashed("i.key") + ") "
             "AND (attachmentKey = '' OR EXISTS (SELECT 1 FROM attachments a WHERE a.key = reading_state.attachmentKey)) "
             "ORDER BY openedMs DESC LIMIT 1");
@@ -2154,9 +2157,11 @@ std::vector<AttachmentRecord> Library::downloadedAttachments() {
 }
 
 std::string newLocalKey() {
+    static std::mutex mu;
     static std::mt19937 rng{std::random_device{}()};
     static const char* alphabet = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
     std::string k(8, '2');
+    std::lock_guard<std::mutex> lock(mu);
     for (auto& c : k) c = alphabet[rng() % 33];
     return k;
 }
@@ -2267,14 +2272,16 @@ std::string Library::reapplyConflict(const std::string& key) {
     auto copy = annotation(key);
     if (!copy || !copy->conflict) return {};
     if (awaitingZoteroCopy(key)) return {};  // its original is on Zotero, not back here yet
+    if (!libraryEditable(copy->lib)) return {};  // read-only group: never delete the user's conflict copy
+    auto original = copy->conflictOf.empty() ? std::nullopt : annotation(copy->conflictOf);
+    if (original && !original->deletedHere && !annotationEditable(*original)) return {};
     auto tx = begin();
     removeObject("annotation", key);
     std::string result;
-    auto original = copy->conflictOf.empty() ? std::nullopt : annotation(copy->conflictOf);
     if (original && !original->deletedHere) {
         AnnotationRecord a = *copy;
         a.key = original->key;
-        editAnnotation(a);  // keeps the original's version, so the server's check still applies
+        if (!editAnnotation(a)) return {};  // tx rolls back on return without commit
         result = a.key;
     } else {
         result = createAnnotation(*copy);

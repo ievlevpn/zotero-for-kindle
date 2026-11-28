@@ -133,12 +133,12 @@ public:
     }
 
     void getBounds(tex::Rect& r) override {
-        int w = 0, h = 0;
-        pango_layout_get_pixel_size(layout_, &w, &h);
+        PangoRectangle logical{};
+        pango_layout_get_extents(layout_, nullptr, &logical);
         r.x = 0.f;
         r.y = -ascent_;
-        r.w = static_cast<float>(w);
-        r.h = static_cast<float>(h);
+        r.w = static_cast<float>(logical.width) / static_cast<float>(PANGO_SCALE);
+        r.h = static_cast<float>(logical.height) / static_cast<float>(PANGO_SCALE);
     }
 
     void draw(tex::Graphics2D& g2, float x, float y) override {

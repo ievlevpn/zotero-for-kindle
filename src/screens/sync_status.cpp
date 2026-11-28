@@ -25,9 +25,11 @@ void SyncStatus::onEvent(const SyncEvent& e, int64_t nowMs) {
             progress_ = e.progress;
             break;
         case SyncEvent::Kind::SyncFinished:
+            if (e.localOnly) break;  // local removal reload: not a network sync
             syncing_ = false;
             lastFinishedMs_ = nowMs;
             error_ = e.error;
+            if (!e.error) pushError_.reset();  // clean sync clears any stale pushError_ (e.g. deleted local edit)
             groupProblem_.clear();
             if (!e.report.groupErrors.empty()) {
                 const auto& first = e.report.groupErrors.front();
@@ -62,7 +64,12 @@ std::string SyncStatus::line(int64_t nowMs) const {
     if (lastFinishedMs_ < 0 || hasError()) return {};
     if (!groupProblem_.empty()) return groupProblem_;
     const int64_t minutes = (nowMs - lastFinishedMs_) / 60'000;
-    return minutes < 1 ? "Synced just now" : "Synced " + std::to_string(minutes) + " min ago";
+    if (minutes < 1) return "Synced just now";
+    if (minutes < 60) return "Synced " + std::to_string(minutes) + " min ago";
+    const int64_t hours = minutes / 60;
+    if (hours < 24) return "Synced " + std::to_string(hours) + (hours == 1 ? " hr ago" : " hrs ago");
+    const int64_t days = hours / 24;
+    return "Synced " + std::to_string(days) + (days == 1 ? " day ago" : " days ago");
 }
 
 int64_t SyncStatus::msSinceSync(int64_t nowMs) const { return lastFinishedMs_ < 0 ? INT64_MAX : nowMs - lastFinishedMs_; }

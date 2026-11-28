@@ -258,6 +258,8 @@ PageImage EpubEngine::render(int page) {
     std::lock_guard<std::recursive_mutex> lock(crengineMutex());
     PageImage img;
     if (!view_) return img;
+    const kerning_mode_t kerning = isFastFont(layout_.font) ? KERNING_MODE_HARFBUZZ : KERNING_MODE_DISABLED;
+    if (fontMan->GetKerningMode() != kerning) fontMan->SetKerningMode(kerning);
     view_->goToPage(crPage(page));
     img.width = layout_.width;
     img.height = layout_.height;

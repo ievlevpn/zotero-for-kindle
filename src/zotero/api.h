@@ -58,7 +58,8 @@ struct SettingsListing {
 };
 
 struct WriteResult {
-    std::map<int, std::string> successKeys;  // batch index -> key
+    std::map<int, std::string> successKeys;    // batch index -> key
+    std::map<int, std::string> unchangedKeys;  // batch index -> key (server already has identical content)
     std::map<int, nlohmann::json> successful;  // batch index -> the object as Zotero now has it (POST)
     std::map<int, std::string> failed;       // batch index -> message (PATCH, DELETE of one: index 0, a 400)
     std::map<int, int> failedCodes;          // batch index -> Zotero's code (e.g. 400, 412)

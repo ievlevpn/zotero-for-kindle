@@ -216,7 +216,7 @@ PluginPageScreen::Layout PluginPageScreen::place(cairo_t* cr) const {
     // "+N more" when there are others), Turn on/off.
     const int permsMin = manifest ? kLabelH + lineH(lines[0]) + (lines.size() > 1 ? kMoreH : 0) + 20 : 0;
     const bool badge = s.enabled && !oneLine(s.badge).empty();
-    const bool alarm = !s.folder.problem.empty() || s.stopped || !s.problem.empty();
+    const bool alarm = !s.folder.problem.empty() || s.stopped || !s.problem.empty() || !s.withdrawn.empty();
     const int badgeH = badge ? measureText(oneLine(s.badge), kQuiet, w, 1).height + 24 : 0;
     const int alarmH = alarm ? measureText(pluginNote(s), kAlarm, w, 2).height + 30 : 0;
 
@@ -421,16 +421,25 @@ void PluginPageScreen::onGesture(const Gesture& g, Nav& nav) {
         nav.damage(whole, Waveform::Ui);
         return;
     }
+    const auto busyOrQueued = [&] {
+        if (!catalog_) return true;
+        const auto& st = catalog_->state();
+        return (st.busy != CatalogService::Op::None && st.busyId == id_) || st.queued.count(id_) > 0;
+    };
     if (!l.update.empty() && l.update.contains(g.pos)) {
-        catalog_->update(id_);  // waits its turn behind a check
-        catalog_->poll();
-        nav.damage(whole, Waveform::Ui);
+        if (!busyOrQueued()) {
+            catalog_->update(id_);  // waits its turn behind a check
+            catalog_->poll();
+            nav.damage(whole, Waveform::Ui);
+        }
         return;
     }
     if (!l.rollBack.empty() && l.rollBack.contains(g.pos)) {
-        catalog_->rollBack(id_);
-        catalog_->poll();
-        nav.damage(whole, Waveform::Ui);
+        if (!busyOrQueued()) {
+            catalog_->rollBack(id_);
+            catalog_->poll();
+            nav.damage(whole, Waveform::Ui);
+        }
         return;
     }
     if (!l.more.empty() && l.more.contains(g.pos)) {

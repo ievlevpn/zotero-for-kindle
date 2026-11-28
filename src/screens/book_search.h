@@ -8,6 +8,7 @@
 
 #include "docs/document.h"
 #include "screens/screen.h"
+#include "ui/pager.h"
 #include "ui/text_field.h"
 
 namespace zk {
@@ -24,7 +25,7 @@ public:
     void onKey(const KeyEvent&, Nav&) override;
     void onShow(Nav&) override;
     void onTick(Nav&) override;
-    bool wantsKeyboard() const override { return true; }
+    bool wantsKeyboard() const override { return keyboardShown_; }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }  // turns with the reader
 
@@ -33,15 +34,19 @@ public:
     std::vector<Rect> hitRects() const;
     std::string emptyMessage() const;
     const std::string& query() const { return field_.text(); }
+    const Pager& pager() const { return pager_; }
 
 private:
     void leave(Nav&);
     void run(Nav&);  // searches for the field's text
+    void updatePager();
 
     ReaderScreen& reader_;
     TextField field_;
     std::vector<SearchHit> hits_;
+    Pager pager_{0, 1};
     bool searching_ = false, searched_ = false, gotResults_ = false;
+    bool keyboardShown_ = true;
     uint64_t requestId_ = 0;  // results for any other request (an earlier query, another screen) are ignored
     std::string pending_;  // the query it opened with, searched for in onShow
     int areaBottom_ = 0;  // set in onShow: the keyboard's top, or the window's bottom

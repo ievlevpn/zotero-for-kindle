@@ -622,7 +622,11 @@ int main(int argc, char** argv) {
     bool startConfirmed = !safeMode.counting;
     if (safeMode.counting) {  // ended by the system (SIGTERM, SIGINT, SIGHUP): not a crash either
         armSafeModeSignalConfirm(paths.pluginsDir);
-        for (int sig : {SIGTERM, SIGINT, SIGHUP}) std::signal(sig, safeModeEndingSignal);
+        auto onEndingSignal = +[](int sig) {
+            zk::displayEmergencyExit();
+            zk::safeModeEndingSignal(sig);
+        };
+        for (int sig : {SIGTERM, SIGINT, SIGHUP}) std::signal(sig, onEndingSignal);
     }
     const int64_t startedMs = app.nowMs();
     std::unique_ptr<PluginWatcher> pluginWatch;
@@ -682,13 +686,15 @@ int main(int argc, char** argv) {
         if (AccountSession* s = switcher.session()) s->startServices(app, pluginsOff ? nullptr : plugins.get(), pluginsListening);
     };
 
-    app.setEventHook([&flow, &updateNotice, &pluginSink, &backgroundRound, &app, &accountsUi](const SyncEvent& e, Nav& nav) {
+    status.setFedByHook(true);
+    app.setEventHook([&status, &flow, &updateNotice, &pluginSink, &backgroundRound, &app, &accountsUi](const SyncEvent& e, Nav& nav) {
+        status.onEvent(e, app.nowMs());
         flow.onSyncEvent(e, nav);
         accountsUi->onSyncEvent(e);  // when the open account last synced (the account sheet)
         forwardSyncToPlugins(e, pluginSink);
         backgroundRound.onSyncEvent(e, !app.inBackground(), app.nowMs());  // after syncFinished is queued
         updateNotice.poll(nav.device());
-        if (e.kind == SyncEvent::Kind::SyncFinished) updateNotice.onSyncFinished(nav.device(), !e.error);
+        if (e.kind == SyncEvent::Kind::SyncFinished && !e.localOnly) updateNotice.onSyncFinished(nav.device(), !e.error);
     });
     flow.setReaderFactory([&device, &lipc, readerEnv](const ItemRow& row, Nav& nav) -> std::unique_ptr<Screen> {
         auto att = nav.library().attachment(row.attachmentKey);
@@ -746,6 +752,8 @@ int main(int argc, char** argv) {
                 pluginsRunning = false;
                 pluginEvents.setRunning(false);
                 backgroundRound.abandon();
+                catalogService.cancel();
+                catalogService.wait();
                 if (AccountSession* s = switcher.session()) s->stopServices();  // the host and the sync worker (the library stays open)
                 if (plugins) plugins->stop();
                 pluginEvents.rebind(nullptr, app);  // its questions go, unanswered
@@ -771,18 +779,20 @@ int main(int argc, char** argv) {
     bool safeNotice = safeMode.automatic;
     std::string pluginsOffReason;
     if (pluginsOff)
-        pluginsOffReason = safeMode.automatic ? "Plugins are off: the app stopped while they were running. Turn on the ones you trust."
+        pluginsOffReason = safeMode.automatic ? "Plugins are off: the app stopped while they were running. Turn on the ones you trust, then restart Zotero."
                            : envFlag("ZK_NO_PLUGINS") ? "Plugins are off: ZK_NO_PLUGINS is set"
                                                       : "Plugins are off: the OFF file is in the plugins folder";
     const PluginsOff pluginsOffInfo{pluginsOffReason, [&safeNotice] { safeNotice = false; }};
     auto makeSettings = [&]() -> std::unique_ptr<Screen> {
-        return std::make_unique<SettingsScreen>(
+        auto s = std::make_unique<SettingsScreen>(
             config.value_or(Config{}), [&](Nav& nav) { nav.push(std::make_unique<AccountsScreen>(*accountsUi)); }, &updater,
             pushUpdateScreen,
             pendingUpdate,
             // Settings → Plugins: the host of the moment (none while an update installs; a failed
             // install makes a new one, so the screens ask each time instead of keeping a pointer).
             [&]() -> PluginHost* { return pluginsRunning ? plugins.get() : nullptr; }, pluginsOffInfo);
+        s->setConfigProvider([&] { return config.value_or(Config{}); });
+        return s;
     };
     auto openSettings = [&] { app.push(makeSettings()); };
     auto makeHome = [&]() {
@@ -797,7 +807,7 @@ int main(int argc, char** argv) {
         home.openUpdate = [&] {
             using Phase = Updater::Status::Phase;
             const Phase p = updater.status().phase;
-            if (p == Phase::Available || p == Phase::NotInstallable) return pushUpdateScreen(app);
+            if (p == Phase::Available || p == Phase::NotInstallable || p == Phase::Downloaded) return pushUpdateScreen(app);
             // Found before a restart: check again from Settings, which opens the update screen.
             updater.reset();
             updater.check();
@@ -840,6 +850,7 @@ int main(int argc, char** argv) {
     bool appStarted = false;
     switcher.onLeave([&] {
         backgroundRound.abandon();  // a round of the account left ends unreported
+        pluginEvents.rebind(plugins.get(), app);  // drop old account's confirms/runs and reset wokenAt_
         unbindSession();
     });
     switcher.onSetup([&] {  // the only account can't be opened: a key again, typed afresh (not the old one prefilled)
@@ -1032,6 +1043,8 @@ int main(int argc, char** argv) {
     // ...then the account: downloads cancelled, plugin host (interrupted: within 2 s), sync worker,
     // render workers, caches, library.
     watchdog.beat("closing the account");
+    catalogService.cancel();
+    catalogService.wait();
     switcher.close();
     if (plugins) plugins->stop();    // (never started with no account open)
     RenderWorker::waitForAll(3000);  // engines closed before static destructors run

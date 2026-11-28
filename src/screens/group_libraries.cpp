@@ -197,7 +197,7 @@ Rect GroupLibrariesScreen::rowRect(size_t i) const {
 
 Rect GroupLibrariesScreen::toggleRect(size_t i) const {
     const Rect r = rowRect(i);
-    if (r.empty() || rows_[i].group.gone || rows_[i].group.unreadable || rows_[i].removing) return {};
+    if (r.empty() || rows_[i].group.gone || rows_[i].group.unreadable || rows_[i].removing || rows_[i].syncing) return {};
     return {r.x + r.w - 140, r.y + 40, 140, 80};
 }
 
@@ -374,12 +374,26 @@ void GroupLibrariesScreen::onGesture(const Gesture& g, Nav& nav) {
     }
 }
 
+void GroupLibrariesScreen::onClose(Nav& nav) {
+    if (waiting_ && waiting_->reEnabled) {
+        // Leaving before "Sync first" finishes must not leave a disabled group switched back ON.
+        nav.library().setLibraryEnabled(waiting_->lib, false);
+        waiting_.reset();
+    }
+}
+
 void GroupLibrariesScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
     if (e.kind != SyncEvent::Kind::SyncFinished) return;
-    for (auto& r : rows_) r.removing = false;  // the worker's removal ends with one too
-    // Sync first: only the end of the sync it asked for (an untracked SyncControl: any sync's).
-    if (waiting_ && (waiting_->request == 0 ? e.request == 0 : e.request == waiting_->request)) afterSync(e, nav);
+    if (e.localOnly) {
+        for (auto& r : rows_)
+            if (e.libraryId == 0 || r.group.id == e.libraryId) r.removing = false;
+    } else {
+        // Sync first: only the end of the sync it asked for (an untracked SyncControl: any sync's).
+        if (waiting_ && (waiting_->request == 0 ? e.request == 0 : e.request == waiting_->request)) afterSync(e, nav);
+    }
     load(nav.library());
+    for (auto& r : rows_)
+        if (r.removing && !r.hasCopy) r.removing = false;
     nav.damage({0, kHeaderH, W(), H() - kHeaderH}, Waveform::Quality);
 }
 

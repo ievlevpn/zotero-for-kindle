@@ -523,7 +523,7 @@ JSValue fullTextNative(JSContext* c, JSValueConst, int argc, JSValueConst* argv)
     JSValue promise;
     auto work = startWork(p, &promise);
     if (JS_IsException(promise) || work->cancelled()) return promise;
-    if (!attachment) {
+    if (!attachment || !st->lib->libraryShown(attachment->lib)) {
         work->reject("There is no attachment " + key + " in the library.");
         return promise;
     }

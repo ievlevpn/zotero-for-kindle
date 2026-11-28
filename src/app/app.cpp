@@ -611,6 +611,9 @@ void App::step(int timeout_ms) {
                 log(LogLevel::Info, "background");
                 setSystemInk(false);  // a system dialog over us: no ink, and the pen is not ours
                 background_ = true;
+                gestures_.cancel();
+                fingersDown_.clear();
+                palmFingers_.clear();
                 penReset(gestures);
                 if (Screen* s = visibleTop()) {
                     caller_ = s;
@@ -629,6 +632,9 @@ void App::step(int timeout_ms) {
             case InputEvent::Kind::Foreground:
                 log(LogLevel::Info, "foreground");
                 background_ = false;
+                gestures_.cancel();
+                fingersDown_.clear();
+                palmFingers_.clear();
                 penReset(gestures);
                 // Once, with a flash: not again where the display has just done so (the Kindle's
                 // Expose after the screensaver), which would flash the whole screen twice.

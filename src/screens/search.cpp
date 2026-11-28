@@ -82,9 +82,11 @@ void SearchScreen::layout(Nav& nav) {
 }
 
 void SearchScreen::onShow(Nav& nav) {
+    list_.closeSheet();
     nav.keyboard().show();
     recent_ = nav.library().recentSearches();
     layout(nav);
+    if (!searched_.empty()) list_.refresh(nav.library());
 }
 
 void SearchScreen::search(Nav& nav) {
@@ -107,6 +109,13 @@ void SearchScreen::leave(Nav& nav) {
 }
 
 void SearchScreen::onKey(const KeyEvent& k, Nav& nav) {
+    if (list_.sheet()) {
+        if (k.code == KeyEvent::Code::Escape) {
+            list_.closeSheet();
+            nav.redrawAll(Waveform::Ui);
+        }
+        return;
+    }
     if (k.code == KeyEvent::Code::Escape) {
         leave(nav);
         return;
@@ -139,8 +148,9 @@ void SearchScreen::draw(Canvas& canvas) {
     searchIcon(cr, f.x + 54, f.y + f.h / 2.0 - 4, kTertiary);
     const bool empty = field_.text().empty();
     const std::string placeholder = scopeKey_.empty() ? "Search your library…" : "Search in " + scopeName_ + "…";
-    centredText(cr, empty ? placeholder : field_.text() + "|", {kSans, 9, 400, false, empty ? kTertiary : kInk},
-                {f.x + 96, f.y, f.w - 120, f.h}, Align::Left);
+    const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
+    if (empty) centredText(cr, placeholder, {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
+    else centredInputText(cr, field_.text() + "|", {kSans, 9, 400, false, kInk}, textBox);
     if (const Rect c = scopeRect(); !c.empty()) {  // "In: Economics ✕"
         gray(cr, kInk);
         cairo_set_line_width(cr, 3);
@@ -176,25 +186,40 @@ void SearchScreen::draw(Canvas& canvas) {
     }
     if (!searched_.empty()) {
         list_.draw(cr, areaCache_);
-        if (list_.rows().empty())
+        if (list_.rows().empty() && !list_.sheet())
             drawText(cr, emptyMessage(), {kSerif, 11, 400, false, kSecondary}, {kMargin, areaCache_.y + 120, W() - 2 * kMargin, 100},
                      2, Align::Center);
     }
 }
 
 void SearchScreen::onGesture(const Gesture& g, Nav& nav) {
+    if (list_.sheet()) {
+        list_.onGesture(g, areaCache_, nav, [&](const ItemRow& r) {
+            nav.library().rememberSearch(searched_);
+            nav.keyboard().hide();
+            if (openItem_) openItem_(r);
+        });
+        if (!list_.sheet()) {
+            nav.keyboard().show();
+            layout(nav);
+            nav.redrawAll(Waveform::Ui);
+        }
+        return;
+    }
     if (g.type == GestureType::Tap && headerBackRect().contains(g.pos) && !fieldRect().contains(g.pos)) {
         leave(nav);
         return;
     }
     if (g.type == GestureType::Tap && fieldRect().contains(g.pos)) {
         nav.keyboard().show();
+        layout(nav);
         nav.redrawAll(Waveform::Quality);
         return;
     }
     if (g.type == GestureType::Tap && scopeRect().contains(g.pos)) {  // ✕: the whole library
         scopeKey_.clear();
         scopeName_.clear();
+        list_.closeSheet();
         if (!searched_.empty()) search(nav);
         layout(nav);
         nav.damage({0, 0, W(), H()}, Waveform::Quality);
@@ -218,11 +243,18 @@ void SearchScreen::onGesture(const Gesture& g, Nav& nav) {
                 return;
             }
     }
+    if (searched_.empty()) return;
+    const bool hadSheet = list_.sheet() != nullptr;
     list_.onGesture(g, areaCache_, nav, [&](const ItemRow& r) {
         nav.library().rememberSearch(searched_);
         nav.keyboard().hide();
         if (openItem_) openItem_(r);
     });
+    if (!hadSheet && list_.sheet()) {
+        nav.keyboard().hide();
+        areaCache_ = {0, top() + kGapH, W(), H() - (top() + kGapH)};
+        nav.redrawAll(Waveform::Ui);
+    }
 }
 
 }  // namespace zk

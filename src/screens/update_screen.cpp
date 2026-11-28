@@ -53,10 +53,13 @@ void UpdateScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     const Updater::Status s = updater_.status();
     fillRect(cr, {0, 0, W(), H()}, 255);
-    drawHeader(cr, "Software update", true);
+    const bool installing = s.phase == Phase::Downloaded || s.phase == Phase::Installing ||
+                            s.phase == Phase::ReadyToRestart || s.mustRestart;
+    drawHeader(cr, "Software update", !installing);
     const TextStyle title{kSans, 11, 700}, sub{kSans, 7.5, 400, false, kSecondary}, body{kSerif, 8, 400};
     const int w = W() - 2 * kMargin;
     const std::string version = s.release.version.str();
+    const std::string availHeading = s.release.version == Version{} ? "A newer version is available" : "Version " + version + " is available";
     std::string heading, line, text = s.release.notes;
     switch (s.phase) {
         case Phase::Downloading:
@@ -75,12 +78,12 @@ void UpdateScreen::draw(Canvas& canvas) {
             text = s.error.message;
             break;
         case Phase::NotInstallable:
-            heading = "Version " + version + " is available";
+            heading = availHeading;
             text = "This release can't be installed from the app. See github.com/ievlevpn/zotero-for-kindle.\n\n" +
                    s.release.notes;
             break;
         default:
-            heading = "Version " + version + " is available";
+            heading = availHeading;
             line = mb(s.release.zipSize, false) + " MB";
             break;
     }

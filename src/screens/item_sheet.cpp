@@ -132,9 +132,11 @@ void ItemSheet::draw(cairo_t* cr, Rect area) const {
     if (!details_.abstract.empty() && abstractBottom - y > 60)
         drawText(cr, details_.abstract, body, {x, y, w, abstractBottom - y}, kAbstractLines);
 
+    const bool canOpen = f && isReadableType(f->attachment.contentType) &&
+                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url";
     drawButton(cr, readRect(area), row_.read ? "Mark as unread" : "Mark as read", false);
     drawButton(cr, openRect(area), "Open", true);
-    if (!f) {  // nothing to open: greyed out
+    if (!canOpen) {  // nothing readable to open: greyed out
         const Rect o = openRect(area);
         cairo_save(cr);
         cairo_rectangle(cr, o.x, o.y, o.w, o.h);
@@ -150,13 +152,16 @@ ItemSheet::Action ItemSheet::onGesture(const Gesture& g, Rect area, Nav& nav) {
     if (g.type != GestureType::Tap) return Action::None;
     if (!sheetRect(area).contains(g.pos)) return Action::Close;
     const ItemDetails::File* f = file();
-    if (openRect(area).contains(g.pos)) return f ? Action::Open : Action::None;
+    const bool canOpen = f && isReadableType(f->attachment.contentType) &&
+                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url";
+    if (openRect(area).contains(g.pos)) return canOpen ? Action::Open : Action::None;
     if (moreRect(area).contains(g.pos)) return Action::More;
+    const std::string attKey = row_.exactFile ? row_.attachmentKey : "";
     if (readRect(area).contains(g.pos)) {
         nav.library().markRead(row_.key, !row_.read);
         plugins::itemMarked(nav.plugins(), nav.library(), row_.key, !row_.read);
         nav.sync().pushSoon();
-        if (auto fresh = nav.library().rowFor(row_.key)) row_ = std::move(*fresh);
+        if (auto fresh = nav.library().rowFor(row_.key, attKey)) row_ = std::move(*fresh);
         confirmRemove_ = false;
         return Action::Changed;
     }
@@ -169,7 +174,7 @@ ItemSheet::Action ItemSheet::onGesture(const Gesture& g, Rect area, Nav& nav) {
         confirmRemove_ = false;
         nav.library().removeDownload(f->attachment.key);
         if (auto fresh = nav.library().details(row_.key)) details_ = std::move(*fresh);
-        if (auto fresh = nav.library().rowFor(row_.key)) row_ = std::move(*fresh);
+        if (auto fresh = nav.library().rowFor(row_.key, attKey)) row_ = std::move(*fresh);
         return Action::Changed;
     }
     if (confirmRemove_) {  // anywhere else on the sheet: never mind

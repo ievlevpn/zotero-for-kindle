@@ -24,6 +24,7 @@ ItemList ItemList::forQuery(ListQuery q) {
 }
 
 void ItemList::setSource(Fetch f, Count c, Library& lib, Sections s) {
+    sheet_.reset();
     fetch_ = std::move(f);
     count_ = std::move(c);
     sectionsOf_ = std::move(s);

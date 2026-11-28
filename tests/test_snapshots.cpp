@@ -238,7 +238,7 @@ TEST_CASE("snapshots: a selection on a web page is its words, with nothing to pl
     REQUIRE(sel);
     CHECK_FALSE(sel->text.empty());
     CHECK_FALSE(sel->rects.empty());
-    CHECK(sel->position.empty());
+    CHECK(sel->position.find("\"CrengineRange\"") != std::string::npos);
     CHECK_FALSE(sel->roundTrips);
 }
 

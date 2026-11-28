@@ -14,6 +14,7 @@
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace zk {
@@ -205,13 +206,27 @@ bool addAccount(const Paths& paths, int64_t userId, const std::string& name) {
     return writeAccounts(paths.accountsFile(), st);
 }
 
-bool removeAccount(const Paths& paths, int64_t userId) {
+bool removeAccount(const Paths& paths, int64_t userId, bool asyncDelete) {
     auto st = readAccounts(paths.accountsFile());
     if (!st || userId <= 0) return false;
     const std::string root = accountPaths(paths, userId).root;
     const std::string aside = paths.accountsRoot + "/.removing-" + std::to_string(userId);
     std::error_code ec;
-    fs::remove_all(aside, ec);  // an earlier removal cut short
+    if (fs::exists(aside, ec)) {
+        // Rename any stale .removing dir aside cleanly or remove it; in async mode don't block UI.
+        const std::string stale = aside + "-" + std::to_string(std::time(nullptr));
+        fs::rename(aside, stale, ec);
+        if (!ec && asyncDelete) {
+            std::thread([stale] {
+                std::error_code e2;
+                fs::remove_all(stale, e2);
+            }).detach();
+        } else {
+            ec.clear();
+            fs::remove_all(aside, ec);
+        }
+    }
+    ec.clear();
     if (fs::exists(root, ec)) {
         fs::rename(root, aside, ec);
         if (ec) {
@@ -233,9 +248,19 @@ bool removeAccount(const Paths& paths, int64_t userId) {
     if (!fs::remove(paths.credentialsFile(userId), ec) && ec)
         log(LogLevel::Warn, "accounts: credentials of %lld not deleted: %s", static_cast<long long>(userId), ec.message().c_str());
     forgetOldConfig(paths, userId);
-    ec.clear();
-    fs::remove_all(aside, ec);
-    if (ec) log(LogLevel::Warn, "accounts: %s not deleted entirely: %s", aside.c_str(), ec.message().c_str());
+    if (asyncDelete) {
+        // Delete large FAT32 account folders off the UI thread so StallWatchdog (15 s) cannot fire;
+        // startup's finishRemovals() cleans up .removing-* if the app exits first.
+        std::thread([aside] {
+            std::error_code e2;
+            fs::remove_all(aside, e2);
+            if (e2) log(LogLevel::Warn, "accounts: %s not deleted entirely: %s", aside.c_str(), e2.message().c_str());
+        }).detach();
+    } else {
+        ec.clear();
+        fs::remove_all(aside, ec);
+        if (ec) log(LogLevel::Warn, "accounts: %s not deleted entirely: %s", aside.c_str(), ec.message().c_str());
+    }
     log(LogLevel::Info, "accounts: %lld removed from this Kindle", static_cast<long long>(userId));
     return true;
 }

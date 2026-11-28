@@ -42,7 +42,9 @@ public:
     static Rect sliderHitRect();
     static Rect pageLabelRect();  // "Page 12 of 300", above the slider's right end
     // A touch going down here drags at once (the app asks): the slider follows the finger.
-    bool dragsFrom(Point at) const { return !picker_ && sliderHitRect().contains(at); }
+    bool dragsFrom(Point at) const {
+        return !picker_ && (sliderHitRect().contains(at) || (lightOpen_ && lightSliderRect().contains(at)));
+    }
     static constexpr int kDragFrameMs = 100;  // the slider redraws at most ~10 times a second
     // 0 Contents, 1 Notes, 2 Display, 3 Light, 4 Sync, 5 Mark area, 6 Add note (PDF), 7 Save (Preview), of `count`.
     static Rect buttonRect(int i, int count = 5);
@@ -104,6 +106,7 @@ private:
     bool dragBehind_ = false;       // it moved since: redrawn once kDragFrameMs have passed
     void showDrag(Nav&);
     bool lightOpen_ = false;
+    bool lightDragging_ = false;
     bool displayOpen_ = false;
     std::optional<size_t> picker_;  // the font pop-up's page
     // A page of the pop-up: its fonts, fonts()[from, to).

@@ -35,6 +35,7 @@ public:
     void onGesture(const Gesture&, Nav&) override;
     void onKey(const KeyEvent&, Nav&) override;
     void onShow(Nav&) override;
+    void onResize(Nav&) override;
     void onTick(Nav&) override;
     void onClose(Nav&) override;
     bool wantsKeyboard() const override { return body_.wantsKeyboard(); }

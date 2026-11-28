@@ -41,25 +41,29 @@ HttpResponse RateLimiter::send(Http& http, const HttpRequest& req, const std::fu
         return r;
     };
     for (int attempt = 0;; ++attempt) {
-        if (backoffS_ > kMaxRateWaitS) {
+        const auto now = std::chrono::steady_clock::now();
+        int remainingS = 0;
+        if (backoffUntil_ > now) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(backoffUntil_ - now).count();
+            remainingS = static_cast<int>((ms + 999) / 1000);
+        }
+        backoffUntil_ = {};
+        if (remainingS > kMaxRateWaitS) {
             HttpResponse busy;
             busy.status = 429;
-            busy.headers["retry-after"] = std::to_string(backoffS_);
-            const int wait = backoffS_;
-            backoffS_ = 0;
-            return giveUp(busy, wait);
+            busy.headers["retry-after"] = std::to_string(remainingS);
+            return giveUp(busy, remainingS);
         }
-        if (backoffS_ > 0) {
-            const int wait = backoffS_;
-            backoffS_ = 0;
-            if (!sleeper_(wait)) return stopped();
+        if (remainingS > 0) {
+            if (!sleeper_(remainingS)) return stopped();
         }
         HttpResponse r = http.send(req);
-        backoffS_ = headerInt(r, "backoff");
+        const int backoffS = headerInt(r, "backoff");
+        if (backoffS > 0) backoffUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(backoffS);
         const bool busy = r.curlCode == 0 && (r.status == 429 || (r.status == 503 && r.headers.count("retry-after")));
         if (!busy) return r;
-        const int wait = std::max(headerInt(r, "retry-after", 60), backoffS_);
-        backoffS_ = 0;  // waited out with the retry, not again before it
+        const int wait = std::max(headerInt(r, "retry-after", 60), backoffS);
+        backoffUntil_ = {};  // waited out with the retry, not again before it
         if (wait > kMaxRateWaitS || attempt >= kMaxRateLimitRetries) return giveUp(r, wait);
         if (onWait) onWait(r);
         if (!sleeper_(wait)) return stopped();

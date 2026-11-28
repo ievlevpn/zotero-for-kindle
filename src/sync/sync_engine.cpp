@@ -463,9 +463,12 @@ void SyncEngine::apply(const json& obj, SyncReport& rep) {
                 if (old->md5 == incoming.md5) {
                     incoming.localPath = old->localPath;
                     incoming.state = old->state;
-                } else if (!old->md5.empty()) {
-                    // The file was replaced: positions are never carried over automatically.
-                    rep.conflicts += conflictUnsynced(key);
+                } else {
+                    if (!old->localPath.empty()) lib_.removeDownload(key);  // don't orphan replaced files on disk
+                    if (!old->md5.empty()) {
+                        // The file was replaced: positions are never carried over automatically.
+                        rep.conflicts += conflictUnsynced(key);
+                    }
                 }
             }
             lib_.upsertAttachment(incoming);
@@ -1148,8 +1151,8 @@ bool SyncEngine::pushOnce(SyncReport& rep, bool& preconditionFailed) {
             return false;
         }
         auto tx = lib_.begin();
-        for (const auto& [index, key] : res->successKeys) {
-            if (index < 0 || static_cast<size_t>(index) >= end - i) continue;
+        auto markUploaded = [&](int index, const std::string& key, bool updateVersion) {
+            if (index < 0 || static_cast<size_t>(index) >= end - i) return;
             const AnnotationRecord& sent = pending[i + index];
             // The reader may have changed or deleted it while the upload was on its way (its
             // own connection): only what was sent is marked sent.
@@ -1157,18 +1160,20 @@ bool SyncEngine::pushOnce(SyncReport& rep, bool& preconditionFailed) {
             if (sent.key != key) lib_.removeObject("annotation", sent.key);
             AnnotationRecord a = now ? *now : sent;
             a.key = key;
-            a.version = res->libraryVersion;
+            if (updateVersion && res->libraryVersion > 0) a.version = res->libraryVersion;
             if (!now) {
                 a.deletedHere = a.dirty = true;  // deleted meanwhile: it exists on Zotero now, so send a DELETE
             } else {
                 a.dirty = a.deletedHere || !sameContent(*now, sent);
             }
             lib_.upsertAnnotation(a);
-            lib_.setObjectVersion(key, res->libraryVersion);
+            if (updateVersion && res->libraryVersion > 0) lib_.setObjectVersion(key, res->libraryVersion);
             ++rep.annotations;
-        }
+        };
+        for (const auto& [index, key] : res->successKeys) markUploaded(index, key, true);
+        for (const auto& [index, key] : res->unchangedKeys) markUploaded(index, key, false);
         // Our write was the only change since the version we sent (otherwise: 412).
-        lib_.setLibraryVersion(libId_, res->libraryVersion);
+        if (res->libraryVersion > 0) lib_.setLibraryVersion(libId_, res->libraryVersion);
         // Objects Zotero refused: a 412 means it changed there — fetch it, so the usual rule
         // (Zotero's copy wins, ours becomes a conflict) applies; anything else would fail
         // forever, so it stays on the Kindle only, with the reason in the report.

@@ -29,6 +29,13 @@ std::vector<Gesture> GestureRecognizer::feed(const TouchEvent& e) {
         return out;
     }
     if (e.id != finger_) return out;
+    if (e.type == TouchEvent::Type::Down) {  // recovered after a dropped Up event
+        state_ = State::Pressed;
+        dragging_ = dragAtOnce_;
+        start_ = e.pos;
+        start_ms_ = e.t_ms;
+        return out;
+    }
     const int finger = finger_;
     const int64_t downMs = start_ms_;
 

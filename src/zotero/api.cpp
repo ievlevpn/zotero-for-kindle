@@ -286,6 +286,9 @@ std::optional<WriteResult> ZoteroApi::createItems(const json& array, int64_t ifU
     if (j.contains("success") && j["success"].is_object())
         for (auto it = j["success"].begin(); it != j["success"].end(); ++it)
             if (it.value().is_string()) out.successKeys[index(it.key())] = it.value().get<std::string>();
+    if (j.contains("unchanged") && j["unchanged"].is_object())
+        for (auto it = j["unchanged"].begin(); it != j["unchanged"].end(); ++it)
+            if (it.value().is_string()) out.unchangedKeys[index(it.key())] = it.value().get<std::string>();
     if (j.contains("successful") && j["successful"].is_object())
         for (auto it = j["successful"].begin(); it != j["successful"].end(); ++it)
             if (it.value().is_object()) out.successful[index(it.key())] = it.value();

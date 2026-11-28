@@ -30,8 +30,9 @@ void RemoveAccountScreen::load() {
 void RemoveAccountScreen::onShow(Nav&) { load(); }
 
 std::string RemoveAccountScreen::removeLabel() const {
-    return "Remove " + accountName(account_) + " and delete " +
-           (account_.measuring ? std::string("…") : sizeText(std::max<int64_t>(account_.bytes, 0)));
+    if (account_.measuring) return "Remove " + accountName(account_) + " and delete …";
+    if (account_.locked || account_.bytes < 0) return "Remove " + accountName(account_) + " and delete its data";
+    return "Remove " + accountName(account_) + " and delete " + sizeText(account_.bytes);
 }
 
 std::string RemoveAccountScreen::unsentLine() const {

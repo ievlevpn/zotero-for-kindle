@@ -70,7 +70,18 @@ Rect SettingsScreen::homeRect() const {
     return {kMargin, r.home - r.rule, W() - 2 * kMargin, r.about - r.home};
 }
 
-std::string SettingsScreen::pluginsLine() const { return pluginsSummary(plugins_ ? plugins_() : nullptr); }
+std::string SettingsScreen::pluginsLine() const {
+    if (!pluginsOff_.reason.empty())
+        return pluginsOff_.reason.find("stopped") != std::string::npos ? "Off (safe mode)" : "Off";
+    return pluginsSummary(plugins_ ? plugins_() : nullptr);
+}
+
+bool SettingsScreen::hasReadyUpdate() const {
+    if (!updater_ || !openUpdate_) return false;
+    using Phase = Updater::Status::Phase;
+    const Phase p = updater_->status().phase;
+    return p == Phase::Available || p == Phase::NotInstallable || p == Phase::Downloaded;
+}
 
 Rect SettingsScreen::groupsRect() const {
     return {kMargin, rows(homeRow_).webDav - rows(homeRow_).rule, W() - 2 * kMargin, rows(homeRow_).readTag - rows(homeRow_).webDav};
@@ -154,6 +165,7 @@ void SettingsScreen::loadHome(Nav& nav) {
 }
 
 void SettingsScreen::onShow(Nav& nav) {
+    if (configFn_) config_ = configFn_();
     load(nav);
     loadHome(nav);
     pluginsDot_ = nav.catalog() && nav.catalog()->updatesWaiting() > 0;
@@ -245,7 +257,7 @@ void SettingsScreen::draw(Canvas& canvas) {
 
     drawText(cr, "Zotero for Kindle", label, {kMargin, rows(homeRow_).about, w - 460, 50}, 1);
     drawText(cr, updateLine(), value, aboutTextRect(), 2);
-    drawButton(cr, updateRect(), checking_ ? "Checking…" : "Check for updates", false);
+    drawButton(cr, updateRect(), checking_ ? "Checking…" : hasReadyUpdate() ? "View update" : "Check for updates", false);
 }
 
 void SettingsScreen::onTick(Nav& nav) {
@@ -283,6 +295,10 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     if (updateRect().contains(g.pos)) {
         if (!updater_ || checking_) return;
+        if (hasReadyUpdate()) {
+            openUpdate_(nav);
+            return;
+        }
         updateResult_.clear();
         updater_->reset();
         updater_->check();

@@ -177,6 +177,13 @@ Rect PluginsScreen::turnAllOffRect() const {
     return {};
 }
 
+Rect PluginsScreen::restartRect() const {
+    if (off_.reason.find("restart") == std::string::npos) return {};
+    for (const auto& s : plugins_)
+        if (s.enabled) return {W() - kMargin - 300, kTop + 18, 300, 80};
+    return {};
+}
+
 void PluginsScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     fillRect(cr, {0, 0, W(), H()}, 255);
@@ -187,7 +194,10 @@ void PluginsScreen::draw(Canvas& canvas) {
         loud{kSans, 7, 500};
     const int w = W() - 2 * kMargin;
     if (!off_.reason.empty()) {
-        drawText(cr, off_.reason, loud, {kMargin, kTop + 14, w, kOffLineH - 20}, 2);
+        const Rect rr = restartRect();
+        const int textW = rr.empty() ? w : rr.x - kMargin - 20;
+        drawText(cr, off_.reason, loud, {kMargin, kTop + 14, textW, kOffLineH - 20}, 2);
+        if (!rr.empty()) drawButton(cr, rr, "Restart Zotero", true);
         hRule(cr, kTop + kOffLineH - 4, kMargin, W() - kMargin);
     }
     if (const Rect u = updateAllRect(); !u.empty()) {
@@ -204,8 +214,9 @@ void PluginsScreen::draw(Canvas& canvas) {
         return;
     }
     if (plugins_.empty()) {
-        drawText(cr, "No plugins installed. To add one, connect the Kindle by USB and copy the plugin's folder into "
-                     "zotero/plugins.",
+        drawText(cr,
+                 catalog_ ? "No plugins installed. Tap Get plugins above, or copy a plugin's folder into zotero/plugins over USB."
+                          : "No plugins installed. To add one, connect the Kindle by USB and copy the plugin's folder into zotero/plugins.",
                  quiet, {kMargin, top() + 20, w, 160}, 3);
         return;
     }
@@ -238,6 +249,10 @@ void PluginsScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     PluginHost* host = host_ ? host_() : nullptr;
     if (!host) return;
+    if (const Rect rr = restartRect(); !rr.empty() && rr.contains(g.pos)) {
+        nav.restart();
+        return;
+    }
     if (const Rect u = updateAllRect(); !u.empty() && u.contains(g.pos)) {
         catalog_->updateAll();
         catalog_->poll();

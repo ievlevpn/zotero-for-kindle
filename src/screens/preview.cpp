@@ -190,6 +190,10 @@ void PreviewCache::load() {
             continue;
         entries_.push_back(std::move(p));
     }
+    // Sweep stale .part files left by interrupted preview downloads on startup.
+    for (const auto& f : fs::directory_iterator(dir_, ec)) {
+        if (f.path().filename().string().ends_with(".part")) fs::remove(f.path(), ec);
+    }
 }
 
 void PreviewCache::save() const {

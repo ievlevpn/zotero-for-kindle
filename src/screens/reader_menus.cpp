@@ -71,50 +71,73 @@ Rect ReaderMenus::cell(int kind) const {
 Rect ReaderMenus::lightPanelRect() { return {0, H() - kPanelH - kLightH, W(), kLightH}; }
 Rect ReaderMenus::lightSliderRect() { return {kMargin + 120, H() - kPanelH - kLightH + 50, W() - 2 * kMargin - 240, 70}; }
 
-// The Color row shows on color panels where the taller panel still leaves the top bar clear (not
-// in landscape on a PW5-sized screen): turned off there, color is turned on again in portrait.
-bool ReaderMenus::colorRowShown() { return metrics().colorPanel && H() - kPanelH - kDisplayH - kColorRowH >= kTopH; }
-int ReaderMenus::displayH() { return kDisplayH + (colorRowShown() ? kColorRowH : 0); }
+// Display panel layout: exact 580 (+110 Color) geometry whenever it clears the top bar;
+// compacts row height/step cleanly in landscape on shorter screens so rows never overlap the top bar
+// and Color stays available on color panels.
+namespace {
+struct DisplayLayout {
+    int padTop = 24, rowH = 90, step = 110, rows = 5, totalH = kDisplayH;
+};
+
+DisplayLayout displayLayout() {
+    const int rows = metrics().colorPanel ? 6 : 5;
+    const int fullH = kDisplayH + (metrics().colorPanel ? kColorRowH : 0);
+    if (H() - kPanelH - fullH >= kTopH) return {24, 90, 110, rows, fullH};
+    const int avail = std::max(rows * 72 + 24, H() - kPanelH - kTopH);
+    const int step = std::min(110, (avail - 24) / rows);
+    const int rowH = std::max(58, step - 14);
+    const int padTop = std::max(10, (avail - rows * step + (step - rowH)) / 2);
+    const int totalH = std::min(fullH, avail);
+    return {padTop, rowH, step, rows, totalH};
+}
+int displayRowY(int row) {
+    const DisplayLayout dl = displayLayout();
+    return H() - kPanelH - dl.totalH + dl.padTop + row * dl.step;
+}
+}  // namespace
+
+bool ReaderMenus::colorRowShown() { return metrics().colorPanel; }
+int ReaderMenus::displayH() { return displayLayout().totalH; }
 Rect ReaderMenus::displayPanelRect() { return {0, H() - kPanelH - displayH(), W(), displayH()}; }
-Rect ReaderMenus::fontRowRect() { return {kMargin, H() - kPanelH - displayH() + 24, W() - 2 * kMargin, 90}; }
-Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, H() - kPanelH - displayH() + 134, 160, 90}; }
-Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, H() - kPanelH - displayH() + 134, 160, 90}; }
+Rect ReaderMenus::fontRowRect() { return {kMargin, displayRowY(0), W() - 2 * kMargin, displayLayout().rowH}; }
+Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, displayRowY(1), 160, displayLayout().rowH}; }
+Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, displayRowY(1), 160, displayLayout().rowH}; }
 Rect ReaderMenus::marginRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 4;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 244, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::pdfViewRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 244, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::orientationRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 464, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(4), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::colorRect(int i) {
     if (!colorRowShown()) return {};
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 574, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(5), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::spacingRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 354, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout().rowH};
 }
 
 bool ReaderMenus::showsTextOptions() const { return reader_.type() != DocType::Pdf; }
-bool ReaderMenus::showsPenOptions() const { return reader_.type() == DocType::Pdf && reader_.penSeen(); }
+bool ReaderMenus::showsPenOptions() const { return reader_.type() == DocType::Pdf && (reader_.penSeen() || reader_.penOnKindle()); }
 // PDF: in the row EPUB uses for the text size.
 Rect ReaderMenus::penWidthRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 134, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(1), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::penButtonRect(int i) {  // PDF: in the row EPUB uses for the font
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 24, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(0), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::penRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, H() - kPanelH - displayH() + 354, w - 12, 90};
+    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout().rowH};
 }
 
 namespace {
@@ -370,47 +393,47 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
     const TextStyle label{kSans, 8, 500};
     if (showsTextOptions()) {
         const Rect fr = fontRowRect();
-        centredText(cr, "Font", label, {kMargin, fr.y, 220, 90}, Align::Left);
+        centredText(cr, "Font", label, {kMargin, fr.y, 220, fr.h}, Align::Left);
         gray(cr, 170);
         roundedRect(cr, fr.x + 240 + 1.5, fr.y + 1.5, fr.w - 240 - 3, fr.h - 3, 14);
         cairo_set_line_width(cr, 3);
         cairo_stroke(cr);
         centredText(cr, l.font, {l.font.c_str(), 8.5, 400}, {fr.x + 270, fr.y, fr.w - 240 - 120, fr.h}, Align::Left);
         centredText(cr, "›", {kSans, 14, 400}, {fr.x + fr.w - 80, fr.y, 60, fr.h});
-        centredText(cr, "Size", label, {kMargin, sizeMinusRect().y, 220, 90}, Align::Left);
+        centredText(cr, "Size", label, {kMargin, sizeMinusRect().y, 220, sizeMinusRect().h}, Align::Left);
         drawButton(cr, sizeMinusRect(), "A−", false);
         drawButton(cr, sizePlusRect(), "A+", false);
         char size[16];
         std::snprintf(size, sizeof size, "%.1f pt", l.sizePt);
-        centredText(cr, size, {kSans, 8.5, 400}, {sizeMinusRect().x + 160, sizeMinusRect().y, sizePlusRect().x - sizeMinusRect().x - 160, 90});
-        centredText(cr, "Spacing", label, {kMargin, spacingRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, size, {kSans, 8.5, 400}, {sizeMinusRect().x + 160, sizeMinusRect().y, sizePlusRect().x - sizeMinusRect().x - 160, sizeMinusRect().h});
+        centredText(cr, "Spacing", label, {kMargin, spacingRect(0).y, 220, spacingRect(0).h}, Align::Left);
         for (int i = 0; i < 3; ++i)
             drawButton(cr, spacingRect(i), std::to_string(kSpacings[i]) + "%", l.lineSpacingPct == kSpacings[i]);
     }
     if (showsTextOptions()) {
-        centredText(cr, "Margins", label, {kMargin, marginRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "Margins", label, {kMargin, marginRect(0).y, 220, marginRect(0).h}, Align::Left);
         for (int i = 0; i < 4; ++i) drawButton(cr, marginRect(i), kMarginNames[i], l.marginLevel == i);
     } else {
-        centredText(cr, "View", label, {kMargin, pdfViewRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "View", label, {kMargin, pdfViewRect(0).y, 220, pdfViewRect(0).h}, Align::Left);
         const int view = l.columnView ? 2 : l.trimMargins ? 1 : 0;
         const char* names[] = {"Page", "Trim", "Columns"};
         for (int i = 0; i < 3; ++i) drawButton(cr, pdfViewRect(i), names[i], view == i);
     }
     if (showsPenOptions()) {  // PDF: in the row EPUB uses for spacing
-        centredText(cr, "Pen", label, {kMargin, penRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "Pen", label, {kMargin, penRect(0).y, 220, penRect(0).h}, Align::Left);
         for (int i = 0; i < 2; ++i) drawButton(cr, penRect(i), i ? "Tap" : "Write", reader_.penWrites() == (i == 0));
         static const char* widths[] = {"Thin", "Medium", "Thick"};
-        centredText(cr, "Thickness", label, {kMargin, penWidthRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "Thickness", label, {kMargin, penWidthRect(0).y, 220, penWidthRect(0).h}, Align::Left);
         for (int i = 0; i < 3; ++i) drawButton(cr, penWidthRect(i), widths[i], reader_.penWidth() == i);
-        centredText(cr, "Button", label, {kMargin, penButtonRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "Side button", label, {kMargin, penButtonRect(0).y, 220, penButtonRect(0).h}, Align::Left);
         for (int i = 0; i < 2; ++i)
             drawButton(cr, penButtonRect(i), i ? "Highlight" : "Select", reader_.penButtonHighlights() == (i == 1));
     }
-    centredText(cr, "Orientation", label, {kMargin, orientationRect(0).y, 220, 90}, Align::Left);
+    centredText(cr, "Orientation", label, {kMargin, orientationRect(0).y, 220, orientationRect(0).h}, Align::Left);
     for (int i = 0; i < 2; ++i) drawButton(cr, orientationRect(i), i ? "Landscape" : "Portrait", landscape_ == (i == 1));
     if (reader_.landscape() && showsTextOptions()) drawButton(cr, orientationRect(2), "Two columns", reader_.twoColumns());
     if (colorRowShown()) {
-        centredText(cr, "Color", label, {kMargin, colorRect(0).y, 220, 90}, Align::Left);
+        centredText(cr, "Color", label, {kMargin, colorRect(0).y, 220, colorRect(0).h}, Align::Left);
         for (int i = 0; i < 2; ++i) drawButton(cr, colorRect(i), i ? "Off" : "On", colorOn_ == (i == 0));
     }
 }
@@ -461,7 +484,7 @@ void ReaderMenus::setLight(int x, Nav& nav) {
 
 void ReaderMenus::openContents(Nav& nav) {
     ReaderScreen* r = &reader_;
-    auto contents = std::make_unique<ContentsScreen>(reader_.toc(), reader_.page(), [r](const TocEntry& t) { r->jumpTo(t.pos); });
+    auto contents = std::make_unique<ContentsScreen>(reader_.toc(), reader_.page(), [r](const TocEntry& t) { r->jumpToToc(t); });
     contents->setBookmarks(reader_.bookmarks());
     contents->setPageNumbers([r](int page) { return r->shownPage(page); });
     contents->setGoTo([r](Nav& n) {
@@ -503,11 +526,24 @@ void ReaderMenus::onTick(Nav& nav) {
 
 void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
     if (g.type == GestureType::DragStart) {  // the app drags at once from the slider (dragsFrom)
-        if (picker_ || !sliderHitRect().contains(g.start)) return;
+        if (picker_) return;
+        if (lightOpen_ && lightSliderRect().contains(g.start)) {
+            lightDragging_ = true;
+            setLight(g.pos.x, nav);
+            return;
+        }
+        if (!sliderHitRect().contains(g.start)) return;
         dragPage_ = sliderPage(g.pos.x);
         return showDrag(nav);
     }
     if (g.type == GestureType::DragMove) {
+        if (lightDragging_) {
+            const int prev = light_;
+            const Rect s = lightSliderRect();
+            const int next = static_cast<int>(std::lround(std::clamp(static_cast<double>(g.pos.x - s.x) / s.w, 0.0, 1.0) * kMaxLight));
+            if (next != prev) setLight(g.pos.x, nav);
+            return;
+        }
         if (!dragPage_) return;
         const int page = sliderPage(g.pos.x);
         if (page == *dragPage_) return;
@@ -518,6 +554,11 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         return;
     }
     if (g.type == GestureType::DragEnd) {
+        if (lightDragging_) {
+            lightDragging_ = false;
+            setLight(g.pos.x, nav);
+            return;
+        }
         if (!dragPage_) return;
         const int page = sliderPage(g.pos.x);
         dragPage_.reset();
@@ -530,6 +571,7 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
     }
     if (g.type != GestureType::Tap) return;
     if (picker_) return onPickerTap(g.pos, nav);  // over everything: a tap outside only closes it
+    if (displayOpen_ && onDisplayTap(g.pos, nav)) return;
     if (backRect().contains(g.pos)) {
         reader_.flushInk(nav);  // handwriting becomes annotations first, so the sync sends them
         if (reader_.preview()) {
@@ -560,7 +602,6 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         frames();
         return;
     }
-    if (displayOpen_ && onDisplayTap(g.pos, nav)) return;
     if (cell(3).contains(g.pos)) {
         lightOpen_ = !lightOpen_;
         if (displayOpen_) nav.damage(displayPanelRect(), Waveform::Quality);

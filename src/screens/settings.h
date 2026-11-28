@@ -32,6 +32,7 @@ public:
                    std::function<void(Nav&)> openUpdate = nullptr,
                    std::function<std::optional<std::string>()> pendingUpdate = nullptr, PluginHostFn plugins = nullptr,
                    PluginsOff pluginsOff = {});
+    void setConfigProvider(std::function<Config()> fn) { configFn_ = std::move(fn); }
     void draw(Canvas&) override;
     void onGesture(const Gesture&, Nav&) override;
     void onSyncEvent(const SyncEvent&, Nav&) override;
@@ -68,7 +69,9 @@ public:
 private:
     void load(Nav&);
     void loadHome(Nav&);
+    bool hasReadyUpdate() const;
     Config config_;
+    std::function<Config()> configFn_;
     std::function<void(Nav&)> changeAccount_;
     Updater* updater_ = nullptr;
     std::function<void(Nav&)> openUpdate_;

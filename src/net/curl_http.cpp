@@ -204,14 +204,15 @@ HttpResponse CurlHttp::send(const HttpRequest& req) {
     curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers);
 
     const auto t0 = std::chrono::steady_clock::now();
-    if (ipv4Only_) curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    const bool ipv4Only = t0 < ipv4OnlyUntil_;
+    curl_easy_setopt(h, CURLOPT_IPRESOLVE, ipv4Only ? CURL_IPRESOLVE_V4 : CURL_IPRESOLVE_WHATEVER);
     CURLcode rc = curl_easy_perform(h);
-    if (rc != CURLE_OK && !ipv4Only_ && resolveTimedOut(rc, errbuf)) {
+    if (rc != CURLE_OK && !ipv4Only && resolveTimedOut(rc, errbuf)) {
         // Some routers drop or delay the answer to the IPv6 (AAAA) question that goes out beside
-        // the IPv4 one, and the lookup waits out its retries. Ask for IPv4 only from now on; once
-        // again here, unless the caller's whole-transfer limit is in force (nothing was sent yet).
-        ipv4Only_ = true;
-        log(LogLevel::Warn, "http: looking up %s timed out; asking for IPv4 addresses only from now on",
+        // the IPv4 one, and the lookup waits out its retries. Ask for IPv4 only temporarily (5 min)
+        // so IPv6-only networks recover cleanly after a transient wake-up timeout.
+        ipv4OnlyUntil_ = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        log(LogLevel::Warn, "http: looking up %s timed out; preferring IPv4 addresses for 5 minutes",
             hostOf(req.url).c_str());
         if (req.timeoutMs == 0 && !(req.cancel && *req.cancel)) {
             errbuf[0] = 0;

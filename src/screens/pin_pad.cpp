@@ -78,7 +78,8 @@ Rect PinPadScreen::anotherRect() const {
 }
 
 bool PinPadScreen::canGoBack() const {
-    return deps_.back || (stage_ == Stage::Forgot && !deps_.keyOnly) || stage_ == Stage::TypeKey || stage_ == Stage::Reset;
+    return deps_.back || (stage_ == Stage::Forgot && !deps_.keyOnly) || stage_ == Stage::TypeKey || stage_ == Stage::Reset ||
+           (fromReset_ && (stage_ == Stage::Choose || stage_ == Stage::Confirm));
 }
 // Top right, where Home has it: a lock with no ‹ (on wake, or the only account at startup) still
 // lets Zotero be closed. Closing passes no lock: the next start asks the PIN again.
@@ -145,7 +146,8 @@ void PinPadScreen::refreshWait(Nav& nav) {
         const int64_t s = (left + 999) / 1000;
         if (s != waitShownS_) {
             waitShownS_ = s;
-            message_ = "Wrong PIN. Try again in " + waitText(left);
+            const bool keyStage = deps_.keyOnly || stage_ == Stage::Forgot || stage_ == Stage::TypeKey;
+            message_ = (keyStage ? "Too many tries. Try again in " : "Wrong PIN. Try again in ") + waitText(left);
             messageIsError_ = true;
             nav.redrawAll(Waveform::Ui);
         }
@@ -176,7 +178,6 @@ void PinPadScreen::onTick(Nav& nav) {
         deps_.pins->keyProved(deps_.userId);
         return keyAccepted(nav);
     }
-    // Not this user's, or no answer: the wrong try counted already stands.
     message_ = kNotThisAccount;
     if (const int64_t wait = deps_.pins->waitMs(deps_.userId); wait > 0) message_ += ". Try again in " + waitText(wait);
     messageIsError_ = true;
@@ -318,6 +319,15 @@ void PinPadScreen::onGesture(const Gesture& g, Nav& nav) {
                 }
                 return to(Stage::Enter, nav);
             case Stage::Reset: return to(Stage::Enter, nav);
+            case Stage::Choose:
+            case Stage::Confirm:
+                if (fromReset_) {
+                    fromReset_ = false;
+                    purpose_ = Purpose::Unlock;
+                    return to(Stage::Reset, nav);
+                }
+                if (deps_.back) deps_.back(nav);
+                return;
             case Stage::TypeKey: return to(Stage::Forgot, nav);
             default:
                 if (deps_.back) deps_.back(nav);
@@ -353,6 +363,7 @@ void PinPadScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     if (stage_ == Stage::Reset) {
         if (newPinRect().contains(g.pos)) {
+            fromReset_ = true;
             purpose_ = Purpose::Set;  // then done: unlocked with the new PIN
             return to(Stage::Choose, nav);
         }

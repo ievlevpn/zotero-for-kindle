@@ -218,7 +218,7 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
         y += 44;
         if (bottom - y > 50) drawText(cr, details_.abstract, body, {x, y, w, bottom - y}, 1000);
     }
-    if (!details_.files.empty() && open_) drawButton(cr, openRect(), "Open", true);
+    if (readables > 0 && open_) drawButton(cr, openRect(), "Open", true);
     drawPageIndicator(cr, pageIndicatorRect(), page_, pages_);
     if (result_) result_->draw(cr);
 }
@@ -245,7 +245,11 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
         nav.pop();
         return;
     }
-    if (!details_.files.empty() && open_ && openRect().contains(g.pos)) {
+    const bool hasReadable = std::any_of(details_.files.begin(), details_.files.end(), [](const ItemDetails::File& f) {
+        return isReadableType(f.attachment.contentType) && f.attachment.linkMode != "linked_file" &&
+               f.attachment.linkMode != "linked_url";
+    });
+    if (hasReadable && open_ && openRect().contains(g.pos)) {
         open_(row_);
         return;
     }

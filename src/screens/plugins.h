@@ -49,6 +49,7 @@ public:
     Rect toggleRect(int row) const;  // on a row of this page; empty for one that can't be turned on
     std::string note(int row) const;  // that row's second line
     Rect turnAllOffRect() const;      // empty when none is on
+    Rect restartRect() const;         // safe mode with at least one plugin re-enabled
     int page() const { return pager_.page(); }
     // With the catalog (Nav::catalog): "Update all (n)" at the top when updates wait, and "Get
     // plugins" the last row (empty when not on this page).

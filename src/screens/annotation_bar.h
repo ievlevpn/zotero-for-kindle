@@ -189,6 +189,8 @@ public:
     Rect confirmRect(int i) const;  // 0 Delete, 1 Cancel
     static Rect commentRect();                // above the device's keyboard (when lipc says nothing)
     static Rect commentRectAbove(Rect keyboard);  // above this keyboard; commentRect() if it is empty
+    static Rect commentCancelRect(Rect box);
+    static Rect commentSaveRect(Rect box);
 
     // True once since the last call if the annotation changed (the page's highlights need redoing).
     bool takeChanged();

@@ -59,6 +59,16 @@ bool isTailnetHost(const std::string& host) {
 std::string hostOf(const std::string& url) {
     size_t start = url.find("://");
     start = start == std::string::npos ? 0 : start + 3;
+    // Strip userinfo (user:pass@) within authority.
+    const size_t authEnd = url.find_first_of("/?#", start);
+    const size_t at = url.find('@', start);
+    if (at != std::string::npos && (authEnd == std::string::npos || at < authEnd)) start = at + 1;
+    // IPv6 literal: [::1]:8080 -> [::1]
+    if (start < url.size() && url[start] == '[') {
+        const size_t close = url.find(']', start);
+        if (close != std::string::npos && (authEnd == std::string::npos || close < authEnd))
+            return url.substr(start, close - start + 1);
+    }
     size_t end = url.find_first_of(":/?#", start);
     return url.substr(start, end == std::string::npos ? std::string::npos : end - start);
 }
@@ -67,6 +77,9 @@ UserError classify(const HttpResponse& r, const NetState& net, const std::string
                    const std::string& method) {
     if (r.curlCode == kBlockedByGuard)
         return make(ErrorKind::Blocked, "That change was blocked to protect your library.", r.curlError);
+
+    if (r.curlCode == 42 /* CURLE_ABORTED_BY_CALLBACK */)
+        return make(ErrorKind::Cancelled, "Cancelled.", "curl 42: " + r.curlError);
 
     if (r.curlCode != 0) {
         const std::string details = "curl " + std::to_string(r.curlCode) + ": " + r.curlError;
@@ -90,7 +103,8 @@ UserError classify(const HttpResponse& r, const NetState& net, const std::string
     if (s == 429 || (s == 503 && r.headers.count("retry-after")))
         return make(ErrorKind::RateLimited, rateLimitMessage(static_cast<int64_t>(retryAt(r)) * 1000), details);
     if (zotero) {
-        if (s == 401 || s == 403) {
+        if (s == 401) return make(ErrorKind::ApiKeyRejected, "Zotero rejected the API key.", details);
+        if (s == 403) {
             const bool write = method != "GET" && method != "HEAD";
             return write ? make(ErrorKind::ApiKeyNoWrite, "This API key can't write to your library.", details)
                          : make(ErrorKind::ApiKeyRejected, "Zotero rejected the API key.", details);
@@ -99,6 +113,7 @@ UserError classify(const HttpResponse& r, const NetState& net, const std::string
         return make(ErrorKind::Other, "Zotero refused the request (" + std::to_string(s) + ").", details);
     }
     if (s == 401) return make(ErrorKind::WebDavLogin, "Wrong WebDAV user or password.", details);
+    if (s == 403) return make(ErrorKind::WebDavLogin, host + " refused access (403). Check your WebDAV credentials or permissions.", details);
     if (s == 404)
         return make(ErrorKind::NotOnServer, "This file isn't on the server yet — sync it from Zotero on your computer.", details);
     if (s == 507) return make(ErrorKind::Other, host + " is out of space.", details);

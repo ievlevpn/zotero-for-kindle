@@ -33,6 +33,31 @@ void centredText(cairo_t* cr, const std::string& s, const TextStyle& st, Rect bo
     drawText(cr, s, st, {box.x, box.y + (box.h - m.height) / 2, box.w, m.height + 4}, 1, a);
 }
 
+void centredInputText(cairo_t* cr, const std::string& s, const TextStyle& st, Rect box) {
+    if (s.empty() || box.w <= 0) return;
+    const TextResult full = measureText(s, st, 20000, 1);
+    if (full.width <= box.w) {
+        centredText(cr, s, st, box, Align::Left);
+        return;
+    }
+    cairo_save(cr);
+    cairo_rectangle(cr, box.x, box.y, box.w, box.h);
+    cairo_clip(cr);
+    drawText(cr, s, st, {box.x + box.w - full.width, box.y + (box.h - full.height) / 2, full.width + 8, full.height + 4}, 1,
+             Align::Left);
+    cairo_restore(cr);
+}
+
+void checkIcon(cairo_t* cr, double cx, double cy, uint8_t g) {
+    cairo_save(cr);
+    iconPen(cr, g);
+    cairo_move_to(cr, cx - 14, cy + 1);
+    cairo_line_to(cr, cx - 4, cy + 11);
+    cairo_line_to(cr, cx + 15, cy - 11);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
 void searchIcon(cairo_t* cr, double cx, double cy, uint8_t g) {
     gray(cr, g);
     cairo_set_line_width(cr, 5);

@@ -93,7 +93,7 @@ bool addAccount(const Paths&, int64_t userId, const std::string& name);
 // half-deleted library), then its entry and its credentials go, then the folder is deleted.
 // `active` moves to the first account left (0: none). The account must not be open. A config.json
 // of the layout before accounts naming that user goes too (forgetOldConfig).
-bool removeAccount(const Paths&, int64_t userId);
+bool removeAccount(const Paths&, int64_t userId, bool asyncDelete = false);
 // Deletes <configDir>/config.json when it names `userId` (a key of the layout before accounts, or
 // one a first Setup wrote): an account's key is kept only in its credentials file.
 void forgetOldConfig(const Paths&, int64_t userId);

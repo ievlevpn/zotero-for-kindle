@@ -266,8 +266,13 @@ JSValue stSlotStart(JSContext* c, JSValueConst, int, JSValueConst*) {
     PluginCtx& p = ctxOf(c);
     JSValue promise;
     auto work = startWork(p, &promise);
+    if (JS_IsException(promise)) return JS_EXCEPTION;
     stateOf(p).slots[work->id()] = work;
     JSValue pair = JS_NewArray(c);
+    if (JS_IsException(pair)) {
+        JS_FreeValue(c, promise);
+        return JS_EXCEPTION;
+    }
     JS_SetPropertyUint32(c, pair, 0, JS_NewInt64(c, static_cast<int64_t>(work->id())));
     JS_SetPropertyUint32(c, pair, 1, promise);
     return pair;

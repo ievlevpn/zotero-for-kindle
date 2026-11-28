@@ -7,6 +7,7 @@
 
 #include "net/http.h"
 
+#include <chrono>
 #include <functional>
 
 namespace zk {
@@ -29,7 +30,7 @@ public:
 private:
     std::function<bool(int)> sleeper_;
     std::function<void(int)> onGiveUp_;
-    int backoffS_ = 0;
+    std::chrono::steady_clock::time_point backoffUntil_{};
 };
 
 }  // namespace zk

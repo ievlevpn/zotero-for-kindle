@@ -4,6 +4,7 @@
 
 #include <sys/socket.h>
 
+#include <chrono>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -72,7 +73,7 @@ private:
     std::string caBundle_;
     void* handle_ = nullptr;  // CURL*
     std::mutex mutex_;
-    bool ipv4Only_ = false;   // set once a lookup timed out: from then on only IPv4 addresses are asked for
+    std::chrono::steady_clock::time_point ipv4OnlyUntil_{};  // temporary IPv4 fallback after DNS timeout
 };
 
 // curl's error for a lookup that ran out of time (curl 28, "Resolving timed out after N milliseconds").

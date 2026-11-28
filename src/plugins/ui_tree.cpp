@@ -334,6 +334,7 @@ struct Parser {
             case K::Card: {
                 Block c = card(o, where);
                 c.kind = K::Card;
+                widthOf(o, where, c);
                 return c;
             }
             case K::Deck: {

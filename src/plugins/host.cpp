@@ -628,7 +628,7 @@ struct PluginHost::Impl {
         startCall(p, CallKind::Load, "loading " + f.manifest->main, deps.handlerBudgetMs, false,
                   [&] {
                       p.cx.evalModule(source, f.manifest->main, &p.run->mainJs);
-                      return js::Value();
+                      return p.run->mainJs;
                   },
                   !afresh);
         if (p.run->loadFailed) {
@@ -878,6 +878,7 @@ struct PluginHost::Impl {
     void failCall(PluginCtx& p, Call& c, const js::JsError& e) {
         const std::string text = capitalised(c.what) + " failed: " + describeError(e);
         const bool quiet = c.kind == CallKind::Cleanup;
+        withdrawAsks(p, c.id);
         if (c.kind == CallKind::Background && e.network && !stopping && uncounted[p.manifest.id] < kMaxUncounted) {
             ++uncounted[p.manifest.id];
             // The connection was lost under the task and the task let that very error escape: not
@@ -995,6 +996,7 @@ struct PluginHost::Impl {
                 JSValue e = newLimitError(p, d.limit, d.text);
                 if (JS_IsException(e)) e = JS_GetException(c);
                 p.cx.call(d.work.reject, {js::Value(c, e)});
+                if (p.rt.deadlineHit() || p.rt.memoryLimitHit() || p.rt.poolLimitHit()) break;
             }
             doomed.clear();
         });
@@ -1693,6 +1695,8 @@ struct PluginHost::Impl {
             std::lock_guard<std::mutex> lock(mu);
             folders = std::move(fresh);
         }
+        ++version;
+        wakeUi();
         for (const auto& f : foldersCopy())
             if (std::count(reloadNow.begin(), reloadNow.end(), f.dir) && f.problem.empty() && f.manifest && state.enabled(f.dir)) {
                 load(f);
@@ -2025,7 +2029,17 @@ void PluginHost::start() {
     pthread_attr_setstacksize(&attr, 4u << 20);
     h.threadRunning = pthread_create(&h.thread, &attr, threadMain, &h) == 0;
     pthread_attr_destroy(&attr);
-    if (h.threadRunning && h.deps.loadEagerly) h.post([](Impl& h) { h.reload(nullptr); });
+    if (h.threadRunning && h.deps.loadEagerly)
+        h.post([](Impl& h) {
+            auto fresh = scanPlugins(h.deps.pluginsDir, h.deps.appVersion);
+            {
+                std::lock_guard<std::mutex> lock(h.mu);
+                h.folders = std::move(fresh);
+            }
+            h.activate();
+            ++h.version;
+            wakeUi();
+        });
 }
 
 void PluginHost::start(const PluginAccount& account) {
@@ -2303,9 +2317,11 @@ bool PluginHost::hold(const std::string& id, int timeoutMs) {
         h.logs.erase(id);  // reopened in its new folder
         done->set_value();
     });
-    // Until it is unloaded, the host stops (nothing runs after that), or the time is up.
-    for (int waited = 0; waited < timeoutMs; waited += 50)
-        if (stopped.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready || h.stopping) return true;
+    // Until it is unloaded, the host stops (abort: caller must not swap mid-shutdown), or the time is up.
+    for (int waited = 0; waited < timeoutMs; waited += 50) {
+        if (stopped.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) return true;
+        if (h.stopping) return false;
+    }
     return false;
 }
 
@@ -2317,12 +2333,25 @@ void PluginHost::release(const std::string& id) {
     }
     ++h.version;
     if (h.threadRunning) {
-        h.post([id](Impl& h) { h.reload(&id); });
+        auto done = std::make_shared<std::promise<void>>();
+        auto reloaded = done->get_future();
+        if (h.inbox->post([id, done](Impl& h) {
+                h.reload(&id);
+                done->set_value();
+            })) {
+            for (int waited = 0; waited < 5000; waited += 50) {
+                if (reloaded.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready || h.stopping) break;
+            }
+        }
         return;
     }
     auto fresh = scanPlugins(h.deps.pluginsDir, h.deps.appVersion);  // no plugin thread to do it
-    std::lock_guard<std::mutex> lock(h.mu);
-    h.folders = std::move(fresh);
+    {
+        std::lock_guard<std::mutex> lock(h.mu);
+        h.folders = std::move(fresh);
+    }
+    ++h.version;
+    wakeUi();
 }
 
 void PluginHost::setWithdrawn(std::map<std::string, std::string> withdrawn) {

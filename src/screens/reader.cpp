@@ -416,7 +416,10 @@ void ReaderScreen::readLibrary(Nav& nav) {
 
 bool ReaderScreen::refuseReadOnly(Nav& nav, bool always) {
     if (!readOnly_) return false;
-    if (always || !readOnlyTold_) nav.toast(preview_ ? "A preview can't be marked: keep it in your library first." : std::string(kReadOnlyGroup) + ".");
+    if (always || !readOnlyTold_)
+        nav.toast(previewCanSave() ? "Only text highlights can be saved in a preview."
+                  : preview_       ? "A preview can't be marked: keep it in your library first."
+                                   : std::string(kReadOnlyGroup) + ".");
     readOnlyTold_ = true;
     return true;
 }
@@ -615,7 +618,7 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                 const bool turned = turning_;
                 // The re-layout's page (or a later one): one posted before it keeps the old numbering.
                 const bool relaid = layoutPending_ && e.layoutId == layoutId_;
-                if (e.page != page_ && (selecting_ || selection_ || editor_ || areaDrawing_ || note_)) {  // the page changed under them
+                if ((e.page != page_ || relaid) && (selecting_ || selection_ || editor_ || areaDrawing_ || note_)) {  // the page changed under them
                     if (note_ || (editor_ && editor_->wantsKeyboard())) nav.keyboard().hide();
                     editor_.reset();
                     dropSelection();
@@ -782,6 +785,19 @@ void ReaderScreen::jumpTo(const DocPosition& pos) {
     worker_->showPosition(pos);
 }
 
+void ReaderScreen::jumpToToc(const TocEntry& t) {
+    dropArea();
+    // A PDF TOC entry knows its exact column/slice view; its DocPosition only holds the PDF page.
+    if (type_ != DocType::Pdf || t.page < 0 || (pageCount_ > 0 && t.page >= pageCount_)) return jumpTo(t.pos);
+    menus_.reset();
+    if (!worker_) return;
+    linkId_ = 0;
+    markJumpOrigin();
+    commitInk();
+    turning_ = true;
+    worker_->show(t.page);
+}
+
 void ReaderScreen::jumpToAnnotation(const AnnotationRecord& a) {
     dropArea();  // a jump or a turn ends Mark an area and a half-drawn area
     menus_.reset();
@@ -801,7 +817,7 @@ void ReaderScreen::onResize(Nav& nav) {
     endPrompt_ = false;
     linkId_ = 0;
     fitLayout(layout_, type_, twoColumnsSetting_);
-    bar_.reset();  // anchored to the old page
+    closeSelection(nav);  // anchored to the old page; clears selection_, bar_, note_
     if (editor_) closeEditor(nav);
     cancelArea(nav);
     if (!worker_) return;
@@ -987,7 +1003,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     const bool guarded = palmGuarded(g);
     const bool justWrote = guarded && lastPenMs_ >= 0 && nav.nowMs() - lastPenMs_ < kAfterPenMs;
     if (g.type == GestureType::Tap && !editor_ && !note_ && !selecting_ && !selection_ && ready()) {
-        const bool onBack = backLabel() && backRect().contains(g.pos);
+        const bool onBack = backLabel() && backRect().contains(g.pos) && (!penControls() || g.pos.x < undoRect().x);
         const bool onBookmark = !preview_ && bookmarkRect().contains(g.pos) && !(question_ && positionBannerRect().contains(g.pos));
         const bool onLink = !onBack && !onBookmark && !(question_ && positionBannerRect().contains(g.pos)) && linkNear(g.pos);
         if (onBack || onBookmark || onLink) {
@@ -1030,12 +1046,15 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         closeEditor(nav);
         if (g.type == GestureType::Tap) return;
     }
-    if (note_) {  // typing a note: a tap elsewhere keeps what was typed (nothing typed: gives up)
-        if (g.type == GestureType::Tap && !noteRect().contains(g.pos)) {
-            const std::string text = note_->text();
-            if (notePlace_) return saveNote(text, nav);
-            if (text.find_first_not_of(" \t\n") == std::string::npos) return closeSelection(nav);
-            return saveSelection("highlight", text, nav);
+    if (note_) {  // typing a note: Cancel discards; Save or tap elsewhere saves (empty: discards)
+        if (g.type == GestureType::Tap) {
+            if (noteCancelRect(noteRect()).contains(g.pos)) return closeSelection(nav);
+            if (noteSaveRect(noteRect()).contains(g.pos) || !noteRect().contains(g.pos)) {
+                const std::string text = note_->text();
+                if (notePlace_) return saveNote(text, nav);
+                if (text.find_first_not_of(" \t\n") == std::string::npos) return closeSelection(nav);
+                return saveSelection("highlight", text, nav);
+            }
         }
         return;
     }
@@ -1187,12 +1206,14 @@ Rect ReaderScreen::colourChipRect() { return {W() - kMargin - 260 - 100, H() - k
 Rect ReaderScreen::undoRect() { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
 Rect ReaderScreen::paletteRect() {
     const int w = std::min(W() - 2 * kMargin, 1090);
-    return {W() - kMargin - w, H() - kFooterH - 250, w, 240};
+    return {W() - kMargin - w, H() - kFooterH - 294, w, 284};
 }
 Rect ReaderScreen::paletteDot(int row, int i) {
     const Rect p = paletteRect();
-    return {p.x + 210 + i * 96, p.y + 20 + row * 110, 96, 100};
+    return {p.x + 210 + i * 96, p.y + 16 + row * 130, 96, 122};
 }
+Rect ReaderScreen::noteCancelRect(Rect box) { return {box.x + box.w - 30 - 150 - 16 - 160, box.y + 14, 160, 56}; }
+Rect ReaderScreen::noteSaveRect(Rect box) { return {box.x + box.w - 30 - 150, box.y + 14, 150, 56}; }
 
 std::optional<uint32_t> ReaderScreen::inkRgb(const std::string& colour) const {
     if (!colorOn_ || colour == "#000000") return std::nullopt;
@@ -1330,7 +1351,17 @@ std::string ReaderScreen::highlightKeyAt(Point p) const {
         int d = std::max(dx, dy);  // 0 inside
         int reach = kSlack;
         if (it->kind == HighlightBox::Kind::Note) continue;  // openNoteAt's
-        if (it->kind == HighlightBox::Kind::Image) {
+        if (it->kind == HighlightBox::Kind::Ink) {
+            if (d > kSlack) continue;  // outside expanded bounding box
+            double bestSq = 1e18;
+            for (const auto& path : it->paths) {
+                if (path.empty()) continue;
+                if (path.size() == 1) bestSq = std::min(bestSq, distSq(p, path[0], path[0]));
+                for (size_t i = 0; i + 1 < path.size(); ++i) bestSq = std::min(bestSq, distSq(p, path[i], path[i + 1]));
+            }
+            d = static_cast<int>(std::sqrt(bestSq));
+            reach = std::max(kSlack, it->strokePx / 2 + 24);
+        } else if (it->kind == HighlightBox::Kind::Image) {
             reach = kAreaFramePx;
             const bool small = r.w < kSmallAreaPx || r.h < kSmallAreaPx;
             if (d == 0 && !small)  // inside: how far from the frame
@@ -1694,9 +1725,9 @@ void ReaderScreen::draw(Canvas& canvas) {
         cairo_rectangle(cr, pa.x, pa.y, pa.w, pa.h);
         cairo_clip(cr);
         for (const auto& s : inkSaved_)
-            if (s.page == page_) strokePaths(cr, s.paths, inkWidthPx(), inkRgb(s.colour));
+            if (s.page == page_) strokePaths(cr, s.paths, s.widthPx, inkRgb(s.colour));
         for (const auto& [id, s] : inkSent_)
-            if (s.page == page_) strokePaths(cr, s.paths, inkWidthPx(), inkRgb(s.colour));
+            if (s.page == page_) strokePaths(cr, s.paths, s.widthPx, inkRgb(s.colour));
         if (inkPage_ == page_) strokePaths(cr, inkPending_, inkWidthPx(), inkRgb(inkColour_));
         if (inkDown_) strokePaths(cr, {inkStroke_}, inkWidthPx(), inkRgb(inkColour_));
         cairo_restore(cr);
@@ -1768,24 +1799,27 @@ void ReaderScreen::draw(Canvas& canvas) {
         cairo_stroke(cr);
         for (int row = 0; row < 2; ++row) {
             const Rect first = paletteDot(row, 0);
-            centredText(cr, row ? "Ink" : "Highlight", {kSans, 7.5, 500}, {p.x + 30, first.y, 180, first.h}, Align::Left);
+            centredText(cr, row ? "Ink" : "Highlight", {kSans, 7.5, 500}, {p.x + 30, first.y, 175, 80}, Align::Left);
             for (int i = 0; i < (row ? 9 : 8); ++i) {
                 const std::string hex = row && i == 0 ? "#000000" : zoteroColours()[row ? i - 1 : i].hex;
+                const char* name = row && i == 0 ? "Black" : zoteroColours()[row ? i - 1 : i].name;
                 const Rect d = paletteDot(row, i);
-                const double cx = d.x + d.w / 2.0, cy = d.y + d.h / 2.0;
+                const double cx = d.x + d.w / 2.0, cy = d.y + 40;
                 if (colorOn_) rgb(cr, zoteroRgb(hex));
                 else gray(cr, hex == "#000000" ? kInk : shadeOf(hex));
-                cairo_arc(cr, cx, cy, 30, 0, 2 * 3.14159265);
+                cairo_arc(cr, cx, cy, 28, 0, 2 * 3.14159265);
                 cairo_fill_preserve(cr);
                 gray(cr, 120);
                 cairo_set_line_width(cr, 2);
                 cairo_stroke(cr);
-                if ((row ? inkColour_ : colour_) == hex) {  // the chosen one: a ring
+                const bool chosen = (row ? inkColour_ : colour_) == hex;
+                if (chosen) {  // the chosen one: a ring
                     gray(cr, kInk);
                     cairo_set_line_width(cr, 5);
-                    cairo_arc(cr, cx, cy, 40, 0, 2 * 3.14159265);
+                    cairo_arc(cr, cx, cy, 37, 0, 2 * 3.14159265);
                     cairo_stroke(cr);
                 }
+                centredText(cr, name, {kSans, 5.2, chosen ? 700 : 400, false, kSecondary}, {d.x, d.y + 82, d.w, 36});
             }
         }
     }
@@ -1799,7 +1833,9 @@ void ReaderScreen::draw(Canvas& canvas) {
         gray(cr, kInk);
         cairo_set_line_width(cr, 3);
         cairo_stroke(cr);
-        drawText(cr, "Note", {kSans, 8, 500}, {n.x + 30, n.y + 24, n.w - 60, 50}, 1);
+        drawText(cr, "Note", {kSans, 8, 500}, {n.x + 30, n.y + 24, n.w - 390, 50}, 1);
+        drawButton(cr, noteCancelRect(n), "Cancel", false);
+        drawButton(cr, noteSaveRect(n), "Save", true);
         const bool empty = note_->text().empty();
         const TextStyle style{kSerif, 9, 400, false, empty ? kTertiary : kInk};
         const Rect text{n.x + 30, n.y + 84, n.w - 60, 110};
@@ -2413,6 +2449,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
             } else {
                 onGesture(Gesture{GestureType::Tap, at, at}, nav);
             }
+            if (areaArmed_ && !areaDrawing_) nav.damage(areaBannerRect(), Waveform::Ui);
             return false;
         }
         endArea(p.pos, nav);
@@ -2534,8 +2571,9 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
 
 void ReaderScreen::commitInk() {
     if (inkPending_.empty() || !worker_ || inkPage_ < 0) return;
-    const uint64_t id = worker_->ink(inkPage_, inkPending_, inkWidthPx());
-    inkSent_[id] = SentInk{inkPage_, std::move(inkPending_), false, inkColour_, ++inkSeq_};
+    const int width = inkWidthPx();
+    const uint64_t id = worker_->ink(inkPage_, inkPending_, width);
+    inkSent_[id] = SentInk{inkPage_, std::move(inkPending_), false, inkColour_, ++inkSeq_, width, layoutId_};
     inkPending_.clear();
 }
 
@@ -2574,8 +2612,9 @@ void ReaderScreen::onInk(const RenderEvent& e, Nav& nav) {
     inkSent_.erase(it);
     if (sent.paths.empty()) return;  // all of it erased while it was being placed
     if (sent.erased) {               // placed with strokes since erased: place what is left
-        const uint64_t id = worker_->ink(sent.page, sent.paths, inkWidthPx());
-        inkSent_[id] = SentInk{sent.page, std::move(sent.paths), false, sent.colour, sent.seq};
+        if (sent.layoutId != layoutId_) return;  // screen coordinates belong to a stale layout
+        const uint64_t id = worker_->ink(sent.page, sent.paths, sent.widthPx);
+        inkSent_[id] = SentInk{sent.page, std::move(sent.paths), false, sent.colour, sent.seq, sent.widthPx, sent.layoutId};
         return;
     }
     if (!e.ink) {
@@ -2594,7 +2633,7 @@ void ReaderScreen::onInk(const RenderEvent& e, Nav& nav) {
     plugins::annotationEvent(nav.plugins(), nav.library(), "highlightCreated", key);
     nav.sync().pushSoon();
     inkUndo_.push_back(UndoInk{key, sent.page, sent.seq});
-    inkSaved_.push_back(SavedInk{key, sent.page, std::move(sent.paths), sent.colour});
+    inkSaved_.push_back(SavedInk{key, sent.page, std::move(sent.paths), sent.colour, sent.widthPx});
     refreshHighlights(nav);
 }
 
@@ -2615,11 +2654,14 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
     auto near = [&](const std::vector<Point>& p, double r) { return pathNear(p, probe, r); };
     bool changed = false;
 
-    const size_t before = inkPending_.size();
-    inkPending_.erase(std::remove_if(inkPending_.begin(), inkPending_.end(), [&](const auto& p) { return near(p, radius); }),
-                      inkPending_.end());
-    changed |= inkPending_.size() != before;
+    if (inkPage_ == page_) {
+        const size_t before = inkPending_.size();
+        inkPending_.erase(std::remove_if(inkPending_.begin(), inkPending_.end(), [&](const auto& p) { return near(p, radius); }),
+                          inkPending_.end());
+        changed |= inkPending_.size() != before;
+    }
     for (auto& [id, sent] : inkSent_) {
+        if (sent.page != page_) continue;
         const size_t n = sent.paths.size();
         sent.paths.erase(std::remove_if(sent.paths.begin(), sent.paths.end(), [&](const auto& p) { return near(p, radius); }),
                          sent.paths.end());

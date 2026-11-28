@@ -148,6 +148,7 @@ test_sources = files(
   'test_catalog_screens.cpp',
   'test_catalog_sdk.cpp',
   'test_snapshots.cpp',
+  'test_audit_fixes.cpp',
   '../src/platform/kindle/x_touch.cpp',
 )
 

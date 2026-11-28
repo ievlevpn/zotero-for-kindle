@@ -13,6 +13,7 @@
 
 #include "screens/plugins.h"
 #include "screens/screen.h"
+#include "ui/pager.h"
 
 namespace zk {
 
@@ -46,8 +47,10 @@ public:
 
 private:
     void load(Nav&);
+    int perPage() const;
     PluginHostFn plugins_;
     HomeChoices choices_;
+    Pager pager_{0, 1};
     std::optional<uint64_t> version_;  // the plugin entries' version at the last load
 };
 

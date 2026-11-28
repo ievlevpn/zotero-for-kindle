@@ -58,6 +58,9 @@ bool LibraryScreen::readLibraries(Nav& nav) {
 }
 
 void LibraryScreen::onShow(Nav& nav) {
+    sort_.reset();
+    jump_.reset();
+    list_.closeSheet();
     if (!loaded_) {
         view_ = loadLibraryView(nav.library());
         loaded_ = true;
@@ -113,13 +116,15 @@ void LibraryScreen::draw(Canvas& canvas) {
     centredText(cr, filterLine(), kLine, {line.x, line.y, line.w - (clear ? kClearW + 20 : 0), line.h}, Align::Left);
     if (clear) centredText(cr, "Clear", {kSans, 7.5, 700, false, kInk}, clearRect(), Align::Right);
     list_.draw(cr, listArea());
-    drawJumpIndicator(cr, footerRect(), list_.pager().page(), list_.pager().pages());  // it opens the jump sheet
-    if (list_.rows().empty())
-        drawText(cr,
-                 view_.downloaded   ? "Nothing on this Kindle yet."
-                 : view_.filtered() ? "No items match the filter."
-                                    : "Nothing here yet.",
-                 {kSerif, 11, 400, false, kSecondary}, {kMargin, listArea().y + 200, W() - 2 * kMargin, 100}, 1, Align::Center);
+    if (!list_.sheet()) {
+        drawJumpIndicator(cr, footerRect(), list_.pager().page(), list_.pager().pages());  // it opens the jump sheet
+        if (list_.rows().empty())
+            drawText(cr,
+                     view_.downloaded   ? "Nothing on this Kindle yet."
+                     : view_.filtered() ? "No items match the filter."
+                                        : "Nothing here yet.",
+                     {kSerif, 11, 400, false, kSecondary}, {kMargin, listArea().y + 200, W() - 2 * kMargin, 100}, 1, Align::Center);
+    }
     if (filter_) filter_->draw(cr, sheetArea());
     if (sort_) sort_->draw(cr, sheetArea());
     if (jump_) jump_->draw(cr, sheetArea());
@@ -234,7 +239,9 @@ void LibraryScreen::onGesture(const Gesture& g, Nav& nav) {
                 }
                 return;
             }
-        if (view_.filtered() && clearRect().contains(g.pos)) return setView(view_.cleared(), nav);
+        const Rect cr = clearRect();
+        const Rect clearHit{cr.x - 24, cr.y - 12, cr.w + 24, cr.h + 24};
+        if (view_.filtered() && clearHit.contains(g.pos)) return setView(view_.cleared(), nav);
         if (footerRect().contains(g.pos)) {
             if (list_.pager().pages() > 1) openJump(nav);
             return;

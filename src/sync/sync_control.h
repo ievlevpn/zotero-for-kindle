@@ -27,6 +27,11 @@ struct SyncEvent {
     // SyncStarted / SyncFinished: the request (syncNowTracked()) this sync is; 0 for one nobody
     // tracks, and for the SyncFinished that ends a removal.
     uint64_t request = 0;
+    // True for local-only reload events (RemoveLibrary, RemoveDownloads) that should not spoof a
+    // network sync completion in SyncStatus.
+    bool localOnly = false;
+    // Optional group library ID when a RemoveLibrary finishes.
+    int64_t libraryId = 0;
 };
 
 // A kept collection catching up (spec B): "Downloading <current> of <total>", or paused because

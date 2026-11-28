@@ -239,8 +239,9 @@ public:
                 std::fclose(f);
             }
         } else {
-            const int scr = DefaultScreen(dpy_);
-            turns = DisplayWidth(dpy_, scr) > DisplayHeight(dpy_, scr) ? 1 : 0;
+            // Use live window dimensions: Xlib's DisplayWidth/DisplayHeight are cached at XOpenDisplay
+            // and do not follow screen rotation.
+            turns = w_ > h_ ? 1 : 0;
         }
         if (turns != penTurns_) log(LogLevel::Info, "pen: screen turned %d quarter(s) from the digitizer", turns);
         penTurns_ = turns;
@@ -426,21 +427,24 @@ public:
                                         ev.xvisibility.state == VisibilityUnobscured ? "unobscured" : "covered");
                     break;
                 case Expose:
+                    // Mark foreground first so Colorsoft Fb color gate is open before repainting.
+                    setBackground(false, out);
                     // Repaint the exposed area from the backing store: flash only after wake.
                     exposed_ = exposed_.united({ev.xexpose.x, ev.xexpose.y, ev.xexpose.width, ev.xexpose.height});
                     if (ev.xexpose.count == 0) {
                         const Rect shown = exposed_.intersected({0, 0, w_, h_});
                         const Waveform w = expose_.onExpose();
-                        if (path_ == ColorPath::Gray) {
-                            putAndRefresh(shown, w);
-                        } else if (!shown.empty()) {
-                            waitIfColoredBefore();
-                            putAndRefresh(shown, w, coloredNow(shown));
-                            if (shown == Rect{0, 0, w_, h_} && gate_.allowed()) recolorDue_ = false;  // done just now
+                        if (!shown.empty()) {
+                            if (path_ == ColorPath::Gray) {
+                                putAndRefresh(shown, w);
+                            } else {
+                                waitIfColoredBefore();
+                                putAndRefresh(shown, w, coloredNow(shown));
+                                if (shown == Rect{0, 0, w_, h_} && gate_.allowed()) recolorDue_ = false;  // done just now
+                            }
                         }
                         exposed_ = {};
                     }
-                    setBackground(false, out);
                     break;
                 case FocusOut:
                     log(LogLevel::Debug, "focus out (background)");
@@ -509,7 +513,7 @@ private:
                 }
                 if (ev.type == VisibilityNotify) gate_.setUnobscured(ev.xvisibility.state == VisibilityUnobscured);
             }
-            if (h_ < DisplayHeight(dpy_, DefaultScreen(dpy_))) break;
+            if (wet_ || h_ < DisplayHeight(dpy_, DefaultScreen(dpy_))) break;
         }
         Window child;
         XTranslateCoordinates(dpy_, win_, DefaultRootWindow(dpy_), 0, 0, &originX_, &originY_, &child);

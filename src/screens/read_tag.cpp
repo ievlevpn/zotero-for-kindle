@@ -50,8 +50,9 @@ void drawTagList(cairo_t* cr, const std::string& text, const std::string& placeh
     roundedRect(cr, f.x + 1.5, f.y + 1.5, f.w - 3, f.h - 3, f.h / 2.0);
     cairo_stroke(cr);
     const bool empty = text.empty();
-    centredText(cr, empty ? placeholder : text + "|", {kSans, 9, 400, false, empty ? kTertiary : kInk},
-                {f.x + 50, f.y, f.w - 80, f.h}, Align::Left);
+    const Rect textBox{f.x + 50, f.y, f.w - 80, f.h};
+    if (empty) centredText(cr, placeholder, {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
+    else centredInputText(cr, text + "|", {kSans, 9, 400, false, kInk}, textBox);
     drawText(cr, note, {kSans, 7.5, 400, false, kSecondary}, {kMargin, kHeaderH + 20, W() - 2 * kMargin, kNoteH - 30}, 2);
     for (size_t i = 0; i < rects.size(); ++i) {
         const Rect r = rects[i];
@@ -110,6 +111,8 @@ void ReadTagScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type != GestureType::Tap) return;
     if (SearchScreen::fieldRect().contains(g.pos)) {
         nav.keyboard().show();
+        const Rect kb = nav.keyboard().bounds();
+        bottom_ = kb.empty() ? H() : kb.y;
         nav.redrawAll(Waveform::Quality);
         return;
     }
@@ -204,6 +207,9 @@ void TagPickerScreen::draw(Canvas& canvas) {
     if (const Rect r = addRect(); !r.empty()) {
         centredText(cr, "Add “" + newTag() + "”", {kSans, 9, 700}, {r.x, r.y, r.w, r.h}, Align::Left);
         hRule(cr, r.y + r.h - 2, r.x, r.x + r.w);
+    } else if (shown_.empty() && !field_.text().empty()) {
+        drawText(cr, "No matching tags.", {kSerif, 10, 400, false, kSecondary},
+                 {kMargin, kHeaderH + 140, W() - 2 * kMargin, 80}, 1, Align::Center);
     }
 }
 
@@ -211,6 +217,8 @@ void TagPickerScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type != GestureType::Tap) return;
     if (SearchScreen::fieldRect().contains(g.pos)) {
         nav.keyboard().show();
+        const Rect kb = nav.keyboard().bounds();
+        bottom_ = kb.empty() ? H() : kb.y;
         nav.redrawAll(Waveform::Quality);
         return;
     }

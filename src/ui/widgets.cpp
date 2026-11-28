@@ -249,7 +249,7 @@ void drawItemRow(cairo_t* cr, Rect row, const ItemRow& item, const std::string& 
     const std::string line2 = status.empty() ? item.byline : status;
     const TextStyle& line2Style = status.empty() ? bylineStyle : statusStyle;
     const int line2W = status.empty() ? tw - metaW - 12 : tw;
-    const int line2H = measureText(line2.empty() ? " " : line2, line2Style, line2W, 2).height;
+    const int line2H = measureText(line2.empty() ? " " : line2, line2Style, line2W, status.empty() ? 1 : 2).height;
     const int titleY = row.y + 16;
     TextResult tr = drawText(cr, title, titleStyle, {tx, titleY, tw, bottom - line2H - 6 - titleY}, 2);
     const int y2 = titleY + tr.height + 6;

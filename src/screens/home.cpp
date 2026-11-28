@@ -47,7 +47,7 @@ Rect HomeScreen::chipRect() const {
     if (chip_.empty()) return {};
     const TextStyle title{kSans, 17, 700}, chip{kSans, 8.5, 500};
     const int x = kMargin + measureText("Zotero", title, 600, 1).width + 30;
-    const int right = pluginsRect().x - 20;
+    const int right = (pluginsIcon_ ? pluginsRect().x : settingsRect().x) - 20;
     const int w = std::min(measureText(chip_ + " ▾", chip, 2000, 1).width + 60, right - x);
     return {x, 46, std::max(0, w), 72};
 }
@@ -112,7 +112,8 @@ void HomeScreen::tickBody(Nav& nav) {
 std::vector<Rect> HomeScreen::recentRowRects() const {
     std::vector<Rect> rows;
     const int bottom = bannerShown() ? bannerRect().y : H() - kTabBarH;
-    for (int i = 0, y = kRowsY; i < static_cast<int>(recent_.size()) && y + kRowH <= bottom; ++i, y += kRowH)
+    const int startY = card_ ? kRowsY : kCardY + 68;
+    for (int i = 0, y = startY; i < static_cast<int>(recent_.size()) && y + kRowH <= bottom; ++i, y += kRowH)
         rows.push_back({kMargin, y, W() - 2 * kMargin, kRowH});
     return rows;
 }
@@ -139,8 +140,9 @@ void HomeScreen::reload(Library& lib) {
     }
     if (card_ && !card_->attachmentKey.empty()) cardHighlights_ = lib.annotationsFor(card_->attachmentKey).size();
     // Recent: the books read last (after the one in the card), then the newest items if fewer —
-    // as many as fit under the card (3 on the PW5).
-    const size_t fit = static_cast<size_t>(std::max(1, (H() - kTabBarH - kRowsY) / kRowH));
+    // as many as fit under the card (3 on the PW5), or from the top if there is no card.
+    const int startY = card_ ? kRowsY : kCardY + 68;
+    const size_t fit = static_cast<size_t>(std::max(1, (H() - kTabBarH - startY) / kRowH));
     recent_.clear();
     auto seen = [&](const std::string& key) {
         if (card_ && card_->key == key) return true;
@@ -173,6 +175,8 @@ bool HomeScreen::readPlugins(Nav& nav) {
 }
 
 void HomeScreen::onShow(Nav& nav) {
+    sheet_.reset();
+    accountSheet_.reset();
     readPlugins(nav);
     chip_ = actions_.accountChip ? actions_.accountChip() : "";
     nowMs_ = nav.nowMs();
@@ -253,7 +257,7 @@ void HomeScreen::draw(Canvas& canvas) {
     if (plugin) {
         // The plugin's blocks are drawn after the banners (its item sheet and pop-up go over them).
     } else if (total_ == 0) {
-        std::string msg = "Your library is empty here. Tap ⟳ to sync.";
+        std::string msg = "Your library is empty here. Tap the sync icon to sync.";
         if (status_.syncing()) {
             const std::string prefix = "Syncing…";
             const std::string now = status_.line(nowMs_);  // a group's pass: "Syncing Lab group… 12 of 40"
@@ -266,8 +270,8 @@ void HomeScreen::draw(Canvas& canvas) {
                      actions_.status ? actions_.status(card_->attachmentKey) : "");
     }
     if (total_ > 0 && !plugin) {
-        hRule(cr, kCardY + kCoverH + 44, 0, W());
-        drawText(cr, "RECENT", {kSans, 7, 700, false, kSecondary}, {kMargin, kRecentLabelY, contentW, 50}, 1);
+        if (card_) hRule(cr, kCardY + kCoverH + 44, 0, W());
+        drawText(cr, "RECENT", {kSans, 7, 700, false, kSecondary}, {kMargin, card_ ? kRecentLabelY : kCardY + 12, contentW, 50}, 1);
         auto rects = recentRowRects();
         for (size_t i = 0; i < rects.size(); ++i)
             drawItemRow(cr, rects[i], recent_[i], actions_.status ? actions_.status(recent_[i].attachmentKey) : "");
@@ -278,7 +282,9 @@ void HomeScreen::draw(Canvas& canvas) {
         const Rect b = bannerRect();
         fillRect(cr, b, 235);
         fillRect(cr, {b.x, b.y, 8, b.h}, kInk);
-        drawText(cr, *notice, {kSans, 7.5, 500}, {b.x + kMargin, b.y + 44, b.w - 2 * kMargin, 64}, 1);
+        const TextStyle st{kSans, 7.5, 500};
+        const bool wraps = measureText(*notice, st, b.w - 2 * kMargin, 1).truncated;
+        drawText(cr, *notice, st, {b.x + kMargin, b.y + (wraps ? 30 : 44), b.w - 2 * kMargin, wraps ? 90 : 64}, wraps ? 2 : 1);
     } else if (const auto text = updateBannerText()) {
         const Rect b = bannerRect(), x = updateDismissRect();
         fillRect(cr, b, 235);
@@ -374,6 +380,7 @@ void HomeScreen::onGesture(const Gesture& g, Nav& nav) {
             if (actions_.dismissUpdate) actions_.dismissUpdate();
             update_.reset();
             nav.damage({0, kCardY, W(), H() - kCardY - kTabBarH}, Waveform::Quality);
+            if (PluginBody* b = body()) b->reread(nav);
         } else if (actions_.openUpdate) {
             actions_.openUpdate();
         }
@@ -392,7 +399,9 @@ void HomeScreen::onGesture(const Gesture& g, Nav& nav) {
         return;
     }
     if (pluginsIcon_ && pluginsRect().contains(g.pos)) {
-        nav.push(std::make_unique<PluginLauncherScreen>());
+        std::function<void(Nav&)> manage;
+        if (actions_.openPlugins) manage = [open = actions_.openPlugins](Nav&) { open(); };
+        nav.push(std::make_unique<PluginLauncherScreen>(std::move(manage)));
         return;
     }
     if (searchFieldRect().contains(g.pos)) {
@@ -438,7 +447,7 @@ void HomeScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
     const Header shownHeader = header();  // as drawn (with the time it was drawn at)
     const Content shownContent = content();
     nowMs_ = nav.nowMs();
-    status_.onEvent(e, nowMs_);
+    if (!status_.fedByHook()) status_.onEvent(e, nowMs_);
     const bool headerChanged = header() != shownHeader;
     PluginBody* b = body();
     if (showsPluginBody()) return pluginSyncEvent(e, *b, headerChanged, shownContent, nav);

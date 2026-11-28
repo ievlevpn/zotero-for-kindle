@@ -383,7 +383,7 @@ void SortSheet::draw(cairo_t* cr, Rect area) const {
         const bool on = kSorts[i] == current_;
         centredText(cr, sortLabel(kSorts[i]), {kSans, 9, on ? 700 : 400}, {rects[i].x, rects[i].y, rects[i].w - 80, rects[i].h},
                     Align::Left);
-        if (on) centredText(cr, "✓", {kSans, 9, 700}, {rects[i].x + rects[i].w - 80, rects[i].y, 80, rects[i].h}, Align::Right);
+        if (on) checkIcon(cr, rects[i].x + rects[i].w - 26, rects[i].y + rects[i].h / 2.0, kInk);
         if (i) hRule(cr, rects[i].y, rects[i].x, rects[i].x + rects[i].w);
     }
 }

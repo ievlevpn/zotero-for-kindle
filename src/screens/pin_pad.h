@@ -114,6 +114,7 @@ private:
     int64_t waitLeftMs_ = 0, waitShownS_ = -1;
     TextField key_;
     bool typing_ = false;
+    bool fromReset_ = false;
     std::optional<AccountSheet> chooser_;
     // The online check of a typed key runs on a detached thread; leaving the screen never waits.
     struct Check {

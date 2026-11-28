@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 #include "screens/collections.h"
 #include "screens/search.h"
@@ -73,14 +74,24 @@ void CollectionSearchScreen::search(Nav& nav) {
     const std::string q = folded(searched_);
     if (!q.empty()) {
         const auto all = nav.library().allCollections();
+        const auto pins = nav.library().pinnedCollections();
+        std::map<int64_t, std::string> groupNames;
+        for (const auto& l : nav.library().libraries(false))
+            if (l.id != kMyLibrary) groupNames[l.id] = l.name;
         std::map<std::string, const CollectionEntry*> byKey;
         for (const auto& e : all) byKey[e.collection.key] = &e;
-        for (const auto& e : all) {
+        for (auto e : all) {
             if (folded(e.collection.name).find(q) == std::string::npos) continue;
+            e.pinned = std::find(pins.begin(), pins.end(), e.collection.key) != pins.end();
             std::string path = e.collection.name;
-            for (auto p = byKey.find(e.collection.parentKey); p != byKey.end(); p = byKey.find(p->second->collection.parentKey))
+            std::set<std::string> visited{e.collection.key};
+            for (auto p = byKey.find(e.collection.parentKey); p != byKey.end() && visited.insert(p->first).second;
+                 p = byKey.find(p->second->collection.parentKey))
                 path = p->second->collection.name + " › " + path;
-            shown_.push_back({e, path});
+            if (e.collection.lib != kMyLibrary)
+                if (auto gn = groupNames.find(e.collection.lib); gn != groupNames.end() && !gn->second.empty())
+                    path = gn->second + " › " + path;
+            shown_.push_back({std::move(e), std::move(path)});
         }
     }
     nav.damage({0, kHeaderH, W(), bottom_ - kHeaderH}, Waveform::Quality);
@@ -116,12 +127,13 @@ void CollectionSearchScreen::draw(Canvas& canvas) {
     cairo_stroke(cr);
     searchIcon(cr, f.x + 54, f.y + f.h / 2.0 - 4, kTertiary);
     const bool empty = field_.text().empty();
-    centredText(cr, empty ? "Find a collection…" : field_.text() + "|", {kSans, 9, 400, false, empty ? kTertiary : kInk},
-                {f.x + 96, f.y, f.w - 120, f.h}, Align::Left);
+    const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
+    if (empty) centredText(cr, "Find a collection…", {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
+    else centredInputText(cr, field_.text() + "|", {kSans, 9, 400, false, kInk}, textBox);
     const auto rects = resultRects();
     for (size_t i = 0; i < rects.size(); ++i) {
         const Result& r = shown_[firstShown() + i];
-        drawCollectionRow(cr, rects[i], r.path, r.entry.items, r.entry.hasChildren, false, "", r.entry.kept);
+        drawCollectionRow(cr, rects[i], r.path, r.entry.items, r.entry.hasChildren, r.entry.pinned, "", r.entry.kept);
     }
     if (pages() > 1) drawPageIndicator(cr, indicatorRect(), page_, pages());
     if (!searched_.empty() && shown_.empty())

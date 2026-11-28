@@ -182,14 +182,28 @@ std::optional<Latest> updateFor(const Cache& c, std::string_view id, std::string
     return it->second;
 }
 
-std::optional<Latest> fetchLatest(Http& http, const Entry& e, int64_t nowMs, std::shared_ptr<std::atomic<bool>> cancel) {
+std::optional<Latest> fetchLatest(Http& http, const Entry& e, int64_t nowMs, std::shared_ptr<std::atomic<bool>> cancel,
+                                  std::string* error) {
     const HttpResponse r = http.send(get("https://api.github.com/repos/" + e.repo + "/releases/latest", cancel, kMaxRegistryBytes));
-    if (r.curlCode != 0 || r.status != 200) return std::nullopt;
+    if (r.curlCode != 0) {
+        if (error) *error = "No Wi-Fi.";
+        return std::nullopt;
+    }
+    if (r.status != 200) {
+        if (error) *error = failure(r).message;
+        return std::nullopt;
+    }
     const auto pr = releaseAssets(r.body);
-    if (!pr) return std::nullopt;
+    if (!pr) {
+        if (error) *error = "Couldn't read the plugin's latest release.";
+        return std::nullopt;
+    }
     const auto version = versionFromTag(pr->first);
     const auto zip = pr->second.find("plugin.zip"), zipSig = pr->second.find("plugin.zip.sig");
-    if (!version || zip == pr->second.end() || zipSig == pr->second.end()) return std::nullopt;
+    if (!version || zip == pr->second.end() || zipSig == pr->second.end()) {
+        if (error) *error = "The plugin's latest release is missing its package.";
+        return std::nullopt;
+    }
     return Latest{*version, zip->second.url, zipSig->second.url, zip->second.size, nowMs};
 }
 
@@ -242,7 +256,8 @@ CheckResult runCheck(Http& http, const CheckOptions& opt, const std::string& plu
         if (!e) continue;
         auto old = cache.latest.find(id);
         const int64_t now = opt.wallMs();
-        if (!force && old != cache.latest.end() && now - old->second.checkedMs < (id == pageId ? kPageCheckEveryMs : kPluginCheckEveryMs))
+        if (!force && old != cache.latest.end() && now >= old->second.checkedMs &&
+            now - old->second.checkedMs < (id == pageId ? kPageCheckEveryMs : kPluginCheckEveryMs))
             continue;
         if (cancelled(cancel)) break;
         if (auto l = fetchLatest(http, *e, now, cancel)) cache.latest[id] = *l;  // else quietly: tried again next time

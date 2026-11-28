@@ -144,6 +144,7 @@ struct RenderWorker::Impl {
         for (const auto& b : bookmarks) bookmarkPlaces.emplace_back(b.value, b.value.empty() ? -1 : engine->pageOfPlaced(b));
     }
     std::vector<TocEntry> toc;
+    std::vector<int> tocPages;
     std::map<int, Entry> cache;
     std::map<int, int64_t> wordsOnPage;
     int current = -1;
@@ -219,9 +220,9 @@ struct RenderWorker::Impl {
     // The pages `page`'s time left counts exactly: up to the next chapter, at most kWordsLookahead.
     std::pair<int, int> wordsWindow(int page) {
         int next = pageCount;
-        for (const auto& t : toc)
-            if (t.page > page) {
-                next = t.page;
+        for (int tp : tocPages)
+            if (tp > page) {
+                next = tp;
                 break;
             }
         return {std::min(next, page + kWordsLookahead), next};
@@ -279,8 +280,11 @@ struct RenderWorker::Impl {
         cache.clear();
         wordsOnPage.clear();
         postedWordsPage = -1;
-        toc = engine->toc();
-        std::sort(toc.begin(), toc.end(), [](const TocEntry& a, const TocEntry& b) { return a.page < b.page; });
+        toc = engine->toc();  // keep original outline hierarchy order for ContentsScreen
+        tocPages.clear();
+        tocPages.reserve(toc.size());
+        for (const auto& t : toc) tocPages.push_back(t.page);
+        std::sort(tocPages.begin(), tocPages.end());
         pageCount = engine->pageCount();
         current = std::clamp(page, 0, std::max(0, pageCount - 1));
         placeBookmarks();  // pages move with the layout

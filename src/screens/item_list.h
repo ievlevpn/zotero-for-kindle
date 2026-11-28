@@ -59,6 +59,7 @@ public:
 
     const std::vector<ItemRow>& rows() const { return rows_; }
     const ItemSheet* sheet() const { return sheet_ ? &*sheet_ : nullptr; }
+    void closeSheet() { sheet_.reset(); }
     std::vector<Rect> rowRects(Rect area) const;
     std::vector<std::pair<std::string, Rect>> headings(Rect area) const;  // on this page
     const Pager& pager() const { return pager_; }

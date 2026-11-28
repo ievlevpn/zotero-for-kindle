@@ -244,7 +244,7 @@ std::unique_ptr<PinPadScreen> AccountsUi::pad(int64_t userId, PinPadScreen::Purp
     d.back = std::move(back);
     if (purpose == PinPadScreen::Purpose::Unlock)
         if (const auto e = pins_.entry(userId); e && e->needsKey) d.keyOnly = true;  // its PIN isn't known: its key
-    if (useAnother) {
+    if (useAnother && !rowsExcept(userId).empty()) {
         d.others = [this, userId] { return rowsExcept(userId); };
         d.useAnother = std::move(useAnother);
     }
@@ -374,7 +374,7 @@ void AccountsUi::remove(Nav& nav, int64_t userId) {
     const std::string name = nameOf(userId);
     if (userId != openUserId()) {  // nothing of it is open: it goes now
         sizes_.erase(userId);
-        if (!removeAccount(deps_.paths, userId)) {
+        if (!removeAccount(deps_.paths, userId, true)) {
             nav.toast("Can't remove " + name + " from the Kindle");
             return;
         }
@@ -396,8 +396,13 @@ void AccountsUi::remove(Nav& nav, int64_t userId) {
     }
     // The last one: every screen left and destroyed, its session stopped (as a switch does), then
     // it goes; Setup for a first account takes its place.
-    switcher_.closeAll("Removing " + name + "…", [this, userId] {
-        if (!removeAccount(deps_.paths, userId)) log(LogLevel::Error, "accounts: %lld can't be removed", static_cast<long long>(userId));
+    switcher_.closeAll("Removing " + name + "…", [this, userId, name] {
+        if (!removeAccount(deps_.paths, userId, true)) {
+            log(LogLevel::Error, "accounts: %lld can't be removed", static_cast<long long>(userId));
+            app_.toast("Can't remove " + name + " from the Kindle");
+            return;
+        }
+        sizes_.erase(userId);
         if (deps_.noAccount) deps_.noAccount(firstAccountSetup());
     });
 }
@@ -407,7 +412,7 @@ void AccountsUi::finishRemoval() {
     removing_ = 0;
     sizes_.erase(id);
     const std::string name = nameOf(id);
-    if (removeAccount(deps_.paths, id)) app_.toast(name + " was removed from this Kindle");
+    if (removeAccount(deps_.paths, id, true)) app_.toast(name + " was removed from this Kindle");
     else app_.toast("Can't remove " + name + " from the Kindle");
 }
 

@@ -103,7 +103,15 @@ HttpRequest WebDav::get(const std::string& name) const {
 }
 
 UserError WebDav::fail(const HttpResponse& r) const {
-    return classify(r, r.curlCode ? probeNetState() : NetState{}, host_, isTailnetHost(host_), "GET");
+    UserError e = classify(r, r.curlCode ? probeNetState() : NetState{}, host_, isTailnetHost(host_), "GET");
+    if (e.kind == ErrorKind::None) {
+        if (r.status >= 300 && r.status < 400)
+            return fileError(ErrorKind::Other, "WebDAV redirected (HTTP " + std::to_string(r.status) + "). Use the final https:// address.",
+                             "HTTP " + std::to_string(r.status));
+        return fileError(ErrorKind::Other, host_ + " answered with an unexpected status (" + std::to_string(r.status) + ").",
+                         "HTTP " + std::to_string(r.status));
+    }
+    return e;
 }
 
 bool WebDav::check(UserError* err) {

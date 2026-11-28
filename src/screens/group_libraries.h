@@ -56,6 +56,7 @@ public:
     void onGesture(const Gesture&, Nav&) override;
     void onSyncEvent(const SyncEvent&, Nav&) override;
     void onShow(Nav&) override;
+    void onClose(Nav&) override;
     bool showsTabBar() const override { return false; }
 
     struct Row {

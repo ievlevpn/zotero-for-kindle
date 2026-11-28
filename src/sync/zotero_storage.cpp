@@ -49,6 +49,10 @@ bool ZoteroStorage::download(const AttachmentRecord& a, const std::string& destD
     if (r.curlCode == 0 && r.status == 404)
         return fail(err, {ErrorKind::NotOnServer, name + " isn't in Zotero storage. Sync it from your computer first.",
                           "HTTP 404"});
+    if (r.curlCode == 0 && r.status == 403)
+        return fail(err, {ErrorKind::ApiKeyRejected,
+                          "This API key can't download files. Allow file access for it at zotero.org/settings/keys.",
+                          "HTTP 403"});
     if (r.curlCode || r.status < 300 || r.status >= 400) {
         UserError e = classify(r, r.curlCode ? probeNetState() : NetState{}, "api.zotero.org", false);
         if (e.kind == ErrorKind::None) e = {ErrorKind::Other, "Zotero didn't send " + name + ".", "HTTP " + std::to_string(r.status)};
@@ -74,8 +78,12 @@ bool ZoteroStorage::download(const AttachmentRecord& a, const std::string& destD
     const HttpResponse f = http_.send(get);
     if (f.curlCode == 23 /* CURLE_WRITE_ERROR */ && freeSpace_(destDir) < (1u << 20))
         return fail(err, {ErrorKind::DiskFull, "Not enough space for " + name + ".", "curl 23: " + f.curlError});
-    if (f.curlCode || f.status != 200)
+    if (f.curlCode || f.status != 200) {
+        if (f.curlCode == 0 && (f.status == 401 || f.status == 403))
+            return fail(err, {ErrorKind::Other, "Zotero storage refused the download for " + name + ".",
+                              "HTTP " + std::to_string(f.status)});
         return fail(err, classify(f, f.curlCode ? probeNetState() : NetState{}, hostOf(get.url), false));
+    }
     if (progress_) {
         const auto size = static_cast<int64_t>(fs::file_size(staged, ec));
         progress_(size, size);

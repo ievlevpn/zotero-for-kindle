@@ -81,10 +81,12 @@ void NotesScreen::load(Library& lib) {
         std::string author = annotationAuthor(lib, n.annotation);
         lines_.push_back({false, n.itemKey, n.itemTitle, std::move(n), std::move(author)});
     }
+    if (!discardKey_.empty() && !lib.annotation(discardKey_)) discardKey_.clear();
 }
 
 void NotesScreen::onShow(Nav& nav) {
     color_ = nav.colorCaps().on;
+    discardKey_.clear();
     if (searching_) {
         nav.keyboard().show();
         const Rect kb = nav.keyboard().bounds();
@@ -103,6 +105,13 @@ void NotesScreen::search(Nav& nav) {
 }
 
 void NotesScreen::onKey(const KeyEvent& k, Nav& nav) {
+    if (!discardKey_.empty()) {
+        if (k.code == KeyEvent::Code::Escape) {
+            discardKey_.clear();
+            nav.damage(contentArea(), Waveform::Quality);
+        }
+        return;
+    }
     if (!searching_) return;
     if (k.code == KeyEvent::Code::Escape) {
         nav.keyboard().hide();
@@ -144,8 +153,9 @@ void NotesScreen::draw(Canvas& canvas) {
         cairo_stroke(cr);
         searchIcon(cr, f.x + 54, f.y + f.h / 2.0 - 4, kTertiary);
         const bool empty = field_.text().empty();
-        centredText(cr, empty ? "Search your highlights…" : field_.text() + "|",
-                    {kSans, 9, 400, false, empty ? kTertiary : kInk}, {f.x + 96, f.y, f.w - 120, f.h}, Align::Left);
+        const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
+        if (empty) centredText(cr, "Search your highlights…", {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
+        else centredInputText(cr, field_.text() + "|", {kSans, 9, 400, false, kInk}, textBox);
     } else {
         drawHeader(cr, "Notes", false, searchRect().w + kTagButtonW + 40);
         const Rect s = searchRect();
@@ -159,29 +169,30 @@ void NotesScreen::draw(Canvas& canvas) {
         centredText(cr, "Clear", {kSans, 7.5, 700, false, kInk}, clearRect(), Align::Right);
     }
     if (lines_.empty()) {
-        if (searching_ && query_.empty()) return;
-        const std::string onDemand = "Only books you've opened on the Kindle are searched. To search all highlights, "
-                                     "turn on Keep all highlights offline in Settings.";
-        const std::string msg = searching_ ? "Nothing found for “" + query_ + "”." + (allOffline_ ? "" : "\n" + onDemand)
-                                : !tag_.empty() ? "No highlights or notes with this tag."
-                                : allOffline_ ? "No highlights yet."
-                                              : "Highlights appear here for books you've opened on the Kindle. To see all "
-                                                "of them, turn on Keep all highlights offline in Settings.";
-        drawText(cr, msg, {kSerif, 10, 400, false, kSecondary}, {kMargin + 40, 420, W() - 2 * kMargin - 80, 300}, 5,
-                 Align::Center);
-        return;
+        if (!searching_ || !query_.empty()) {
+            const std::string onDemand = "Only books you've opened on the Kindle are searched. To search all highlights, "
+                                         "turn on Keep all highlights offline in Settings.";
+            const std::string msg = searching_ ? "Nothing found for “" + query_ + "”." + (allOffline_ ? "" : "\n" + onDemand)
+                                    : !tag_.empty() ? "No highlights or notes with this tag."
+                                    : allOffline_ ? "No highlights yet."
+                                                  : "Highlights appear here for books you've opened on the Kindle. To see all "
+                                                    "of them, turn on Keep all highlights offline in Settings.";
+            drawText(cr, msg, {kSerif, 10, 400, false, kSecondary}, {kMargin + 40, 420, W() - 2 * kMargin - 80, 300}, 5,
+                     Align::Center);
+        }
+    } else {
+        auto rects = lineRects();
+        for (size_t i = 0; i < lines_.size(); ++i) {
+            if (lines_[i].header)
+                drawText(cr, lines_[i].itemTitle.empty() ? "Untitled" : lines_[i].itemTitle, {kSans, 7.5, 700, false, kSecondary},
+                         {rects[i].x, rects[i].y + 22, rects[i].w, 44}, 1);
+            else
+                drawNoteRow(cr, rects[i], lines_[i].note.annotation, true, lines_[i].author,
+                            noteMarkColour(lines_[i].note.annotation, color_));
+        }
+        if (searching_) drawPageIndicator(cr, footerRect(), pager_.page(), pager_.pages());
+        else drawJumpIndicator(cr, footerRect(), pager_.page(), pager_.pages());
     }
-    auto rects = lineRects();
-    for (size_t i = 0; i < lines_.size(); ++i) {
-        if (lines_[i].header)
-            drawText(cr, lines_[i].itemTitle.empty() ? "Untitled" : lines_[i].itemTitle, {kSans, 7.5, 700, false, kSecondary},
-                     {rects[i].x, rects[i].y + 22, rects[i].w, 44}, 1);
-        else
-            drawNoteRow(cr, rects[i], lines_[i].note.annotation, true, lines_[i].author,
-                        noteMarkColour(lines_[i].note.annotation, color_));
-    }
-    if (searching_) drawPageIndicator(cr, footerRect(), pager_.page(), pager_.pages());
-    else drawJumpIndicator(cr, footerRect(), pager_.page(), pager_.pages());
     if (jump_) jump_->draw(cr, sheetArea());
     if (!discardKey_.empty()) {
         roundedRect(cr, confirmBox().x + 1.5, confirmBox().y + 1.5, confirmBox().w - 3, confirmBox().h - 3, 18);
@@ -198,6 +209,17 @@ void NotesScreen::draw(Canvas& canvas) {
 }
 
 void NotesScreen::onGesture(const Gesture& g, Nav& nav) {
+    if (!discardKey_.empty()) {
+        if (g.type != GestureType::Tap) return;
+        if (confirmRect(0).contains(g.pos)) nav.library().discardConflict(discardKey_);
+        if (!confirmBox().contains(g.pos) || confirmRect(0).contains(g.pos) || confirmRect(1).contains(g.pos)) {
+            discardKey_.clear();
+            load(nav.library());
+            nav.damage(contentArea(), Waveform::Quality);
+            if (!tag_.empty()) nav.damage(filterLineRect(), Waveform::Quality);
+        }
+        return;
+    }
     if (jump_) {
         Nav* n = &nav;
         return jumpSheetGesture(jump_, g, sheetArea(), nav, pager_.page(), pager_.pages(), [](size_t) { return 0; },
@@ -235,20 +257,13 @@ void NotesScreen::onGesture(const Gesture& g, Nav& nav) {
                                                    annotationTagFilter("")));
         return;
     }
-    if (!tag_.empty() && discardKey_.empty() && clearRect().contains(g.pos)) return setTag("", nav);
-    if (!searching_ && discardKey_.empty() && footerRect().contains(g.pos)) {
+    const Rect cr = clearRect();
+    const Rect clearHit{cr.x - 24, cr.y - 12, cr.w + 24, cr.h + 24};
+    if (!tag_.empty() && discardKey_.empty() && clearHit.contains(g.pos)) return setTag("", nav);
+    if (!searching_ && footerRect().contains(g.pos)) {
         if (pager_.pages() > 1) {
             jump_.emplace(std::vector<JumpGroup>{}, pager_.page(), pager_.pages());
             nav.damage(sheetArea(), Waveform::Ui);
-        }
-        return;
-    }
-    if (!discardKey_.empty()) {
-        if (confirmRect(0).contains(g.pos)) nav.library().discardConflict(discardKey_);
-        if (!confirmBox().contains(g.pos) || confirmRect(0).contains(g.pos) || confirmRect(1).contains(g.pos)) {
-            discardKey_.clear();
-            load(nav.library());
-            nav.damage(contentArea(), Waveform::Quality);
         }
         return;
     }
@@ -264,15 +279,23 @@ void NotesScreen::onGesture(const Gesture& g, Nav& nav) {
                     return;
                 }
                 const std::string result = nav.library().reapplyConflict(a.key);
-                if (!result.empty())  // an edit of an annotation still there, or the annotation made again
-                    plugins::annotationEvent(nav.plugins(), nav.library(),
-                                             result == a.conflictOf ? "highlightChanged" : "highlightCreated", result);
+                if (result.empty()) {
+                    nav.toast("This group library is read-only.");
+                    return;
+                }
+                plugins::annotationEvent(nav.plugins(), nav.library(),
+                                         result == a.conflictOf ? "highlightChanged" : "highlightCreated", result);
                 nav.sync().pushSoon();
                 load(nav.library());
                 nav.damage(contentArea(), Waveform::Quality);
+                if (!tag_.empty()) nav.damage(filterLineRect(), Waveform::Quality);
                 return;
             }
             if (noteRowButtonRect(rects[i], 1).contains(g.pos)) {
+                if (searching_) {
+                    nav.keyboard().hide();
+                    bottom_ = H();
+                }
                 discardKey_ = a.key;
                 nav.damage(confirmBox(), Waveform::Ui);
                 return;
@@ -294,6 +317,7 @@ void NotesScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
         return;
     load(nav.library());
     nav.damage(contentArea(), Waveform::Quality);
+    if (!tag_.empty()) nav.damage(filterLineRect(), Waveform::Quality);
 }
 
 }  // namespace zk

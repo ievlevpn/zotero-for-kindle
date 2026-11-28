@@ -19,10 +19,14 @@ namespace {
 int W() { return metrics().width; }
 int H() { return metrics().height; }
 
+bool hasChildren(Block::Kind k) {
+    return k == K::Column || k == K::Row || k == K::Box || k == K::Grid || k == K::Item;
+}
+
 // The first block (depth first) that `pred` accepts.
 const Block* findBlock(const Block& b, const std::function<bool(const Block&)>& pred) {
     if (pred(b)) return &b;
-    if (b.kind == K::Column || b.kind == K::Row)
+    if (hasChildren(b.kind))
         for (const auto& c : b.children)
             if (const Block* f = findBlock(c, pred)) return f;
     return nullptr;
@@ -36,7 +40,7 @@ const Block* input(const Block& root, const std::string& id) {
 
 void eachInput(const Block& b, const std::function<void(const Block&)>& f) {
     if (isInput(b)) f(b);
-    if (b.kind == K::Column || b.kind == K::Row)
+    if (hasChildren(b.kind))
         for (const auto& c : b.children) eachInput(c, f);
 }
 
@@ -48,7 +52,7 @@ bool cardChanged(const Block& before, const Block& after) {
             const Block* old = findBlock(before, [&](const Block& o) { return o.kind == K::Deck && o.id == b.id; });
             if (!old || old->children != b.children) changed = true;
         }
-        if (b.kind == K::Column || b.kind == K::Row)
+        if (hasChildren(b.kind))
             for (const auto& c : b.children) walk(c);
     };
     walk(after);
@@ -333,7 +337,11 @@ void PluginBody::turnPage(int delta, Nav& nav) {
 
 void PluginBody::tapBlocks(Point p, Nav& nav) {
     const auto hit = hitTest(laid_, p);
-    if (!hit) return;
+    if (!hit) {
+        if (!focus_.focused.empty()) setFocus("", nav);
+        return;
+    }
+    if (hit->kind != K::Search && hit->kind != K::Field && !focus_.focused.empty()) setFocus("", nav);
     switch (hit->kind) {
         case K::Button:
         case K::Buttons:

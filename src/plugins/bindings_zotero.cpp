@@ -257,10 +257,12 @@ JSValue removeNative(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
     };
     if (k == Kind::DeleteNote) {
         auto note = lib.note(key);
-        if (!note) {
-            if (lib.zoteroNote(key)) return nothing("the note is being deleted already");
+        if (!note || !lib.libraryShown(note->lib)) {
+            if (!note && lib.zoteroNote(key)) return nothing("the note is being deleted already");
             return JS_ThrowPlainError(c, "zk.zotero.deleteNote: no note %s", key.c_str());
         }
+        if (const std::string why = lib.groupEditRefusal(note->lib); !why.empty())
+            return JS_ThrowPlainError(c, "zk.zotero.deleteNote: %s", why.c_str());
         if (note->createdBy != p.manifest.id)
             return JS_ThrowPlainError(c, "zk.zotero.deleteNote: only a note this plugin added can be deleted (%s isn't)", key.c_str());
         auto parent = lib.zoteroItem(note->parentKey);
@@ -268,10 +270,12 @@ JSValue removeNative(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
         r.phrase = "delete a note it added to " + r.title;
     } else {
         auto item = lib.item(key);
-        if (!item) {
-            if (lib.zoteroItem(key)) return nothing("the item is being moved to the trash already");
+        if (!item || !lib.libraryShown(item->lib)) {
+            if (!item && lib.zoteroItem(key)) return nothing("the item is being moved to the trash already");
             return JS_ThrowPlainError(c, "zk.zotero.%s: no item %s", name.c_str(), key.c_str());
         }
+        if (const std::string why = lib.groupEditRefusal(item->lib); !why.empty())
+            return JS_ThrowPlainError(c, "zk.zotero.%s: %s", name.c_str(), why.c_str());
         r.title = quotedTitle(item->title);
         if (k == Kind::Trash) {
             r.phrase = "move " + r.title + " to the Zotero trash";

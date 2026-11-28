@@ -77,16 +77,29 @@ void OpenFlow::start(const ItemRow& row, Nav& nav, std::optional<AnnotationRecor
     }
     if (row.fileState == AttachmentRecord::State::Local) {
         pending_.erase(row.attachmentKey);
+        for (auto it2 = pending_.begin(); it2 != pending_.end();) {
+            if (!it2->second.running && (it2->second.listKey == listKey || it2->second.row.key == row.key))
+                it2 = pending_.erase(it2);
+            else ++it2;
+        }
         openNow(row, nav, at);
         if (done) done("");
         nav.sync().openBook(row.key, row.attachmentKey);  // refreshes its highlights
         return;
     }
     if (it != pending_.end()) tell(it->second.done, "Cancelled");  // a retry replaces the failed one
-    Pending p{row, nav.top() ? nav.top()->serial() : 0, nav.sync().busy() ? "Waiting for sync to finish…" : "Downloading…", true, std::move(at), listKey, {}};
+    for (auto it2 = pending_.begin(); it2 != pending_.end();) {
+        if (!it2->second.running && it2->first != row.attachmentKey &&
+            (it2->second.listKey == listKey || it2->second.row.key == row.key))
+            it2 = pending_.erase(it2);
+        else ++it2;
+    }
+    const bool waitingForSync = nav.sync().busy();
+    Pending p{row, nav.top() ? nav.top()->serial() : 0, waitingForSync ? "Waiting for sync to finish…" : "Downloading…", true, std::move(at), listKey, {}};
     if (done) p.done.push_back(std::move(done));
     pending_[row.attachmentKey] = std::move(p);
     nav.sync().openBook(row.key, row.attachmentKey);
+    if (waitingForSync) nav.redrawAll(Waveform::Ui);  // show "Waiting for sync to finish…" immediately
 }
 
 void OpenFlow::onSyncEvent(const SyncEvent& e, Nav& nav) {
@@ -107,6 +120,9 @@ void OpenFlow::onSyncEvent(const SyncEvent& e, Nav& nav) {
         if (!p.running) return;
         p.running = false;
         if (e.error) {
+            // Surface download errors via toast if we're on a screen that doesn't render row status (e.g. ItemDetails, Notes).
+            const bool stillThere = p.from && nav.top() && nav.top()->serial() == p.from;
+            if (stillThere && p.done.empty()) nav.toast(e.error->message);
             tell(p.done, e.error->message);
             return;
         }

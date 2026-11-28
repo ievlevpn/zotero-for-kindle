@@ -207,13 +207,17 @@ void WetInk::disconnect() {
     if (!connected_) return;
     gSem = gQueue = -1;
     unlink(kSessionMark);
-    sendMode(kModeOff);
-    post(kDisconnect, 1);
-    post(kWake, 1);
+    // Stop acker_ first, then drain any pending stroke/context semaphores before disconnecting
+    // so WetInkHandler is never left blocked waiting on an unacknowledged stroke.
     stop_ = true;
     post(kNews, 1);  // the ack thread waits on it: this is its wake to stop
     if (acker_.joinable()) acker_.join();
     take(kNews, 0);  // ours, if a news of the handler's woke it first (semaphores outlive the app)
+    while (take(kStroke, 0)) post(kStrokeDone, 1);
+    while (take(kContext, 0)) post(kContextDone, 1);
+    sendMode(kModeOff);
+    post(kDisconnect, 1);
+    post(kWake, 1);
     connected_ = false;
     log(LogLevel::Info, "wet ink: disconnected");
 }

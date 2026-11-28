@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "app/catalog_service.h"
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
@@ -21,18 +22,31 @@ constexpr int kTop = kHeaderH + 10;
 
 }  // namespace
 
+PluginLauncherScreen::PluginLauncherScreen(std::function<void(Nav&)> openPlugins) : openPlugins_(std::move(openPlugins)) {}
+
 int PluginLauncherScreen::perPage() const { return std::max(1, (H() - kTop - kPageIndicatorH) / kListRowH); }
+
+Rect PluginLauncherScreen::manageRect() const {
+    if (!openPlugins_) return {};
+    return {W() - kMargin - 240, 20, 240, 80};
+}
 
 void PluginLauncherScreen::load(Nav& nav) {
     PluginEntries* e = nav.pluginEntries();
     version_ = e ? e->version() : 0;
     rows_ = e ? e->mainScreens() : std::vector<PluginLaunch>{};
+    updatesWaiting_ = nav.catalog() ? nav.catalog()->updatesWaiting() : 0;
     pager_ = Pager(static_cast<int64_t>(rows_.size()), perPage());
 }
 
 void PluginLauncherScreen::onShow(Nav& nav) { load(nav); }
 
 void PluginLauncherScreen::onTick(Nav& nav) {
+    const int waiting = nav.catalog() ? nav.catalog()->updatesWaiting() : 0;
+    if (waiting != updatesWaiting_) {
+        updatesWaiting_ = waiting;
+        if (!manageRect().empty()) nav.damage(manageRect(), Waveform::Ui);
+    }
     PluginEntries* e = nav.pluginEntries();
     if (!e || e->version() == version_) return;
     const int page = pager_.page();
@@ -53,6 +67,10 @@ void PluginLauncherScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     fillRect(cr, {0, 0, W(), H()}, 255);
     drawHeader(cr, "Plugins", true);
+    if (const Rect mr = manageRect(); !mr.empty()) {
+        const std::string label = updatesWaiting_ > 0 ? "Updates (" + std::to_string(updatesWaiting_) + ")" : "Manage";
+        drawButton(cr, mr, label, updatesWaiting_ > 0);
+    }
     const TextStyle title{kSans, 9.5, 500}, quiet{kSans, 7, 400, false, kSecondary}, badge{kSans, 7, 500};
     if (rows_.empty()) {
         drawText(cr, "No plugin has a screen to open.", quiet, {kMargin, kTop + 20, W() - 2 * kMargin, 120}, 2);
@@ -88,6 +106,10 @@ void PluginLauncherScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type != GestureType::Tap) return;
     if (headerBackRect().contains(g.pos)) {
         nav.pop();
+        return;
+    }
+    if (!manageRect().empty() && manageRect().contains(g.pos)) {
+        openPlugins_(nav);
         return;
     }
     const auto rects = rowRects();

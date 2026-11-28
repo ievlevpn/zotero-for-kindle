@@ -331,6 +331,8 @@ Rect AnnotationEditor::commentRectAbove(Rect keyboard) {
     if (keyboard.empty()) return commentRect();
     return {40, std::max(0, keyboard.y - 290), metrics().width - 80, 260};
 }
+Rect AnnotationEditor::commentCancelRect(Rect box) { return {box.x + box.w - 30 - 150 - 16 - 160, box.y + 14, 160, 56}; }
+Rect AnnotationEditor::commentSaveRect(Rect box) { return {box.x + box.w - 30 - 150, box.y + 14, 150, 56}; }
 
 Rect AnnotationEditor::rect() const { return state_ == State::Comment ? commentBox_ : bar_.rect(); }
 
@@ -338,6 +340,7 @@ Rect AnnotationEditor::confirmRect(int i) const { return bar_.buttonRect(i); }
 
 std::string AnnotationEditor::question() const {
     if (annotation_.type == "note") return "Delete this note?";
+    if (annotation_.type == "ink") return "Delete this handwriting?";
     return annotation_.type == "image" ? "Delete this area?" : "Delete this highlight?";
 }
 
@@ -391,7 +394,9 @@ void AnnotationEditor::draw(cairo_t* cr, bool color) const {
         drawButton(cr, confirmRect(1), "Cancel", false);
         return;
     }
-    drawText(cr, annotation_.type == "note" ? "Note" : "Comment", {kSans, 8, 500}, {r.x + 30, r.y + 24, r.w - 60, 50}, 1);
+    drawText(cr, annotation_.type == "note" ? "Note" : "Comment", {kSans, 8, 500}, {r.x + 30, r.y + 24, r.w - 390, 50}, 1);
+    drawButton(cr, commentCancelRect(r), "Cancel", false);
+    drawButton(cr, commentSaveRect(r), "Save", true);
     const bool empty = comment_.empty();
     const TextStyle style{kSerif, 9, 400, false, empty ? kTertiary : kInk};
     const Rect text{r.x + 30, r.y + 84, r.w - 60, 110};
@@ -403,6 +408,11 @@ void AnnotationEditor::draw(cairo_t* cr, bool color) const {
 AnnotationEditor::Result AnnotationEditor::onTap(Point p, Nav& nav) {
     switch (state_) {
         case State::Comment:
+            if (commentCancelRect(commentBox_).contains(p)) {
+                nav.keyboard().hide();
+                return Result::Closed;
+            }
+            if (commentSaveRect(commentBox_).contains(p)) return saveComment(nav);
             if (commentBox_.contains(p)) return Result::Open;
             return saveComment(nav);  // a tap elsewhere keeps what was typed
         case State::Confirm:
@@ -483,13 +493,18 @@ AnnotationEditor::Result AnnotationEditor::onTap(Point p, Nav& nav) {
         Nav* n = &nav;
         const std::string key = annotation_.key;
         if (store_.edit) {
-            pickAnnotationTag(nav, [self](const std::string& tag) {
+            pickAnnotationTag(nav, [self, n](const std::string& tag) {
                 auto alive = self.lock();
                 AnnotationEditor* e = alive ? *alive : nullptr;
                 if (!e) return;
                 if (!has(e->annotation_.tags, tag)) e->annotation_.tags.push_back(tag);
                 e->store_.edit(e->annotation_);
                 e->changed_ = true;
+                std::vector<std::string> chips;
+                chips.push_back(tag);
+                for (const auto& t : recentChips(n->library()))
+                    if (t != tag && chips.size() < TagRow::kChips) chips.push_back(t);
+                e->bar_.tags().setChips(std::move(chips));
                 e->bar_.tags().setOn(e->annotation_.tags);
             });
             return Result::Open;

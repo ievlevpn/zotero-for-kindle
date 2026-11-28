@@ -502,8 +502,13 @@ std::vector<SearchHit> PdfEngine::search(const std::string& query, int maxHits) 
             std::string snippet = query;
             if (it != text.end()) {
                 const size_t pos = static_cast<size_t>(it - text.begin());
-                const size_t from = pos > 40 ? pos - 40 : 0;
-                snippet = (from ? "…" : "") + text.substr(from, pos - from + query.size() + 40);
+                size_t from = pos > 40 ? pos - 40 : 0;
+                while (from < pos && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) ++from;
+                size_t end = std::min(text.size(), pos + query.size() + 40);
+                while (end > pos + query.size() && end < text.size() &&
+                       (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+                    --end;
+                snippet = (from ? "…" : "") + text.substr(from, end - from);
                 for (char& c : snippet)
                     if (c == '\n') c = ' ';
                 at = pos + query.size();

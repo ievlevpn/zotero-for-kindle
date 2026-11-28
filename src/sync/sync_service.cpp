@@ -133,6 +133,7 @@ uint64_t SyncService::enqueue(Command c) {
         if (c.kind == Command::Kind::Sync || c.kind == Command::Kind::SyncWhenOnline)
             for (auto& q : commands_)
                 if (q.kind == Command::Kind::Sync || q.kind == Command::Kind::SyncWhenOnline) {
+                    if (c.kind == Command::Kind::Sync) q.kind = Command::Kind::Sync;  // manual sync overrides offline poll
                     if (q.request == 0) q.request = c.request;
                     return q.request;  // one pending sync is enough: the asker waits for that one
                 }
@@ -244,14 +245,15 @@ void SyncService::emit(SyncEvent e) {
 
 bool SyncService::sleepForMs(int ms) {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait_for(lock, std::chrono::milliseconds(ms), [this] { return stopping_.load(); });
-    return !stopping_;
+    cv_.wait_for(lock, std::chrono::milliseconds(ms),
+                 [this] { return stopping_.load() || *cancel_ || !commands_.empty(); });
+    return !stopping_ && !*cancel_ && commands_.empty();
 }
 
 bool SyncService::sleepFor(int seconds) {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait_for(lock, std::chrono::seconds(seconds), [this] { return stopping_.load(); });
-    return !stopping_;
+    cv_.wait_for(lock, std::chrono::seconds(seconds), [this] { return stopping_.load() || *cancel_; });
+    return !stopping_ && !*cancel_;
 }
 
 std::optional<SyncService::TimePoint> SyncService::nextWake(TimePoint lastSync, int intervalMinutes,
@@ -336,17 +338,19 @@ void SyncService::run() {
                 if (cmd.kind == Command::Kind::Push && cmd.request != 0 && !stopping_) *cancel_ = false;
             }
         }
-        busy_ = cmd.kind != Command::Kind::KeepDownloads;  // a book opened meanwhile goes first: not "waiting"
+        busy_ = cmd.kind != Command::Kind::KeepDownloads && cmd.kind != Command::Kind::SyncWhenOnline;  // don't block openBook while polling Wi-Fi
         std::optional<KeepAwakeScope> awake;
         try {
             if (cmd.kind == Command::Kind::SyncWhenOnline) {
                 // Wi-Fi comes back a few seconds after wake; wait for it here, quietly. Without
                 // keep-awake: with Wi-Fi off (many readers keep it off) the wait runs out, and
                 // holding the screensaver off for it kept the Kindle awake 2 minutes per wake.
+                // Also yields immediately if openBook / pushNow / manual sync arrives.
                 const auto until = Clock::now() + std::chrono::milliseconds(deps_.onlineGiveUpMs);
                 bool online = deps_.wifiUp();
-                while (!online && !stopping_ && Clock::now() < until && sleepForMs(deps_.onlinePollMs)) online = deps_.wifiUp();
-                if (!online || stopping_) {
+                while (!online && !stopping_ && !*cancel_ && Clock::now() < until && sleepForMs(deps_.onlinePollMs))
+                    online = deps_.wifiUp();
+                if (!online || stopping_ || *cancel_) {
                     if (cmd.request != 0 && !stopping_) {  // someone waits for this sync's end: it didn't happen
                         SyncEvent done;
                         done.kind = SyncEvent::Kind::SyncFinished;
@@ -357,6 +361,7 @@ void SyncService::run() {
                     busy_ = false;
                     continue;
                 }
+                busy_ = true;
                 cmd.kind = Command::Kind::Sync;
             }
             // Online (or not waiting): the work itself. Not kept downloads: they never hold the
@@ -414,6 +419,17 @@ void SyncService::run() {
                     }
                     std::vector<int64_t> passed;  // groups gone through: their errors are recorded
                     SyncReport pushed = pushChanges(w, &passed);  // ours first, so a pull can't make them look like conflicts
+                    if (const auto until = zoteroWaitUntil(w)) {
+                        lastSync = Clock::now();
+                        SyncEvent done;
+                        done.kind = SyncEvent::Kind::SyncFinished;
+                        done.request = cmd.request;
+                        done.error = UserError{ErrorKind::RateLimited, rateLimitMessage(*until), "waiting for Zotero"};
+                        done.report.error = done.error;
+                        done.report.pluginRefused = pushed.pluginRefused;
+                        if (!stopping_) emit(std::move(done));
+                        break;
+                    }
                     auto progress = [this](const SyncProgress& p) {
                         SyncEvent e;
                         e.kind = SyncEvent::Kind::SyncProgress;
@@ -435,7 +451,9 @@ void SyncService::run() {
                     if (!rep.error && !stopping_) {
                         SyncReport again = pushChanges(w, &passed);  // e.g. conflicts re-applied meanwhile
                         rep.groupErrors.insert(rep.groupErrors.end(), again.groupErrors.begin(), again.groupErrors.end());
+                        rep.pluginRefused += again.pluginRefused;
                     }
+                    rep.pluginRefused += pushed.pluginRefused;
                     rep.groupErrors.insert(rep.groupErrors.begin(), pushed.groupErrors.begin(), pushed.groupErrors.end());
                     recordGroupErrors(*w.lib, passed, rep);
                     SyncEvent done;
@@ -494,6 +512,8 @@ void SyncService::run() {
                         r.removed ? "removed from the Kindle" : "not removed", r.downloaded, r.unsent);
                     SyncEvent done;
                     done.kind = SyncEvent::Kind::SyncFinished;
+                    done.localOnly = true;
+                    done.libraryId = cmd.lib;
                     emit(std::move(done));
                     break;
                 }
@@ -505,6 +525,7 @@ void SyncService::run() {
                     }
                     SyncEvent done;
                     done.kind = SyncEvent::Kind::SyncFinished;
+                    done.localOnly = true;
                     emit(std::move(done));
                     break;
                 }

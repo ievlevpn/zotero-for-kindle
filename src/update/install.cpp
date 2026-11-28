@@ -260,9 +260,9 @@ bool installRelease(const InstallPaths& p, const std::string& newDir, Version fr
     };
     // The running version, an update not yet confirmed (its first minute): it runs well enough to
     // install the next one, so it is confirmed now and the new backup is of it.
-    if (fs::exists(update / "state") && confirmRunning(p, from))
+    if (fs::exists(update / "state", ec) && confirmRunning(p, from))
         log(LogLevel::Info, "update: confirmed before installing %s", to.str().c_str());
-    if (fs::exists(update / "state")) {  // an earlier update the launcher hasn't settled: its backup stays
+    if (fs::exists(update / "state", ec)) {  // an earlier update the launcher hasn't settled: its backup stays
         log(LogLevel::Warn, "update: %s not installed: an earlier update is pending", to.str().c_str());
         if (err) *err = {ErrorKind::Other, "Restart Zotero before updating.", "update/state exists"};
         dropDownload();
@@ -289,15 +289,15 @@ bool installRelease(const InstallPaths& p, const std::string& newDir, Version fr
     if (ec) return failBeforeSwap("can't create " + old.string() + ": " + ec.message());
     for (const char* d : kSwapped) {
         step("update: backing up the app");
-        if (fs::exists(app / d)) fs::copy(app / d, old / d, fs::copy_options::recursive, ec);
+        if (fs::exists(app / d, ec) && !ec) fs::copy(app / d, old / d, fs::copy_options::recursive, ec);
         if (ec) return failBeforeSwap(std::string("backup of ") + d + ": " + ec.message());
     }
-    if (fs::exists(p.launcherPath)) fs::copy_file(p.launcherPath, old / "Zotero.sh", ec);
+    if (fs::exists(p.launcherPath, ec) && !ec) fs::copy_file(p.launcherPath, old / "Zotero.sh", ec);
     if (ec) return failBeforeSwap("backup of the launcher: " + ec.message());
     // The account list's backup and an old config.json's stay beside them, off the USB drive, private.
     // A config.json naming no listed account (a removed one's) is nobody's key: not kept anywhere.
     for (const auto& [file, backup] : {std::pair{p.configFile, configBackup}, std::pair{p.accountsFile, accountsBackup}}) {
-        if (file.empty() || !fs::exists(file)) continue;
+        if (file.empty() || !fs::exists(file, ec) || ec) continue;
         if (file == p.configFile && !configOfListedAccount(p)) {
             log(LogLevel::Warn, "update: %s names no account on the Kindle; not backed up", file.c_str());
             continue;
@@ -307,7 +307,7 @@ bool installRelease(const InstallPaths& p, const std::string& newDir, Version fr
         if (ec) return failBeforeSwap("backup of " + file + ": " + ec.message());
     }
     std::string dbError;
-    if (!p.dbPath.empty() && fs::exists(p.dbPath) && !backupDatabase(p.dbPath, (old / "zotero.db").string(), beat, &dbError))
+    if (!p.dbPath.empty() && fs::exists(p.dbPath, ec) && !ec && !backupDatabase(p.dbPath, (old / "zotero.db").string(), beat, &dbError))
         return failBeforeSwap(dbError);
     for (const AccountLibrary& a : librariesToBackUp(p, old, hooks)) {
         fs::create_directories(old / "accounts" / std::to_string(a.userId), ec);
@@ -332,7 +332,7 @@ bool installRelease(const InstallPaths& p, const std::string& newDir, Version fr
     fs::remove_all(trash, ec);
     fs::create_directories(trash, ec);
     for (const char* d : kSwapped) {
-        if (fs::exists(app / d)) fs::rename(app / d, trash / d, ec);
+        if (fs::exists(app / d, ec) && !ec) fs::rename(app / d, trash / d, ec);
         if (!ec) fs::rename(fresh / d, app / d, ec);
         if (ec) return failDuringSwap(std::string("swap of ") + d + ": " + ec.message());
     }
@@ -351,7 +351,7 @@ bool installRelease(const InstallPaths& p, const std::string& newDir, Version fr
         if (e2) log(LogLevel::Warn, "update: %s not removed: %s", stale, e2.message().c_str());
         else log(LogLevel::Info, "update: removed %s", stale);
     }
-    if (fs::exists(fresh / "LICENSE")) fs::copy_file(fresh / "LICENSE", app / "LICENSE", fs::copy_options::overwrite_existing, ec);
+    if (fs::exists(fresh / "LICENSE", ec) && !ec) fs::copy_file(fresh / "LICENSE", app / "LICENSE", fs::copy_options::overwrite_existing, ec);
     fs::remove_all(fresh, ec);
 
     // 4. Done: the launcher starts the new version next.
