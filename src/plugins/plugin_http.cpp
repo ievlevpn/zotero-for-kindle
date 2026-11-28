@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -57,6 +58,32 @@ bool isPublicAddress(const sockaddr* sa, socklen_t len) {
         if (b[0] == 0xFE && (b[1] & 0xC0) == 0xC0) return false;  // fec0::/10 site-local (old)
         if (b[0] == 0xFF) return false;                           // multicast
         return true;
+    }
+    return false;
+}
+
+bool isTailscaleAddress(const sockaddr* sa, socklen_t len) {
+    if (!sa || len < static_cast<socklen_t>(sizeof(sa_family_t))) return false;
+    if (sa->sa_family == AF_INET) {
+        if (len < static_cast<socklen_t>(sizeof(sockaddr_in))) return false;
+        sockaddr_in v4;
+        std::memcpy(&v4, sa, sizeof v4);
+        return (ntohl(v4.sin_addr.s_addr) >> 22) == (0x64400000u >> 22);  // 100.64.0.0/10
+    }
+    if (sa->sa_family == AF_INET6) {
+        if (len < static_cast<socklen_t>(sizeof(sockaddr_in6))) return false;
+        sockaddr_in6 v6;
+        std::memcpy(&v6, sa, sizeof v6);
+        const unsigned char* b = v6.sin6_addr.s6_addr;
+        // Tailscale IPv6 ULA prefix: fd7a:115c:a1e0::/48
+        if (b[0] == 0xfd && b[1] == 0x7a && b[2] == 0x11 && b[3] == 0x5c && b[4] == 0xa1 && b[5] == 0xe0) return true;
+        // IPv4-mapped ::ffff:100.64.0.0/10
+        bool zeros = true;
+        for (int i = 0; i < 10; ++i) zeros = zeros && b[i] == 0;
+        if (zeros && b[10] == 0xFF && b[11] == 0xFF) {
+            const uint32_t v4 = (uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) | (uint32_t(b[14]) << 8) | b[15];
+            return (v4 >> 22) == (0x64400000u >> 22);
+        }
     }
     return false;
 }
@@ -174,14 +201,31 @@ std::optional<Url> resolve(const Url& base, std::string loc) {
     return parseUrl(base.origin() + path.substr(0, path.rfind('/') + 1) + loc);
 }
 
-std::string normalisedHost(const std::string& configured) {
-    if (configured.empty()) return "";
+struct WebdavTarget {
+    std::string host, port;  // port "" when unspecified or default 443
+};
+
+WebdavTarget parseWebdav(const std::string& configured) {
+    if (configured.empty()) return {};
     if (configured.find("://") != std::string::npos) {
         auto u = parseUrl(configured);
-        return u ? u->host : lower(configured);
+        return u ? WebdavTarget{u->host, u->port} : WebdavTarget{lower(configured), ""};
     }
-    if (auto u = parseUrl("https://" + configured)) return u->host;
-    return lower(configured);
+    if (auto u = parseUrl("https://" + configured)) return {u->host, u->port};
+    return {lower(configured), ""};
+}
+
+bool isTailnet(const std::string& host) {
+    return host.size() > 7 && host.compare(host.size() - 7, 7, ".ts.net") == 0;
+}
+
+bool hasLocalSocksProxy() {
+    const char* p = std::getenv("ALL_PROXY");
+    if (!p || !*p) p = std::getenv("all_proxy");
+    if (!p || !*p) return false;
+    std::string_view sv(p);
+    return sv.rfind("socks5h://127.0.0.1:", 0) == 0 || sv.rfind("socks5://127.0.0.1:", 0) == 0 ||
+           sv.rfind("socks5h://localhost:", 0) == 0 || sv.rfind("socks5://localhost:", 0) == 0;
 }
 
 bool isZotero(const std::string& host) {
@@ -210,16 +254,20 @@ bool declared(const PluginManifest& m, const std::string& host) {
 }
 
 // The rules for one URL, the first (`from` null) or a redirect's target. anyOnly: allowed only by
-// net:* or a wildcard (its addresses must then be public).
+// net:* or a wildcard (its addresses must then be public, or Tailscale CGNAT for *.ts.net).
 Url check(const PluginManifest& m, const std::optional<Url>& u, const std::string& raw, const Url* from,
-          const std::string& webdav, bool& anyOnly) {
+          const WebdavTarget& webdav, bool& anyOnly) {
     const std::string at = from ? "zk.fetch(\"" + from->shown() + "\"): the redirect to " : "zk.fetch: ";
     using K = FetchError::Kind;
     if (!u) throw FetchError(K::Refused, at + "\"" + clip(raw) + "\" isn't a valid URL");
     if (u->scheme != "https")
         throw FetchError(K::Refused, from ? at + u->shown() + " is refused (only https:// is allowed)"
                                           : "zk.fetch: only https:// URLs are allowed (\"" + clip(raw) + "\")");
-    if (isZotero(u->host) || (!webdav.empty() && u->host == webdav))
+    // Block WebDAV across all ports on normal hosts; on Tailscale Serve (*.ts.net), each port is an
+    // isolated backend service, so allow other ports when WebDAV has an explicit port configured.
+    const bool hitsWebdav = !webdav.host.empty() && u->host == webdav.host &&
+                            (!isTailnet(u->host) || webdav.port.empty() || u->port == webdav.port);
+    if (isZotero(u->host) || hitsWebdav)
         throw FetchError(K::Refused, (from ? at + u->shown() + " is refused: p" : "zk.fetch: p") + "lugins can't connect to " +
                                          u->host + " (zotero.org and the WebDAV server are the app's own)");
     if (u->userinfo)
@@ -246,14 +294,18 @@ bool isRedirect(long status) { return status == 301 || status == 302 || status =
 
 }  // namespace
 
-PluginHttp::PluginHttp(Http& inner, std::string webdavHost) : inner_(inner), webdav_(normalisedHost(webdavHost)) {}
+PluginHttp::PluginHttp(Http& inner, std::string webdavHost) : inner_(inner) { setWebdavHost(webdavHost); }
 
-void PluginHttp::setWebdavHost(const std::string& host) { webdav_ = normalisedHost(host); }
+void PluginHttp::setWebdavHost(const std::string& host) {
+    const WebdavTarget t = parseWebdav(host);
+    webdav_ = t.host;
+    webdavPort_ = t.port;
+}
 
 std::optional<FetchError> checkFetchUrl(const PluginManifest& m, const std::string& url, const std::string& webdavHost) {
     try {
         bool anyOnly = false;
-        check(m, parseUrl(url), url, nullptr, normalisedHost(webdavHost), anyOnly);
+        check(m, parseUrl(url), url, nullptr, parseWebdav(webdavHost), anyOnly);
         return std::nullopt;
     } catch (const FetchError& e) {
         return e;
@@ -266,7 +318,8 @@ HttpResponse PluginHttp::send(const PluginManifest& m, HttpRequest in, int timeo
     const std::string over = limits.maxBytes == kFetchMaxBytes ? "10 MB" : std::to_string(limits.maxBytes >> 20) + " MB";
     const auto deadline = started + std::chrono::milliseconds(timeoutMs);
     bool anyOnly = false;
-    Url u = check(m, parseUrl(in.url), in.url, nullptr, webdav_, anyOnly);
+    const WebdavTarget webdav{webdav_, webdavPort_};
+    Url u = check(m, parseUrl(in.url), in.url, nullptr, webdav, anyOnly);
     const std::string first = u.shown();
 
     std::string method = in.method;
@@ -308,8 +361,16 @@ HttpResponse PluginHttp::send(const PluginManifest& m, HttpRequest in, int timeo
         r.cancel = in.cancel;
         r.outFile = limits.outFile;  // a redirect's own body is written there too, then replaced by the next hop's
         r.onProgress = limits.onProgress;
-        r.noProxy = true;  // the address checked is the peer's
-        if (anyOnly) r.allowAddress = [](const sockaddr* a, socklen_t n) { return isPublicAddress(a, n); };
+        const bool tailnet = isTailnet(u.host);
+        r.noProxy = !tailnet;  // direct unless reaching a *.ts.net tailnet host (userspace Tailscale SOCKS5 on rootless Kindle)
+        if (anyOnly) {
+            if (tailnet) {
+                if (!hasLocalSocksProxy())
+                    r.allowAddress = [](const sockaddr* a, socklen_t n) { return isPublicAddress(a, n) || isTailscaleAddress(a, n); };
+            } else {
+                r.allowAddress = [](const sockaddr* a, socklen_t n) { return isPublicAddress(a, n); };
+            }
+        }
         HttpResponse resp = inner_.send(r);
 
         if (in.cancel && *in.cancel) throw FetchError(K::Network, "zk.fetch(\"" + first + "\") was cancelled");
@@ -332,7 +393,7 @@ HttpResponse PluginHttp::send(const PluginManifest& m, HttpRequest in, int timeo
         }
         if (redirects == kFetchMaxRedirects)
             throw FetchError(K::Refused, "zk.fetch(\"" + first + "\"): more than " + std::to_string(kFetchMaxRedirects) + " redirects");
-        Url next = check(m, resolve(u, loc->second), loc->second, &u, webdav_, anyOnly);
+        Url next = check(m, resolve(u, loc->second), loc->second, &u, webdav, anyOnly);
         // As browsers do: 303 (and 301/302 after a POST) turn into a GET without the body.
         if ((resp.status == 303 && method != "HEAD") || ((resp.status == 301 || resp.status == 302) && method == "POST")) {
             if (method != "HEAD") method = "GET";

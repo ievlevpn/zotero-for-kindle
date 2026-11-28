@@ -790,3 +790,55 @@ TEST_CASE("fetch: a preview's download (zk.reader.open) streams to the app's fil
     CHECK(plugins::checkFetchUrl(manifest({}, {"dav.example.org"}), "https://dav.example.org/x", "https://dav.example.org/webdav")->kind ==
           FetchError::Kind::Refused);
 }
+
+TEST_CASE("fetch: *.ts.net services on another port than WebDAV are allowed with net:* and Tailscale addresses") {
+    FakeHttp fake;
+    fake.expect("GET", "https://brighton.tail35a6b6.ts.net:8457/today.json", FakeHttp::ok("{\"edition\":1}"));
+    PluginHttp ph(fake, "https://brighton.tail35a6b6.ts.net:8443/zotero/");
+    const auto any = manifest({Permission::NetAny});
+
+    // The WebDAV port itself stays refused.
+    Outcome webdavPort = send(ph, any, get("https://brighton.tail35a6b6.ts.net:8443/zotero/"));
+    REQUIRE(webdavPort.threw);
+    CHECK(webdavPort.kind == FetchError::Kind::Refused);
+
+    // Another Tailscale Serve port on the same *.ts.net machine succeeds.
+    Outcome gazette = send(ph, any, get("https://brighton.tail35a6b6.ts.net:8457/today.json"));
+    REQUIRE_FALSE(gazette.threw);
+    CHECK(gazette.resp.body == "{\"edition\":1}");
+    REQUIRE(fake.sent.size() == 1);
+    CHECK_FALSE(fake.sent[0].noProxy);  // userspace Tailscale SOCKS5 proxy allowed for *.ts.net
+
+    // Address gate allows Tailscale 100.64.0.0/10 and fd7a:115c:a1e0::/48, still refuses 127.0.0.1 and 192.168.1.1.
+    sockaddr_in ts4{};
+    ts4.sin_family = AF_INET;
+    inet_pton(AF_INET, "100.105.250.68", &ts4.sin_addr);
+    CHECK(plugins::isTailscaleAddress(reinterpret_cast<const sockaddr*>(&ts4), sizeof ts4));
+    CHECK_FALSE(plugins::isPublicAddress(reinterpret_cast<const sockaddr*>(&ts4), sizeof ts4));
+
+    sockaddr_in lo4{};
+    lo4.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &lo4.sin_addr);
+    CHECK_FALSE(plugins::isTailscaleAddress(reinterpret_cast<const sockaddr*>(&lo4), sizeof lo4));
+
+    sockaddr_in lan4{};
+    lan4.sin_family = AF_INET;
+    inet_pton(AF_INET, "192.168.1.1", &lan4.sin_addr);
+    CHECK_FALSE(plugins::isTailscaleAddress(reinterpret_cast<const sockaddr*>(&lan4), sizeof lan4));
+
+    sockaddr_in6 ts6{};
+    ts6.sin6_family = AF_INET6;
+    inet_pton(AF_INET6, "fd7a:115c:a1e0::1", &ts6.sin6_addr);
+    CHECK(plugins::isTailscaleAddress(reinterpret_cast<const sockaddr*>(&ts6), sizeof ts6));
+
+    if (fake.sent[0].allowAddress) {
+        CHECK(fake.sent[0].allowAddress(reinterpret_cast<const sockaddr*>(&ts4), sizeof ts4));
+        CHECK(fake.sent[0].allowAddress(reinterpret_cast<const sockaddr*>(&ts6), sizeof ts6));
+        CHECK_FALSE(fake.sent[0].allowAddress(reinterpret_cast<const sockaddr*>(&lo4), sizeof lo4));
+        CHECK_FALSE(fake.sent[0].allowAddress(reinterpret_cast<const sockaddr*>(&lan4), sizeof lan4));
+    }
+
+    // Without an explicit WebDAV port, all ports on that *.ts.net host stay refused.
+    PluginHttp phNoPort(fake, "https://brighton.tail35a6b6.ts.net/zotero/");
+    CHECK(send(phNoPort, any, get("https://brighton.tail35a6b6.ts.net:8457/today.json")).kind == FetchError::Kind::Refused);
+}

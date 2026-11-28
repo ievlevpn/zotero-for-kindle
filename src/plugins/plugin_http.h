@@ -41,6 +41,8 @@ constexpr size_t kFetchMaxPendingBytes = 20u << 20;  // their request bodies tog
 // addresses (IPv4-mapped, -compatible and NAT64 IPv6 addresses are judged by their IPv4 part), and
 // for anything that isn't a whole IPv4 or IPv6 address.
 bool isPublicAddress(const sockaddr*, socklen_t);
+// True for Tailscale addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48), allowed only for *.ts.net hosts.
+bool isTailscaleAddress(const sockaddr*, socklen_t);
 
 // Why a plugin request didn't produce a response.
 struct FetchError : std::runtime_error {
@@ -83,6 +85,7 @@ public:
 private:
     Http& inner_;
     std::string webdav_;
+    std::string webdavPort_;
 };
 
 // What a request came to: a response, or why not.
