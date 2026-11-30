@@ -234,4 +234,10 @@ done
 if [ "$code" != 0 ] && [ "$code" != 75 ] && [ -e "$ZK_INK_MARK" ]; then
     DISPLAY=$ZK_DISPLAY ./bin/zotero --reset-system-ink >> log/zotero.log 2>&1
 fi
+# Remove any leftover temporary pairing port rule if the app exited abnormally mid-Setup.
+if [ -f /tmp/zk-pair-port ]; then
+    read -r pair_port < /tmp/zk-pair-port 2>/dev/null || pair_port=
+    case "$pair_port" in ''|*[!0-9]*) ;; *) iptables -D INPUT -i wlan0 -p tcp --dport "$pair_port" -j ACCEPT 2>/dev/null || true ;; esac
+    rm -f /tmp/zk-pair-port
+fi
 exit 0  # finish: whatever happened to the app, the Kindle may sleep again

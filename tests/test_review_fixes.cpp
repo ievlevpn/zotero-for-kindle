@@ -123,7 +123,7 @@ TEST_CASE("review I-4b: leaving Setup while it checks doesn't wait for the netwo
         },
         [](const Config&, Nav&) {});
     setup->onShow(nav);
-    setup->onGesture(tapAt(SetupScreen::connectRect().center()), nav);
+    setup->onGesture(tapAt(setup->connectRect().center()), nav);
     REQUIRE(setup->checking());
     const auto t0 = std::chrono::steady_clock::now();
     setup.reset();

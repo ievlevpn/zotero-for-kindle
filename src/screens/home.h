@@ -61,6 +61,8 @@ struct HomeActions {
     // Two accounts or more (spec: multiple accounts, Screens): the open account's name, a chip
     // after the title that opens the account sheet ("" or unset: no chip, Home as with one).
     std::function<std::string()> accountChip;
+    // Open account's display name (even with one account), for the first-sync welcome card.
+    std::function<std::string()> accountName;
     std::function<AccountSheet()> accountSheet;
     // A choice in the sheet (Switch: to `userId`; Add; Manage).
     std::function<void(AccountSheet::Action, int64_t userId)> accountChoice;
@@ -155,6 +157,8 @@ private:
     std::optional<AccountSheet> accountSheet_;  // the chip tapped
     Rect sheetArea() const;
     int64_t total_ = 0;
+    int64_t collections_ = 0;
+    std::string userName_;
     bool safe_ = false;                  // the safe-mode notice is wanted
     std::optional<std::string> update_;  // the version the banner names
     bool pluginsIcon_ = false, pluginsDot_ = false;

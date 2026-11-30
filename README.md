@@ -13,13 +13,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><img src="docs/screenshots/home.png" width="190" alt="Home"><br><sub>Home</sub></td>
-    <td align="center"><img src="docs/screenshots/reader.png" width="190" alt="Reading, with a highlight"><br><sub>Reading</sub></td>
-    <td align="center"><img src="docs/screenshots/reader-menus.png" width="190" alt="The reading menu"><br><sub>Reading menu</sub></td>
-    <td align="center"><img src="docs/screenshots/notes.png" width="190" alt="Notes"><br><sub>Highlights and notes</sub></td>
+    <td align="center"><img src="docs/screenshots/setup.png" width="160" alt="Sign in by QR code"><br><sub>Sign in (QR)</sub></td>
+    <td align="center"><img src="docs/screenshots/home.png" width="160" alt="Home"><br><sub>Home</sub></td>
+    <td align="center"><img src="docs/screenshots/reader.png" width="160" alt="Reading, with a highlight"><br><sub>Reading</sub></td>
+    <td align="center"><img src="docs/screenshots/reader-menus.png" width="160" alt="The reading menu"><br><sub>Reading menu</sub></td>
+    <td align="center"><img src="docs/screenshots/notes.png" width="160" alt="Notes"><br><sub>Highlights and notes</sub></td>
   </tr>
   <tr>
-    <td align="center" colspan="4"><img src="docs/screenshots/scribe-landscape.png" width="800" alt="Kindle Scribe, landscape, two columns"><br><sub>Kindle Scribe, landscape, two columns</sub></td>
+    <td align="center" colspan="5"><img src="docs/screenshots/scribe-landscape.png" width="820" alt="Kindle Scribe, landscape, two columns"><br><sub>Kindle Scribe, landscape, two columns</sub></td>
   </tr>
 </table>
 
@@ -78,9 +79,9 @@ from *Settings → Check for updates* on the Kindle.
 One Kindle can hold up to three Zotero accounts, for a family or a shared device. With one account nothing looks
 different: *Settings → Accounts* shows it, with *Add account*.
 
-- **Add account** opens the same screen as the first start: a user ID and API key (and WebDAV, if that account
-  uses it). Each Zotero user can be on the Kindle once. You can also add one over USB with a `config.json`
-  ([INSTALL.md](INSTALL.md#or-put-the-account-in-a-file)).
+- **Add account** opens the same screen as the first start: scan the QR code with your phone or computer (or type an
+  API key on the Kindle, with optional WebDAV). Your Zotero user ID is fetched automatically, and each Zotero user can
+  be on the Kindle once. You can also add one over USB with a `config.json` ([INSTALL.md](INSTALL.md#or-put-the-account-in-a-file-over-usb)).
 - **Switching.** With two or more accounts, Home's header shows the open one; tap it to switch. Each account keeps
   its own library, downloads, reading positions and plugin data; only the open account syncs. Changes not yet sent
   go first (up to 15 seconds, or *Skip*: they wait in that account for its next sync).

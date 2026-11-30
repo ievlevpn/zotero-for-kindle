@@ -40,7 +40,7 @@ std::optional<Config> parse(const std::string& text) {
     c.webdavUrl = str("webdavUrl");
     c.webdavUser = str("webdavUser");
     c.webdavPassword = str("webdavPassword");
-    if (c.userId <= 0 || c.apiKey.empty()) return std::nullopt;  // WebDAV is optional; the account is not
+    if (c.apiKey.empty() || c.userId < 0) return std::nullopt;  // userId can be resolved from /keys/current
     return c;
 }
 
@@ -114,7 +114,7 @@ bool importDroppedConfig(const std::string& droppedPath, const std::string& dir)
     if (!text) return false;
     auto c = parse(*text);
     if (!c) {
-        log(LogLevel::Warn, "config: %s is missing userId or apiKey; left in place", droppedPath.c_str());
+        log(LogLevel::Warn, "config: %s is missing apiKey; left in place", droppedPath.c_str());
         return false;
     }
     if (!saveConfig(dir, *c)) return false;

@@ -31,6 +31,7 @@ public:
     bool syncing() const { return syncing_ || uploading_ > 0; }
     bool hasError() const { return error_.has_value() || pushError_.has_value(); }
     const UserError& error() const { return error_ ? *error_ : *pushError_; }
+    const SyncProgress& progress() const { return progress_; }
     std::string line(int64_t nowMs) const;
     int64_t msSinceSync(int64_t nowMs) const;  // INT64_MAX before the first sync
     void drawIndicator(cairo_t*, Rect) const;

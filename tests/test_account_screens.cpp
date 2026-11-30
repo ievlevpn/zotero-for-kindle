@@ -147,17 +147,20 @@ struct Rig {
         u.resetFile = (dir / "reset-pin.txt").string();
         u.wallMs = [this] { return wall.load(); };
         u.online = [this] { return online.load(); };
-        u.checkKey = [](const Config& c, std::string* name) {
+        u.checkKey = [](Config& c, std::string* name) {
             const std::string owner = c.apiKey.rfind("key", 0) == 0 ? c.apiKey.substr(3) : "";
-            if (owner != std::to_string(c.userId))
+            const int64_t ownerId = owner.empty() ? 0 : std::strtoll(owner.c_str(), nullptr, 10);
+            if (ownerId <= 0 || (c.userId > 0 && ownerId != c.userId))
                 return UserError{ErrorKind::ApiKeyRejected, "This API key belongs to another Zotero user (ID " + owner + ").", "userID mismatch"};
+            if (c.userId <= 0) c.userId = ownerId;
             if (name) *name = "user" + owner;
             return UserError{};
         };
         u.keyOwner = [this, check = u.checkKey](const Config& c) {
             if (ownerAnswer) return ownerAnswer(c);
+            Config copy = c;
             std::string name;
-            return check(c, &name);
+            return check(copy, &name);
         };
         u.noAccount = [this](std::unique_ptr<Screen> s) {
             ++noAccounts;
@@ -404,18 +407,20 @@ TEST_CASE("account screens: the sheet shows a locked account's name and lock onl
 
 // ---- Add account, Update key ---------------------------------------------------------------------
 
-TEST_CASE("account screens: Add account refuses a user already on the Kindle, before the network") {
+TEST_CASE("account screens: Add account refuses a user already on the Kindle") {
     Rig k;
     k.openAt(11);
     k.ui->addAccount(k.app);
     auto* setup = k.topAs<SetupScreen>();
     REQUIRE(setup);
     CHECK(setup->purpose().kind == SetupPurpose::Kind::Add);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(0)), k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Text, "22"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(1)), k.app);
+    setup->onGesture(tapOn(setup->fieldRect(0)), k.app);
     setup->onKey(KeyEvent{KeyEvent::Code::Text, "key22"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+    setup->onGesture(tapOn(setup->connectRect()), k.app);
+    REQUIRE(eventually([&] {
+        k.app.step(0);
+        return !setup->checking();
+    }));
     REQUIRE(setup->error());
     CHECK(setup->error()->message == "Anna is already on this Kindle");
     CHECK_FALSE(setup->checking());
@@ -427,11 +432,9 @@ TEST_CASE("account screens: Add account with a new user's key adds it, switches 
     k.ui->addAccount(k.app);
     auto* setup = k.topAs<SetupScreen>();
     REQUIRE(setup);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(0)), k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Text, "33"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(1)), k.app);
+    setup->onGesture(tapOn(setup->fieldRect(0)), k.app);
     setup->onKey(KeyEvent{KeyEvent::Code::Text, "key33"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+    setup->onGesture(tapOn(setup->connectRect()), k.app);
     CHECK_FALSE(fs::exists(accountPaths(k.paths, 33).root));
     CHECK_FALSE(loadCredentials(k.paths, 33));
     REQUIRE(eventually([&] {
@@ -486,7 +489,7 @@ TEST_CASE("account screens: a first account added from a dropped config.json lea
     auto* setup = k.topAs<SetupScreen>();
     REQUIRE(setup);
     CHECK(setup->config().userId == 33);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+    setup->onGesture(tapOn(setup->connectRect()), k.app);
     REQUIRE(eventually([&] {
         k.app.step(0);
         return k.session() && k.session()->userId() == 33 && !k.switcher->busy();
@@ -503,23 +506,11 @@ TEST_CASE("account screens: Update key refuses another user's key; the same user
     REQUIRE(setup);
     CHECK(setup->purpose().kind == SetupPurpose::Kind::Update);
     CHECK(setup->config().userId == 11);
-    // Another user's ID: refused before the network.
-    setup->onGesture(tapOn(SetupScreen::fieldRect(0)), k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Text, "22"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
-    REQUIRE(setup->error());
-    CHECK(setup->error()->message == "This key is for another account — use Add account");
-    // This user's ID with another user's key: Zotero says whose it is.
-    setup->onGesture(tapOn(SetupScreen::fieldRect(0)), k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
-    setup->onKey(KeyEvent{KeyEvent::Code::Text, "11"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(1)), k.app);
+    // Another user's key: Zotero says whose it is, and Update refuses it.
+    setup->onGesture(tapOn(setup->fieldRect(0)), k.app);
     for (int i = 0; i < 5; ++i) setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
     setup->onKey(KeyEvent{KeyEvent::Code::Text, "key22"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+    setup->onGesture(tapOn(setup->connectRect()), k.app);
     REQUIRE(eventually([&] {
         k.app.step(0);
         return !setup->checking();
@@ -527,13 +518,14 @@ TEST_CASE("account screens: Update key refuses another user's key; the same user
     REQUIRE(setup->error());
     CHECK(setup->error()->message == "This key is for another account — use Add account");
     CHECK(loadCredentials(k.paths, 11)->apiKey == "key11");
-    // The same user's key (as a new one would be): kept.
-    setup->onGesture(tapOn(SetupScreen::fieldRect(1)), k.app);
+    // The same user's key (with WebDAV expanded): kept.
+    setup->onGesture(tapOn(setup->fieldRect(0)), k.app);
     for (int i = 0; i < 5; ++i) setup->onKey(KeyEvent{KeyEvent::Code::Backspace}, k.app);
     setup->onKey(KeyEvent{KeyEvent::Code::Text, "key11"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::fieldRect(2)), k.app);
+    setup->onGesture(tapOn(setup->webdavToggleRect()), k.app);
+    setup->onGesture(tapOn(setup->fieldRect(1)), k.app);
     setup->onKey(KeyEvent{KeyEvent::Code::Text, "https://dav.example.org/"}, k.app);
-    setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+    setup->onGesture(tapOn(setup->connectRect()), k.app);
     REQUIRE(eventually([&] {
         k.app.step(0);
         return !k.topAs<SetupScreen>();
@@ -1412,11 +1404,9 @@ TEST_CASE("account screens: an account confirmed by Setup while the open account
         k.ui->addAccount(k.app);
         auto* setup = k.topAs<SetupScreen>();
         REQUIRE(setup);
-        setup->onGesture(tapOn(SetupScreen::fieldRect(0)), k.app);
-        setup->onKey(KeyEvent{KeyEvent::Code::Text, "33"}, k.app);
-        setup->onGesture(tapOn(SetupScreen::fieldRect(1)), k.app);
+        setup->onGesture(tapOn(setup->fieldRect(0)), k.app);
         setup->onKey(KeyEvent{KeyEvent::Code::Text, "key33"}, k.app);
-        setup->onGesture(tapOn(SetupScreen::connectRect()), k.app);
+        setup->onGesture(tapOn(setup->connectRect()), k.app);
         // The check's answer is taken (its result deferred to the end of the step)...
         REQUIRE(eventually([&] {
             setup->onTick(k.app);

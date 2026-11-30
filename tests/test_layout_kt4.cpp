@@ -155,8 +155,11 @@ TEST_CASE("kt4 layout: the plugins list fits, above its page indicator") {
 
 TEST_CASE("kt4 layout: Setup's fields and Connect fit") {
     ScopedMetrics s(kKt4);
-    for (int i = 0; i < SetupScreen::kFields; ++i) CHECK(inside(SetupScreen::fieldRect(i), kKt4.height));
-    CHECK(inside(SetupScreen::connectRect(), kKt4.height));
+    Config withDav;
+    withDav.webdavUrl = "https://dav.example.org/";
+    SetupScreen setup(withDav, false, "/tmp/zk-setup-kt4", [](const Config&) { return UserError{}; }, [](const Config&, Nav&) {});
+    for (int i = 0; i < SetupScreen::kFields; ++i) CHECK(inside(setup.fieldRect(i), kKt4.height));
+    CHECK(inside(setup.connectRect(), kKt4.height));
 }
 
 TEST_CASE("kt4 layout: the reader's menus and panels fit") {

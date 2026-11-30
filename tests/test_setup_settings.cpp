@@ -107,6 +107,15 @@ TEST_CASE("account check: a rejected key, a key without library access, a wrong 
     noDav.webdavUrl.clear();
     http.expect("GET", "https://api.zotero.org/keys/current", FakeHttp::ok(kKeyOk));
     CHECK(checkAccount(http, noDav).kind == ErrorKind::None);
+
+    // userId is resolved automatically from /keys/current when omitted (userId == 0).
+    Config keyOnly;
+    keyOnly.apiKey = "abcdefghijklmnopqrstuvwx";
+    http.expect("GET", "https://api.zotero.org/keys/current", FakeHttp::ok(R"({"userID":42,"username":"ada","access":{"user":{"library":true,"files":true}}})"));
+    std::string resolvedName;
+    CHECK(checkAccount(http, keyOnly, &resolvedName).kind == ErrorKind::None);
+    CHECK(keyOnly.userId == 42);
+    CHECK(resolvedName == "ada");
 }
 
 TEST_CASE("startup: no config means setup; a dropped config is imported and removed") {
@@ -133,7 +142,7 @@ TEST_CASE("setup: a rejected key keeps the fields and shows the message; success
     SetupScreen setup(good(), false, dir.path.string(), [&](const Config&) { return verdict; },
                       [&](const Config& c, Nav&) { connected = c; });
     setup.onShow(nav);
-    setup.onGesture(tapAt(SetupScreen::connectRect().center()), nav);
+    setup.onGesture(tapAt(setup.connectRect().center()), nav);
     settle(setup, nav);
     REQUIRE(setup.error());
     CHECK(setup.error()->message == "Zotero rejected the API key.");
@@ -141,7 +150,7 @@ TEST_CASE("setup: a rejected key keeps the fields and shows the message; success
     CHECK(setup.config().apiKey == good().apiKey);
 
     verdict = {};
-    setup.onGesture(tapAt(SetupScreen::connectRect().center()), nav);
+    setup.onGesture(tapAt(setup.connectRect().center()), nav);
     settle(setup, nav);
     REQUIRE(connected);
     CHECK(connected->userId == 1);
@@ -150,7 +159,7 @@ TEST_CASE("setup: a rejected key keeps the fields and shows the message; success
     CHECK((st.st_mode & 0777) == 0600);
 }
 
-TEST_CASE("setup: typing into a field and masking the password") {
+TEST_CASE("setup: typing into API key, expanding WebDAV, and masking secrets") {
     TempDir dir;
     Db db = Db::open(":memory:");
     Library lib(db);
@@ -158,19 +167,20 @@ TEST_CASE("setup: typing into a field and masking the password") {
     SetupScreen setup(Config{}, false, dir.path.string(), [](const Config&) { return UserError{}; },
                       [](const Config&, Nav&) {});
     setup.onShow(nav);
-    setup.onGesture(tapAt(SetupScreen::fieldRect(0).center()), nav);
+    CHECK_FALSE(setup.webdavExpanded());
+    setup.onGesture(tapAt(setup.fieldRect(0).center()), nav);
     CHECK(nav.keyboardFake.shown);
-    for (const char* k : {"7", "4", "7"}) setup.onKey({KeyEvent::Code::Text, k}, nav);
-    setup.onGesture(tapAt(SetupScreen::fieldRect(4).center()), nav);
-    for (const char* k : {"s", "e", "c"}) setup.onKey({KeyEvent::Code::Text, k}, nav);
-    CHECK(setup.config().userId == 747);
-    CHECK(setup.config().webdavPassword == "sec");
-    CHECK(setup.shownValue(4) == "•••");
-    setup.onGesture(tapAt(SetupScreen::fieldRect(1).center()), nav);
     for (const char* k : {"a", "b", "c", "d", "e", "f"}) setup.onKey({KeyEvent::Code::Text, k}, nav);
-    CHECK(setup.shownValue(1) == "abcdef");  // visible while editing
-    setup.onGesture(tapAt({600, 1500}), nav);
-    CHECK(setup.shownValue(1) == "••••••••••••cdef");
+    CHECK(setup.shownValue(0) == "abcdef");  // visible while editing
+    // Expand WebDAV and enter password
+    setup.onGesture(tapAt(setup.webdavToggleRect().center()), nav);
+    CHECK(setup.webdavExpanded());
+    setup.onGesture(tapAt(setup.fieldRect(3).center()), nav);
+    for (const char* k : {"s", "e", "c"}) setup.onKey({KeyEvent::Code::Text, k}, nav);
+    CHECK(setup.config().apiKey == "abcdef");
+    CHECK(setup.config().webdavPassword == "sec");
+    CHECK(setup.shownValue(3) == "•••");
+    CHECK(setup.shownValue(0) == "••••••••••••cdef");
 }
 
 TEST_CASE("setup: with no back button, the close button quits; with one, back pops and close isn't there") {
@@ -181,7 +191,7 @@ TEST_CASE("setup: with no back button, the close button quits; with one, back po
     SetupScreen first(Config{}, false, dir.path.string(), [](const Config&) { return UserError{}; },
                       [](const Config&, Nav&) {});
     first.onShow(nav);
-    first.onGesture(tapAt(SetupScreen::fieldRect(0).center()), nav);
+    first.onGesture(tapAt(first.fieldRect(0).center()), nav);
     first.onGesture(tapAt(SetupScreen::closeRect().center()), nav);
     CHECK(nav.quitted);
     CHECK_FALSE(nav.keyboardFake.shown);
@@ -230,7 +240,7 @@ TEST_CASE("setup, setup error and settings match the reviewed goldens") {
                          [](const Config&) { return UserError{ErrorKind::ApiKeyRejected, "Zotero rejected the API key.", "HTTP 403"}; },
                          [](const Config&, Nav&) {});
     imported.onShow(nav);
-    imported.onGesture(tapAt(SetupScreen::connectRect().center()), nav);
+    imported.onGesture(tapAt(imported.connectRect().center()), nav);
     settle(imported, nav);
     imported.draw(c);
     test::checkGolden(c, "tests/golden/setup-error.png");

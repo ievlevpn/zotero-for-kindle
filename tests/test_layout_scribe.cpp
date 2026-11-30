@@ -102,8 +102,14 @@ TEST_CASE("scribe layout: Search and Setup fields stay above the keyboard") {
     const Rect area = search.resultsArea(rig.nav);
     CHECK(area.y + area.h == kb.y);
     CHECK(area.w == 1860);
-    for (int i = 0; i < SetupScreen::kFields; ++i) CHECK(SetupScreen::fieldRect(i).y + SetupScreen::fieldRect(i).h <= kb.y);
-    CHECK(SetupScreen::connectRect().w > 1236);
+    SetupScreen scribeSetup(Config{}, false, "/tmp/zk-setup-scribe", [](const Config&) { return UserError{}; },
+                            [](const Config&, Nav&) {});
+    scribeSetup.onShow(rig.nav);
+    scribeSetup.onGesture(Gesture{GestureType::Tap, scribeSetup.webdavToggleRect().center(), scribeSetup.webdavToggleRect().center()},
+                          rig.nav);
+    for (int i = 0; i < SetupScreen::kFields; ++i)
+        CHECK(scribeSetup.fieldRect(i).y + scribeSetup.fieldRect(i).h <= kb.y);
+    CHECK(scribeSetup.connectRect().w > 1236);
 }
 
 TEST_CASE("scribe goldens: library screens") {

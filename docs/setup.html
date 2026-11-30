@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zotero for Kindle — Setup Helper</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 18px 56px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f6f5f2;
+    color: #1b1b18;
+    line-height: 1.5;
+  }
+  main { max-width: 560px; margin: 0 auto; }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-size: 30px; margin: 0 0 6px; }
+  .lead { color: #5a5852; margin: 0 0 26px; font-size: 15px; }
+  .card {
+    background: #fff;
+    border: 1px solid #e2dfd8;
+    border-radius: 14px;
+    padding: 20px 22px;
+    margin-bottom: 16px;
+  }
+  .step {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: #6c6a63;
+    margin-bottom: 6px;
+  }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; font-size: 14px; color: #47453f; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    background: #f1efe9;
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+  .btn {
+    display: inline-block;
+    text-decoration: none;
+    background: #1b1b18;
+    color: #fff;
+    padding: 11px 16px;
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 14.5px;
+    border: none;
+    cursor: pointer;
+  }
+  .btn:hover { background: #33332e; }
+  .btn.full { display: block; width: 100%; text-align: center; }
+  label { display: block; font-size: 13px; font-weight: 600; color: #3d3c37; margin: 12px 0 5px; }
+  input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1.5px solid #cfccc4;
+    border-radius: 10px;
+    font-size: 14.5px;
+    font-family: inherit;
+    background: #fff;
+    color: #1b1b18;
+  }
+  input:focus { outline: none; border-color: #1b1b18; }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  details { margin-top: 12px; border-top: 1px solid #eceae4; padding-top: 12px; }
+  summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #3d3c37; }
+  .note { font-size: 12.5px; color: #78756e; margin-top: 10px; }
+  .ok { color: #065f46; font-weight: 600; font-size: 13.5px; margin-top: 10px; display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Zotero for Kindle</h1>
+  <p class="lead">Everything here stays in your browser — nothing is ever sent to any server.</p>
+
+  <div class="card">
+    <div class="step">Step 1 · Copy the app once over USB</div>
+    <h2>Download &amp; unzip</h2>
+    <p>Download the release archive, unzip it, and copy both <code>zotero/</code> and <code>documents/</code> into the top level of your Kindle (merge with the existing <code>documents/</code> folder; on newer Kindles on macOS use <a href="https://openmtp.ganeshrvel.com" target="_blank" rel="noopener">OpenMTP</a>).</p>
+    <a class="btn" href="https://github.com/ievlevpn/zotero-for-kindle/releases/latest/download/zotero-for-kindle.zip">Download zotero-for-kindle.zip</a>
+  </div>
+
+  <div class="card">
+    <div class="step">Step 2 · Easiest: pair over Wi-Fi</div>
+    <h2>Scan the QR code on your Kindle</h2>
+    <p>Eject the Kindle, tap <b>Zotero</b> in the library, and scan the QR code with your phone (or open the short address shown on your Kindle in this browser on the same Wi-Fi). No USB file or typing on e-ink needed.</p>
+  </div>
+
+  <div class="card">
+    <div class="step">Alternative · Offline USB config.json</div>
+    <h2>Generate <code>config.json</code> locally</h2>
+    <p>Prefer to drop credentials over USB instead of Wi-Fi? Create an API key with library and write access pre-selected, paste it below, and save the downloaded file to <code>Kindle/zotero/config.json</code>.</p>
+    <p><a class="btn" href="https://www.zotero.org/settings/keys/new?name=Kindle&amp;library_access=1&amp;write_access=1" target="_blank" rel="noopener">Create Zotero API Key &#8599;</a></p>
+
+    <form id="cfg-form">
+      <label for="apiKey">Zotero API key</label>
+      <input id="apiKey" class="mono" placeholder="Paste your 24-character key" autocomplete="off" spellcheck="false" required>
+
+      <details>
+        <summary>Using WebDAV for PDFs? (optional)</summary>
+        <label for="webdavUrl">WebDAV URL</label>
+        <input id="webdavUrl" type="url" placeholder="https://dav.example.com/zotero/">
+        <label for="webdavUser">WebDAV user</label>
+        <input id="webdavUser" autocomplete="username">
+        <label for="webdavPassword">WebDAV password</label>
+        <input id="webdavPassword" type="password" autocomplete="current-password">
+      </details>
+
+      <button class="btn full" style="margin-top:16px" type="submit">Download config.json</button>
+      <div id="done" class="ok">Saved config.json — copy it into the Kindle's <code>zotero/</code> folder, eject, and open Zotero.</div>
+      <p class="note">Your numeric Zotero user ID is fetched automatically on first connect. Once imported, the Kindle stores your key in protected system storage and deletes <code>config.json</code> from USB.</p>
+    </form>
+  </div>
+</main>
+<script>
+document.getElementById("cfg-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const apiKey = document.getElementById("apiKey").value.trim();
+  if (!apiKey) return;
+  const obj = { apiKey };
+  const durl = document.getElementById("webdavUrl").value.trim();
+  const duser = document.getElementById("webdavUser").value.trim();
+  const dpass = document.getElementById("webdavPassword").value;
+  if (durl) {
+    obj.webdavUrl = durl;
+    if (duser) obj.webdavUser = duser;
+    if (dpass) obj.webdavPassword = dpass;
+  }
+  const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "config.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  document.getElementById("done").style.display = "block";
+});
+</script>
+</body>
+</html>

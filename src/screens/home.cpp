@@ -121,6 +121,11 @@ std::vector<Rect> HomeScreen::recentRowRects() const {
 void HomeScreen::reload(Library& lib) {
     ListQuery all;
     total_ = lib.countRows(all);
+    collections_ = static_cast<int64_t>(lib.collections().size());
+    if (userName_.empty()) {
+        userName_ = lib.userName();
+        if (userName_.empty() && actions_.accountName) userName_ = actions_.accountName();
+    }
     card_.reset();
     cardOpened_ = false;
     cardHighlights_ = 0;
@@ -257,13 +262,61 @@ void HomeScreen::draw(Canvas& canvas) {
     if (plugin) {
         // The plugin's blocks are drawn after the banners (its item sheet and pop-up go over them).
     } else if (total_ == 0) {
-        std::string msg = "Your library is empty here. Tap the sync icon to sync.";
         if (status_.syncing()) {
-            const std::string prefix = "Syncing…";
-            const std::string now = status_.line(nowMs_);  // a group's pass: "Syncing Lab group… 12 of 40"
-            msg = now.rfind(prefix, 0) == 0 ? "Syncing your library…" + now.substr(prefix.size()) : now;
+            const int cardW = std::min(contentW, 920);
+            const int cardH = 420;
+            const Rect box{(W() - cardW) / 2, kCardY + 90, cardW, cardH};
+            fillRect(cr, box, 255);
+            gray(cr, 185);
+            cairo_set_line_width(cr, 3);
+            roundedRect(cr, box.x + 1.5, box.y + 1.5, box.w - 3, box.h - 3, 22);
+            cairo_stroke(cr);
+
+            const std::string heading = userName_.empty() ? "Welcome to Zotero" : "Signed in as " + userName_;
+            centredText(cr, heading, {kSerif, 13, 700, false, kInk},
+                        {box.x + 40, box.y + 42, box.w - 80, 68});
+
+            const SyncProgress& p = status_.progress();
+            std::string sub = p.library.empty() ? "Syncing your library for the first time…"
+                                                : "Syncing " + p.library + "…";
+            centredText(cr, sub, {kSans, 8.5, 400, false, kSecondary},
+                        {box.x + 40, box.y + 116, box.w - 80, 48});
+
+            // Crisp horizontal progress track + fill
+            const Rect bar{box.x + 72, box.y + 194, box.w - 144, 18};
+            gray(cr, 226);
+            roundedRect(cr, bar.x, bar.y, bar.w, bar.h, 9);
+            cairo_fill(cr);
+            double frac = p.total > 0 ? std::clamp(static_cast<double>(p.done) / static_cast<double>(p.total), 0.04, 1.0) : 0.22;
+            const int fillW = std::max(28, static_cast<int>(bar.w * frac));
+            gray(cr, kInk);
+            roundedRect(cr, bar.x, bar.y, fillW, bar.h, 9);
+            cairo_fill(cr);
+
+            // Live item / collection counts
+            std::string counts;
+            if (p.phase == "collections" && p.total > 0) {
+                counts = thousands(p.done) + " of " + thousands(p.total) + " collections";
+            } else if (p.phase == "items" && p.total > 0) {
+                counts = thousands(p.done) + " of " + thousands(p.total) + " items";
+                if (collections_ > 0) counts += "  ·  " + thousands(collections_) + (collections_ == 1 ? " collection" : " collections");
+            } else if (p.total > 0) {
+                counts = thousands(p.done) + " of " + thousands(p.total);
+            } else if (collections_ > 0) {
+                counts = thousands(collections_) + (collections_ == 1 ? " collection" : " collections") + " found…";
+            } else {
+                counts = "Connecting to zotero.org…";
+            }
+            centredText(cr, counts, {kSans, 8, 500, false, kInk},
+                        {box.x + 40, box.y + 234, box.w - 80, 48});
+
+            drawText(cr, "The first sync of a large library takes a few minutes. Subsequent syncs take seconds.",
+                     {kSans, 6.5, 400, false, kTertiary},
+                     {box.x + 56, box.y + 306, box.w - 112, 86}, 2, Align::Center);
+        } else {
+            drawText(cr, "Your library is empty here. Tap the sync icon to sync.",
+                     {kSerif, 11, 400, false, kSecondary}, {kMargin + 40, 560, contentW - 80, 200}, 3, Align::Center);
         }
-        drawText(cr, msg, {kSerif, 11, 400, false, kSecondary}, {kMargin + 40, 560, contentW - 80, 200}, 3, Align::Center);
     } else if (card_) {
         // Continue reading (or, before anything was opened, the newest readable item).
         drawItemCard(cr, cardRect(), *card_, cardOpened_ ? "CONTINUE READING" : "START READING", cardMeta(),

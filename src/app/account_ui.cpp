@@ -58,8 +58,9 @@ AccountsUi::AccountsUi(App& app, AccountSwitcher& switcher, AccountsUiDeps deps)
     if (!deps_.online) deps_.online = [] { return probeNetState().wifiConnected; };
     if (!deps_.keyOwner && deps_.checkKey)
         deps_.keyOwner = [check = deps_.checkKey](const Config& c) {
+            Config copy = c;
             std::string name;
-            return check(c, &name);
+            return check(copy, &name);
         };
     if (!deps_.credentials) deps_.credentials = [paths = deps_.paths](int64_t id) { return loadCredentials(paths, id); };
 }
@@ -139,23 +140,33 @@ void AccountsUi::switchTo(int64_t userId) {
 
 std::unique_ptr<Screen> AccountsUi::addSetup(bool canGoBack) {
     auto name = std::make_shared<std::string>();  // written by the check, read once it is done
-    auto check = [check = deps_.checkKey, name](const Config& c) { return check ? check(c, name.get()) : UserError{}; };
+    auto check = [check = deps_.checkKey, name](Config& c, std::string* out) {
+        UserError e = check ? check(c, name.get()) : UserError{};
+        if (out) *out = *name;
+        return e;
+    };
     auto connected = [this, name](const Config& c, Nav&) { app_.defer([this, c, n = *name] { added(c, n); }); };
     auto setup = std::make_unique<SetupScreen>(Config{}, false, deps_.paths.configDir, check, connected, canGoBack);
     SetupPurpose p;
     p.kind = SetupPurpose::Kind::Add;
     p.present = [this](int64_t userId) { return pins_.entry(userId) ? nameOf(userId) : std::string(); };
+    p.enablePairServer = deps_.enablePairServer;
     setup->setPurpose(std::move(p));
     return setup;
 }
 
 std::unique_ptr<Screen> AccountsUi::firstAccountSetup(const Config& initial, bool imported) {
     auto name = std::make_shared<std::string>();
-    auto check = [check = deps_.checkKey, name](const Config& c) { return check ? check(c, name.get()) : UserError{}; };
+    auto check = [check = deps_.checkKey, name](Config& c, std::string* out) {
+        UserError e = check ? check(c, name.get()) : UserError{};
+        if (out) *out = *name;
+        return e;
+    };
     auto connected = [this, name](const Config& c, Nav&) { app_.defer([this, c, n = *name] { added(c, n); }); };
     auto setup = std::make_unique<SetupScreen>(initial, imported, deps_.paths.configDir, check, connected, false);
     SetupPurpose p;  // as at first: no account on the Kindle; no config.json (the account list is there)
     p.keepsConfigFile = false;
+    p.enablePairServer = deps_.enablePairServer;
     setup->setPurpose(std::move(p));
     return setup;
 }
@@ -207,9 +218,11 @@ void AccountsUi::keepKey(const Config& c) {
 void AccountsUi::updateKey(Nav& nav, int64_t userId) {
     Config initial = deps_.credentials(userId).value_or(Config{});
     initial.userId = userId;
-    auto check = [check = deps_.checkKey](const Config& c) {
+    auto check = [check = deps_.checkKey](Config& c, std::string* out) {
         std::string name;
-        return check ? check(c, &name) : UserError{};
+        UserError e = check ? check(c, &name) : UserError{};
+        if (out) *out = name;
+        return e;
     };
     auto connected = [this](const Config& c, Nav&) {
         app_.defer([this, c] {
@@ -223,6 +236,7 @@ void AccountsUi::updateKey(Nav& nav, int64_t userId) {
     p.kind = SetupPurpose::Kind::Update;
     p.userId = userId;
     p.name = nameOf(userId);
+    p.enablePairServer = deps_.enablePairServer;
     setup->setPurpose(std::move(p));
     nav.push(std::move(setup));
 }

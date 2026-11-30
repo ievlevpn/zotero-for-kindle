@@ -173,6 +173,13 @@ int screenshot(std::string screen, const std::string& out, const std::string& db
     SyncStatus status;
     std::unique_ptr<Screen> s;
     if (screen == "home") s = std::make_unique<HomeScreen>(status, HomeActions{}, wallMs);
+    if (screen == "setup") {
+        auto st = std::make_unique<SetupScreen>(
+            Config{}, false, defaultPaths().configDir, [](Config&, std::string*) { return UserError{}; },
+            [](const Config&, Nav&) {});
+        st->setPreviewPair("http://192.168.1.42:8473", "http://192.168.1.42:8473/#dGVzdHBhaXJrZXkxMjM0NTY", "K7X-9M2");
+        s = std::move(st);
+    }
     if (screen == "library") s = std::make_unique<LibraryScreen>(nullptr);
     if (screen == "collections") s = std::make_unique<CollectionsScreen>(nullptr);
     if (screen == "notes") s = std::make_unique<NotesScreen>();
@@ -824,6 +831,13 @@ int main(int argc, char** argv) {
         home.status = flow.statusFn();
         home.body = [&pluginHome]() -> HomeBodyLink* { return pluginHome.get(); };
         home.accountChip = [&] { return accountsUi->chip(); };
+        home.accountName = [&]() -> std::string {
+            if (const AccountSession* s = switcher.session()) {
+                for (const auto& a : accountsUi->accounts())
+                    if (a.userId == s->userId() && !a.name.empty()) return a.name;
+            }
+            return {};
+        };
         home.accountSheet = [&] { return accountsUi->sheet(); };
         home.accountChoice = [&](AccountSheet::Action a, int64_t userId) { accountsUi->sheetChoice(a, userId); };
         return std::make_unique<HomeScreen>(status, home, wallMs);
@@ -914,10 +928,11 @@ int main(int argc, char** argv) {
     accountsDeps.resetFile = std::filesystem::path(paths.accountsRoot).parent_path().string() + "/reset-pin.txt";  // the USB zotero folder
     accountsDeps.wallMs = wallMs;
     accountsDeps.credentials = credentialsOf;
-    accountsDeps.checkKey = [](const Config& c, std::string* name) {
+    accountsDeps.checkKey = [](Config& c, std::string* name) {
         CurlHttp http(kCaBundle);
         return checkAccount(http, c, name);
     };
+    accountsDeps.enablePairServer = true;
     accountsDeps.keyOwner = [](const Config& c) {
         CurlHttp http(kCaBundle);
         return checkKeyOwner(http, c);
@@ -936,9 +951,9 @@ int main(int argc, char** argv) {
     };
     accountsUi = std::make_unique<AccountsUi>(app, switcher, accountsDeps);
     makeSetup = [&](const Config& initial, bool imported, bool canGoBack) -> std::unique_ptr<Screen> {
-        auto check = [](const Config& c) {
+        auto check = [](Config& c, std::string* name) {
             CurlHttp http(kCaBundle);
-            return checkAccount(http, c);
+            return checkAccount(http, c, name);
         };
         auto connected = [&](const Config& c, Nav&) {
             app.defer([&, c] { useKey(c); });
@@ -948,6 +963,7 @@ int main(int argc, char** argv) {
         // with a list, the key goes to the account's credentials only.
         SetupPurpose purpose;
         purpose.keepsConfigFile = firstSetupKeepsConfigFile(paths);
+        purpose.enablePairServer = true;
         setup->setPurpose(std::move(purpose));
         return setup;
     };

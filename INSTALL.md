@@ -31,26 +31,29 @@ Eject the Kindle and unplug it.
 
 ## 3. Start it and sign in
 
-Open the Kindle library and tap **Zotero**. It has a Zotero cover. The first screen asks for:
+Open the Kindle library and tap **Zotero**. It has a Zotero cover.
 
-- **Zotero user ID and API key.** Create a key at [zotero.org/settings/keys](https://www.zotero.org/settings/keys)
-  with *Allow library access* and *Allow write access*. Write access lets highlights made on the Kindle go back to
-  Zotero. Your user ID is shown at the top of that page ("Your user ID for use in API calls is …").
-- **WebDAV URL, user and password**, only if Zotero desktop syncs your files with WebDAV (*Settings → Sync → File
-  Syncing*), copied from there. With Zotero storage, the default, leave these empty.
-  The address can be entered either with or without the trailing `zotero/`.
+### Easiest: scan with your phone or computer (same Wi-Fi)
 
-Tap **Connect**. The first sync of a big library takes a few minutes.
+1. Scan the **QR code** on the Kindle with your phone — or type the short address shown below it (e.g. `http://192.168.1.42:8473`) into a browser on your computer and enter the 6-character code shown on the Kindle.
+2. Tap **Create Zotero API Key** on that page. It opens [zotero.org/settings/keys/new](https://www.zotero.org/settings/keys/new?name=Kindle&library_access=1&write_access=1) with *Allow library access* and *Allow write access* pre-selected. Tap **Save Key** and paste the key back into the page.
+3. If Zotero desktop syncs your PDFs with WebDAV (*Settings → Sync → File Syncing*), expand **Using WebDAV for PDFs** and paste your WebDAV URL, user and password. With Zotero storage (the default), leave it collapsed.
+4. Tap **Connect Kindle**. Credentials are encrypted in your browser before leaving over local Wi-Fi, and the temporary setup page shuts down immediately once connected. Your Zotero user ID is fetched automatically.
 
-### Or put the account in a file
+> Use on home Wi-Fi or a personal hotspot. On campus or hotel Wi-Fi that blocks device-to-device connections, connect the Kindle to your phone's hotspot for a minute, or use one of the two options below.
 
-To avoid typing on the Kindle, save this as `zotero/config.json` on the Kindle before step 3:
+### Or type the key on the Kindle
 
-Leave out the three `webdav` lines if you use Zotero storage.
+Tap **Type API key on Kindle**, enter an API key from [zotero.org/settings/keys/new](https://www.zotero.org/settings/keys/new?name=Kindle&library_access=1&write_access=1) (no user ID needed), optionally tick **Using WebDAV for PDFs**, and tap **Connect**. The first sync of a big library takes a few minutes.
+
+### Or put the account in a file over USB
+
+To set up offline before unplugging, you can generate `config.json` locally in your browser using [`docs/setup.html`](docs/setup.html), or save this as `zotero/config.json` on the Kindle before step 3:
+
+Leave out the three `webdav` lines if you use Zotero storage. `userId` is optional for a first account (fetched automatically on connect; include `userId` when adding a second account or updating an existing account's key over USB).
 
 ```json
 {
-  "userId": 1234567,
   "apiKey": "your API key",
   "webdavUrl": "https://dav.example.com/zotero/",
   "webdavUser": "your WebDAV user",

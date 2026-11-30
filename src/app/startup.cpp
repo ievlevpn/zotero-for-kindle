@@ -71,23 +71,27 @@ Startup::Dropped takeDropped(const Paths& p, Startup& s) {
     if (p.droppedConfig.empty() || !fs::exists(p.droppedConfig, ec)) return Dropped::None;
     const auto c = readConfigFile(p.droppedConfig);
     if (!c) {
-        log(LogLevel::Warn, "config: %s is missing userId or apiKey; left in place", p.droppedConfig.c_str());
+        log(LogLevel::Warn, "config: %s is missing apiKey; left in place", p.droppedConfig.c_str());
         return Dropped::Invalid;
     }
     s.droppedUser = c->userId;
     const auto accounts = readAccounts(p.accountsFile());
-    const bool listed = accounts && std::any_of(accounts->accounts.begin(), accounts->accounts.end(),
-                                                [&](const AccountEntry& e) { return e.userId == c->userId; });
-    const long long user = static_cast<long long>(c->userId);
-    if (listed) {  // the same user: its key once Zotero says it is that user's (applyDroppedKey)
-        log(LogLevel::Info, "config: %s is for account %lld: kept until Zotero confirms the key", p.droppedConfig.c_str(), user);
-        return Dropped::KeyPending;
-    }
-    if (!accounts || accounts->accounts.empty()) {  // a first account: Setup checks it first
+    if (!accounts || accounts->accounts.empty()) {  // a first account: Setup checks it (and resolves userId if omitted)
         if (!importDroppedConfig(p.droppedConfig, p.configDir)) return Dropped::Invalid;
         s.config = c;
         s.imported = true;
         return Dropped::FirstAccount;
+    }
+    if (c->userId <= 0) {
+        log(LogLevel::Warn, "config: %s is missing userId (required when accounts already exist); left in place", p.droppedConfig.c_str());
+        return Dropped::Invalid;
+    }
+    const bool listed = std::any_of(accounts->accounts.begin(), accounts->accounts.end(),
+                                    [&](const AccountEntry& e) { return e.userId == c->userId; });
+    const long long user = static_cast<long long>(c->userId);
+    if (listed) {  // the same user: its key once Zotero says it is that user's (applyDroppedKey)
+        log(LogLevel::Info, "config: %s is for account %lld: kept until Zotero confirms the key", p.droppedConfig.c_str(), user);
+        return Dropped::KeyPending;
     }
     if (accounts->accounts.size() >= kMaxAccounts) {
         log(LogLevel::Warn, "config: %s is for account %lld, and this Kindle has %zu accounts already: refused, left in place",

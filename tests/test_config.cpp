@@ -70,14 +70,24 @@ TEST_CASE("config: importing a dropped file moves it into the private directory"
     CHECK(c->webdavUrl == "https://h/zotero/");
 }
 
-TEST_CASE("config: a dropped file that isn't valid is left in place") {
+TEST_CASE("config: a dropped file with only apiKey is valid; missing apiKey is left in place") {
     TempDir drop, priv;
     const fs::path dropped = drop.path / "config.json";
-    write(dropped, R"({"apiKey":"only a key"})");
-    CHECK_FALSE(importDroppedConfig(dropped.string(), priv.path.string()));
-    CHECK(fs::exists(dropped));
-    CHECK_FALSE(loadConfig(priv.path.string()));
-    CHECK_FALSE(importDroppedConfig((drop.path / "absent.json").string(), priv.path.string()));
+    write(dropped, R"({"apiKey":"onlyakey12345678"})");
+    REQUIRE(importDroppedConfig(dropped.string(), priv.path.string()));
+    CHECK_FALSE(fs::exists(dropped));
+    auto c = loadConfig(priv.path.string());
+    REQUIRE(c);
+    CHECK(c->userId == 0);
+    CHECK(c->apiKey == "onlyakey12345678");
+
+    TempDir drop2, priv2;
+    const fs::path bad = drop2.path / "config.json";
+    write(bad, R"({"userId":1234567})");
+    CHECK_FALSE(importDroppedConfig(bad.string(), priv2.path.string()));
+    CHECK(fs::exists(bad));
+    CHECK_FALSE(loadConfig(priv2.path.string()));
+    CHECK_FALSE(importDroppedConfig((drop2.path / "absent.json").string(), priv2.path.string()));
 }
 
 TEST_CASE("config: the env file gives the five ZK_ values and ignores comments") {

@@ -35,8 +35,10 @@ struct AccountsUiDeps {
     std::string resetFile;                  // <USB>/zotero/reset-pin.txt
     std::function<int64_t()> wallMs;        // default: the system's (the backoff, "synced 10 min ago")
     std::function<bool()> online;           // default: the device's Wi-Fi
-    // checkAccount over the network; `name`: the key's Zotero username.
-    std::function<UserError(const Config&, std::string* name)> checkKey;
+    // checkAccount over the network; resolves c.userId if <= 0; `name`: the key's Zotero username.
+    std::function<UserError(Config&, std::string* name)> checkKey;
+    // Enable the local Wi-Fi QR pairing server on Setup screens (false in unit tests).
+    bool enablePairServer = false;
     // Whose a key is, asked of Zotero (checkKeyOwner): a typed reset key that may be the account's
     // new one. Default: checkKey.
     std::function<UserError(const Config&)> keyOwner;

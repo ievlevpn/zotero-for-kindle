@@ -103,6 +103,7 @@ test_sources = files(
   'test_file_choice.cpp',
   'test_jump_pills.cpp',
   'test_setup_settings.cpp',
+  'test_onboarding.cpp',
   'test_lifecycle.cpp',
   'test_review_fixes.cpp',
   'test_engine_isolation.cpp',

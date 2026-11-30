@@ -9,6 +9,7 @@ OUT=docs/screenshots
 mkdir -p "$OUT"
 build-desktop/zk-demo-library "$DB"
 shot() { build-desktop/zotero --screenshot "$1" "$OUT/$2.png" --db "$DB" >/dev/null 2>&1; }
+shot setup setup
 shot home home
 shot notes notes
 shot reader:PRIDEEPB:14 reader
