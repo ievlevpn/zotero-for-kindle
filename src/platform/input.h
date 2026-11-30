@@ -32,9 +32,10 @@ struct PenEvent {
 
 // A key from the system keyboard (Kindle) or the desktop keyboard.
 struct KeyEvent {
-    enum class Code { Text, Backspace, Return, Escape };
+    enum class Code { Text, Backspace, Return, Escape, Replace };
     Code code = Code::Text;
-    std::string text;  // UTF-8, for Code::Text
+    std::string text;      // UTF-8, for Code::Text and Code::Replace
+    int deleteBefore = 0;  // UTF-8 code points to remove before cursor (Backspace: max(1, deleteBefore); Replace: deleteBefore)
 };
 
 // Everything the display delivers to the app loop.

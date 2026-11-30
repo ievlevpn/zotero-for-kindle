@@ -21,6 +21,7 @@ public:
     void onKey(const KeyEvent&, Nav&) override;
     void onShow(Nav&) override;
     bool wantsKeyboard() const override { return true; }
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
 
     const std::vector<std::pair<std::string, int64_t>>& suggestions() const { return shown_; }  // tag, items
@@ -64,6 +65,7 @@ public:
     void onKey(const KeyEvent&, Nav&) override;
     void onShow(Nav&) override;
     bool wantsKeyboard() const override { return true; }
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return options_.reading; }
 

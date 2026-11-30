@@ -37,7 +37,7 @@ CollectionSearchScreen::CollectionSearchScreen(std::function<void(const ItemRow&
     : openItem_(std::move(openItem)), status_(std::move(status)), bottom_(H()) {}
 
 void CollectionSearchScreen::onShow(Nav& nav) {
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     const Rect kb = nav.keyboard().bounds();
     bottom_ = kb.empty() ? H() : kb.y;
     page_ = std::min(page_, pages() - 1);

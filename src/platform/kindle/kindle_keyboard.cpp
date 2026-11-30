@@ -1,40 +1,148 @@
 #include "platform/keyboard.h"
 
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
 #include "core/log.h"
 
 namespace zk {
 
 namespace {
 
-class KindleKeyboard final : public Keyboard {
-public:
-    explicit KindleKeyboard(Lipc& lipc) : lipc_(lipc) {}
-    ~KindleKeyboard() override { hide(); }
+constexpr const char* kServiceName = "org.zotero.kindle";
+constexpr const char* kHwrdPath = "/usr/bin/hwrd";
+constexpr const char* kHwrLibPath = "/usr/lib/libKindleHWRCanvasShared.so";
+constexpr const char* kHwrProps[] = {
+    "keyboardCommit",
+    "keyboardDelete",
+    "keyboardReplace",
+    "keyboardSetPreeditString",
+};
 
-    void show() override {
-        if (shown_) return;
-        // The argument names our window's ID from its title (S3).
-        lipc_.set("com.lab126.keyboard", "open", "org.zotero.kindle:abc:0");
-        // Our window sits under the status bar: its measured top, not the PW5's 101.
-        bounds_ = parseKeyboardBounds(lipc_.get("com.lab126.keyboard", "bounds"), metrics().origin.y, metrics().scale);
-        if (bounds_.w == 0) bounds_ = keyboardFallback(metrics(), profileFor(metrics().device, metrics().ppi));
-        shown_ = true;
+// Runtime ABI for Amazon's liblipc.so (loaded via dlopen so there is no compile-time link).
+using LipcHandle = void*;
+using LipcCode = int;
+constexpr LipcCode kLipcOk = 0;
+using LipcPropCallback = LipcCode (*)(LipcHandle, const char*, void*, void*);
+
+using LipcOpenFn = LipcHandle (*)(const char*);
+using LipcCloseFn = void (*)(LipcHandle);
+using LipcRegisterStringPropFn = LipcCode (*)(LipcHandle, const char*, LipcPropCallback, LipcPropCallback, void*);
+using LipcUnregisterPropFn = LipcCode (*)(LipcHandle, const char*, void**);
+using LipcGetErrorStringFn = const char* (*)(LipcCode);
+
+class KindleHwrReceiver final : public HwrReceiver {
+public:
+    ~KindleHwrReceiver() override { stop(); }
+
+    bool start(Sink onProperty) override {
+        stop();
+        if (const char* off = std::getenv("ZK_NO_HWR"); off && *off && std::strcmp(off, "0") != 0) {
+            log(LogLevel::Info, "keyboard: HWR disabled by ZK_NO_HWR");
+            return false;
+        }
+        // Only touch liblipc on Kindles that ship Amazon's on-device HWR stack (newer Scribes).
+        if (::access(kHwrdPath, X_OK) != 0 || ::access(kHwrLibPath, R_OK) != 0) return false;
+
+        dl_ = ::dlopen("liblipc.so", RTLD_LAZY);
+        if (!dl_) dl_ = ::dlopen("liblipc.so.1", RTLD_LAZY);
+        if (!dl_) {
+            log(LogLevel::Warn, "keyboard: HWR detected but dlopen(liblipc.so) failed (%s); falling back to plain keyboard",
+                ::dlerror() ? ::dlerror() : "unknown");
+            return false;
+        }
+
+        lipcOpen_ = reinterpret_cast<LipcOpenFn>(::dlsym(dl_, "LipcOpen"));
+        lipcClose_ = reinterpret_cast<LipcCloseFn>(::dlsym(dl_, "LipcClose"));
+        lipcRegisterString_ = reinterpret_cast<LipcRegisterStringPropFn>(::dlsym(dl_, "LipcRegisterStringProperty"));
+        lipcUnregister_ = reinterpret_cast<LipcUnregisterPropFn>(::dlsym(dl_, "LipcUnregisterProperty"));
+        lipcErrorString_ = reinterpret_cast<LipcGetErrorStringFn>(::dlsym(dl_, "LipcGetErrorString"));
+        if (!lipcOpen_ || !lipcClose_ || !lipcRegisterString_) {
+            log(LogLevel::Warn, "keyboard: liblipc.so missing required symbols; falling back to plain keyboard");
+            cleanup();
+            return false;
+        }
+
+        sink_ = std::move(onProperty);
+        alive_.store(true, std::memory_order_release);
+        lipc_ = lipcOpen_(kServiceName);
+        if (!lipc_) {
+            log(LogLevel::Warn, "keyboard: LipcOpen(%s) failed; falling back to plain keyboard", kServiceName);
+            cleanup();
+            return false;
+        }
+
+        for (const char* prop : kHwrProps) {
+            const LipcCode rc = lipcRegisterString_(lipc_, prop, nullptr, &KindleHwrReceiver::onStringProperty, this);
+            if (rc != kLipcOk) {
+                const char* err = lipcErrorString_ ? lipcErrorString_(rc) : "error";
+                log(LogLevel::Warn, "keyboard: LipcRegisterStringProperty(%s) failed (%d: %s); falling back to plain keyboard",
+                    prop, rc, err ? err : "error");
+                cleanup();
+                return false;
+            }
+            registered_.push_back(prop);
+        }
+
+        log(LogLevel::Info, "keyboard: HWR enabled (%s registered via liblipc)", kServiceName);
+        return true;
     }
-    void hide() override {
-        if (!shown_) return;
-        lipc_.set("com.lab126.keyboard", "close", "org.zotero.kindle");  // an empty argument is ignored (S3)
-        shown_ = false;
-    }
-    Rect bounds() const override { return shown_ ? bounds_ : Rect{}; }
+
+    void stop() override { cleanup(); }
 
 private:
-    Lipc& lipc_;
-    bool shown_ = false;
-    Rect bounds_{};
+    static LipcCode onStringProperty(LipcHandle /*lipc*/, const char* property, void* value, void* data) {
+        auto* self = static_cast<KindleHwrReceiver*>(data);
+        if (!self || !self->alive_.load(std::memory_order_acquire) || !property) return kLipcOk;
+        const char* str = value ? static_cast<const char*>(value) : "";
+        if (self->sink_) self->sink_(property, str);
+        return kLipcOk;
+    }
+
+    void cleanup() {
+        alive_.store(false, std::memory_order_release);
+        if (lipc_) {
+            if (lipcUnregister_) {
+                for (const char* prop : registered_) lipcUnregister_(lipc_, prop, nullptr);
+            }
+            registered_.clear();
+            if (lipcClose_) lipcClose_(lipc_);
+            lipc_ = nullptr;
+        }
+        registered_.clear();
+        if (dl_) {
+            ::dlclose(dl_);
+            dl_ = nullptr;
+        }
+        lipcOpen_ = nullptr;
+        lipcClose_ = nullptr;
+        lipcRegisterString_ = nullptr;
+        lipcUnregister_ = nullptr;
+        lipcErrorString_ = nullptr;
+        sink_ = nullptr;
+    }
+
+    void* dl_ = nullptr;
+    LipcHandle lipc_ = nullptr;
+    LipcOpenFn lipcOpen_ = nullptr;
+    LipcCloseFn lipcClose_ = nullptr;
+    LipcRegisterStringPropFn lipcRegisterString_ = nullptr;
+    LipcUnregisterPropFn lipcUnregister_ = nullptr;
+    LipcGetErrorStringFn lipcErrorString_ = nullptr;
+    std::vector<const char*> registered_;
+    Sink sink_;
+    std::atomic<bool> alive_{false};
 };
 
 }  // namespace
 
-std::unique_ptr<Keyboard> makeKeyboard(Lipc& lipc) { return std::make_unique<KindleKeyboard>(lipc); }
+std::unique_ptr<Keyboard> makeKeyboard(Lipc& lipc) {
+    return makeLipcKeyboard(lipc, std::make_unique<KindleHwrReceiver>());
+}
 
 }  // namespace zk

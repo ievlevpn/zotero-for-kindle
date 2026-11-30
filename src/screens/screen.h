@@ -109,6 +109,7 @@ public:
     // The window changed size (turned): lay out again. Most screens just do what showing does.
     virtual void onResize(Nav& nav) { onShow(nav); }
     virtual bool wantsKeyboard() const { return false; }
+    virtual KeyboardMode keyboardMode() const { return KeyboardMode::Plain; }
     // A finger moving past the slop drags at once, without a long press first (Mark an area).
     virtual bool dragsAtOnce() const { return false; }
     // The same for a touch going down at `at` (the reader's page slider): asked on every Down.

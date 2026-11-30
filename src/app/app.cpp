@@ -201,8 +201,8 @@ void App::showTop() {
         if (readingHook_) readingHook_(reading);
     }
     if (!s) return;
-    if (s->wantsKeyboard()) keyboard_.show();
-    else keyboard_.hide();
+    if (s->wantsKeyboard()) keyboard().show(s->keyboardMode());
+    else keyboard().hide();
     caller_ = s;
     guard([&] { s->onShow(*this); });
     caller_ = nullptr;
@@ -381,10 +381,37 @@ void App::setColorScreen(bool on) {
 
 void App::setSystemInk(bool on) {
     if (on && confirmShown()) return;  // no wet ink over the app's question
+    if (on && (inkSuspendedForKeyboard_ || !keyboard_.bounds().empty())) return;  // no wet ink under the keyboard
     if (on && (background_ || (caller_ && caller_ != visibleTop()))) return;
     if (on == systemInkOn_) return;
     if (display_.setSystemInk(on)) systemInkOn_ = on;
     else inkAskFailed_ = true;  // asked again on the next tick, which comes soon (nextTimeoutMs)
+}
+
+void App::showKeyboard(KeyboardMode mode) {
+    setSystemInk(false);
+    display_.setKeyboardShown(true);
+    const bool wantSuspend = mode == KeyboardMode::Handwriting && keyboard_.supportsHandwriting();
+    if (wantSuspend && !inkSuspendedForKeyboard_) {
+        display_.suspendSystemInk(true);
+        inkSuspendedForKeyboard_ = true;
+    }
+    keyboard_.show(mode);
+    if (inkSuspendedForKeyboard_ && !keyboard_.handwritingActive()) {
+        inkSuspendedForKeyboard_ = false;
+        display_.suspendSystemInk(false);
+    }
+}
+
+void App::hideKeyboard() {
+    const bool wasOpen = !keyboard_.bounds().empty() || inkSuspendedForKeyboard_;
+    keyboard_.hide();
+    if (!wasOpen) return;
+    display_.setKeyboardShown(false);
+    if (inkSuspendedForKeyboard_) {
+        inkSuspendedForKeyboard_ = false;
+        display_.suspendSystemInk(false);
+    }
 }
 
 void App::presentInk(bool force) {
@@ -547,7 +574,7 @@ void App::wakeAt(int64_t ms) {
 }
 
 int App::nextTimeoutMs() const {
-    if (!pending_.empty() || !deferred_.empty()) return 0;  // asked for outside a step (main's toasts)
+    if (!pending_.empty() || !deferred_.empty() || keyboard_.hasPendingEvents()) return 0;  // asked for outside a step (main's toasts)
     const int64_t now = clock_();
     int64_t due = -1;
     auto at = [&](int64_t ms) {
@@ -583,6 +610,16 @@ void App::step(int timeout_ms) {
     if (!display_.pollEvents(events, timeout_ms)) {
         closed_ = true;
         return;
+    }
+    {
+        std::vector<KeyEvent> imeKeys;
+        keyboard_.pollEvents(imeKeys);
+        for (KeyEvent& k : imeKeys) {
+            InputEvent e;
+            e.kind = InputEvent::Kind::Key;
+            e.key = std::move(k);
+            events.push_back(std::move(e));
+        }
     }
     beat("input");
     wakeAt_ = -1;  // asked again, during this step, by whatever still waits for time

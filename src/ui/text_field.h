@@ -9,7 +9,9 @@ namespace zk {
 
 class TextField {
 public:
-    void apply(const KeyEvent&);  // Text appends; Backspace removes one code point; Return submits
+    // Text appends; Backspace removes max(1, deleteBefore) code points; Replace deletes deleteBefore
+    // code points then appends text; Return submits.
+    void apply(const KeyEvent&);
     const std::string& text() const { return text_; }
     void setText(std::string t) { text_ = std::move(t); submitted_ = false; }
     void clear() { setText({}); }

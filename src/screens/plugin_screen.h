@@ -39,6 +39,7 @@ public:
     void onTick(Nav&) override;
     void onClose(Nav&) override;
     bool wantsKeyboard() const override { return body_.wantsKeyboard(); }
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
     bool closesWhenHidden() const override { return true; }
 

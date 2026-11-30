@@ -16,7 +16,12 @@ namespace zk::test {
 
 class FakeKeyboard : public Keyboard {
 public:
-    void show() override { shown = true; ++shows; }
+    void show() override { show(KeyboardMode::Plain); }
+    void show(KeyboardMode mode) override {
+        shown = true;
+        lastMode = mode;
+        ++shows;
+    }
     void hide() override { shown = false; ++hides; }
     // The device's keyboard at the bottom of the window (the PW5's: {0, 980, 1236, 567}).
     Rect bounds() const override {
@@ -25,9 +30,19 @@ public:
         const int h = profileFor(metrics().device, 300).keyboardHeightPx;
         return {0, metrics().height - h, metrics().width, h};
     }
+    bool supportsHandwriting() const override { return hwrSupported; }
+    bool handwritingActive() const override { return shown && hwrSupported && lastMode == KeyboardMode::Handwriting; }
+    void pollEvents(std::vector<KeyEvent>& out) override {
+        out.insert(out.end(), std::make_move_iterator(pending.begin()), std::make_move_iterator(pending.end()));
+        pending.clear();
+    }
+    bool hasPendingEvents() const override { return !pending.empty(); }
     bool shown = false;
+    bool hwrSupported = false;
+    KeyboardMode lastMode = KeyboardMode::Plain;
     int shows = 0, hides = 0;
     Rect fixed;
+    std::vector<KeyEvent> pending;
 };
 
 // Keeps the plugin events the screens send.

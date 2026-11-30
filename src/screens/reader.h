@@ -51,6 +51,7 @@ public:
     bool twoColumns() const { return layout_.columns == 2; }
     void setTwoColumns(bool on, Nav&);  // the Display panel's choice (kept in the settings)
     bool wantsKeyboard() const override;
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
 
     // "Your computer is on page 47. Go there?" when Zotero's position moved elsewhere since this
     // Kindle last agreed with it; Go jumps there, Stay (or reading on) keeps the Kindle's place.

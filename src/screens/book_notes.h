@@ -23,6 +23,7 @@ public:
     void onShow(Nav&) override;
     void onKey(const KeyEvent&, Nav&) override;
     bool wantsKeyboard() const override;
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }  // turns with the reader
     std::vector<Rect> rowRects() const;

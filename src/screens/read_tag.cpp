@@ -70,7 +70,7 @@ void ReadTagScreen::onShow(Nav& nav) {
     field_.setText(nav.library().readTag());
     tags_ = nav.library().topTags(kTags);
     filter();
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     const Rect kb = nav.keyboard().bounds();
     bottom_ = kb.empty() ? H() : kb.y;
 }
@@ -110,7 +110,7 @@ void ReadTagScreen::draw(Canvas& canvas) {
 void ReadTagScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type != GestureType::Tap) return;
     if (SearchScreen::fieldRect().contains(g.pos)) {
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         bottom_ = kb.empty() ? H() : kb.y;
         nav.redrawAll(Waveform::Quality);
@@ -144,7 +144,7 @@ std::string trimmed(const std::string& s) {
 void TagPickerScreen::onShow(Nav& nav) {
     tags_ = options_.source ? options_.source(nav.library()) : nav.library().topTags(1 << 20);
     filter();
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     const Rect kb = nav.keyboard().bounds();
     bottom_ = kb.empty() ? H() : kb.y;
 }
@@ -216,7 +216,7 @@ void TagPickerScreen::draw(Canvas& canvas) {
 void TagPickerScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type != GestureType::Tap) return;
     if (SearchScreen::fieldRect().contains(g.pos)) {
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         bottom_ = kb.empty() ? H() : kb.y;
         nav.redrawAll(Waveform::Quality);

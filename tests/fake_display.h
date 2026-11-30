@@ -16,12 +16,23 @@ public:
     };
 
     // The Scribe's wet ink: `failInk` makes the next requests fail (the handler didn't answer).
-    bool hasInk = false, inkOn = false, failInk = false;
+    bool hasInk = false, inkOn = false, failInk = false, inkSuspended = false;
+    std::vector<bool> inkSuspendChanges;
+    std::vector<std::string> inkOrder;  // optional event trace for verifying suspend/show/hide/restore ordering
     bool systemInk() const override { return hasInk; }
     bool setSystemInk(bool on) override {
+        if (inkSuspended && on) return false;
         if (failInk) return false;
         inkOn = on;
         return true;
+    }
+    void suspendSystemInk(bool suspend) override {
+        if (suspend) inkOn = false;
+        if (inkSuspended != suspend) {
+            inkSuspended = suspend;
+            inkSuspendChanges.push_back(suspend);
+            inkOrder.push_back(suspend ? "suspend" : "restore");
+        }
     }
     int width() const override { return w; }
     int height() const override { return h; }

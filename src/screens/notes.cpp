@@ -88,7 +88,7 @@ void NotesScreen::onShow(Nav& nav) {
     color_ = nav.colorCaps().on;
     discardKey_.clear();
     if (searching_) {
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         bottom_ = kb.empty() ? H() : kb.y;
     }
@@ -235,7 +235,7 @@ void NotesScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     if (g.type != GestureType::Tap) return;
     if (searching_ && SearchScreen::fieldRect().contains(g.pos)) {
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         bottom_ = kb.empty() ? H() : kb.y;
         load(nav.library());

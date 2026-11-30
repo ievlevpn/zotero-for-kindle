@@ -55,7 +55,7 @@ void BookSearchScreen::onShow(Nav& nav) {
         return;
     }
     keyboardShown_ = true;
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     const Rect kb = nav.keyboard().bounds();
     areaBottom_ = kb.empty() ? H() : kb.y;
     updatePager();
@@ -173,7 +173,7 @@ void BookSearchScreen::onGesture(const Gesture& g, Nav& nav) {
         searching_ = false;
         updatePager();
         keyboardShown_ = true;
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         areaBottom_ = kb.empty() ? H() : kb.y;
         nav.damage({0, 0, W(), H()}, Waveform::Quality);
@@ -181,7 +181,7 @@ void BookSearchScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     if (field().contains(g.pos)) {
         keyboardShown_ = true;
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         const int nextBottom = kb.empty() ? H() : kb.y;
         if (nextBottom != areaBottom_) {  // opened without it (a selection's Search): hits above it now

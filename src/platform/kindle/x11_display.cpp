@@ -341,13 +341,53 @@ public:
     }
 
     bool repaintsOnForeground() const override { return true; }  // Expose: from the backing store
-    bool systemInk() const override { return wet_ && wet_->connected(); }
+    bool systemInk() const override { return wet_ && (wet_->connected() || wetSuspended_ || wetReconnectPending_); }
     // The handler's 3.5 (its notebook's default pen) draws about the app's 7 px line.
     void setSystemInkWidth(int px) override {
         if (wet_) wet_->setThickness(px / 2.0f);
     }
+    void suspendSystemInk(bool suspend) override {
+        if (!wet_) return;
+        if (suspend) {
+            wetSuspended_ = true;
+            wetReconnectPending_ = false;
+            wetReconnectTries_ = 0;
+            if (wet_->connected()) {
+                log(LogLevel::Info, "wet ink: releasing session for HWR keyboard");
+                wet_->disconnect();
+            }
+            return;
+        }
+        if (!wetSuspended_) return;
+        wetSuspended_ = false;
+        wetReconnectTries_ = 0;
+        if (reconnectWetInk()) {
+            wetReconnectPending_ = false;
+            log(LogLevel::Info, "wet ink: restored session after HWR keyboard");
+        } else {
+            wetReconnectPending_ = true;  // HWR keyboard may still be tearing down; setSystemInk retries on tick
+        }
+    }
     bool setSystemInk(bool on) override {
-        return !wet_ || wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
+        if (!wet_) return true;
+        if (wetSuspended_) return !on;
+        if (on && !wet_->connected()) {
+            if (!wetReconnectPending_) return false;
+            if (reconnectWetInk()) {
+                wetReconnectPending_ = false;
+                wetReconnectTries_ = 0;
+                log(LogLevel::Info, "wet ink: restored session after HWR keyboard");
+            } else {
+                if (++wetReconnectTries_ >= 20) {
+                    wetReconnectPending_ = false;
+                    log(LogLevel::Warn, "wet ink: could not restore session after HWR keyboard");
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (!on && !wet_->connected()) return true;
+        return wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
     }
 
     // Waits for input, a worker's wake or `timeout_ms` (-1: no limit; nothing is due).
@@ -861,7 +901,12 @@ private:
     int ppi_ = 0;
     std::unique_ptr<EvdevPen> pen_;
     std::string title_ = kWindowTitle;
+    bool reconnectWetInk() { return wet_ && wet_->connect(win_, originX_ + w_, originY_ + h_); }
+
     std::unique_ptr<WetInk> wet_;
+    bool wetSuspended_ = false;
+    bool wetReconnectPending_ = false;
+    int wetReconnectTries_ = 0;
     int penTurns_ = -1;
     int64_t lastTurnCheckMs_ = 0;
 };

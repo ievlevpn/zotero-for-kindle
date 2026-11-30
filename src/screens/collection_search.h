@@ -30,6 +30,7 @@ public:
     void onShow(Nav&) override;
     void onTick(Nav&) override;
     bool wantsKeyboard() const override { return true; }
+    KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
 
     const std::vector<Result>& results() const { return shown_; }

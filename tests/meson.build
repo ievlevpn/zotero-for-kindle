@@ -70,6 +70,7 @@ test_sources = files(
   'test_links.cpp',
   'test_layout_scribe.cpp',
   'test_keyboard_bounds.cpp',
+  'test_keyboard_hwr.cpp',
   'test_review_fixes6.cpp',
   'test_item_icons.cpp',
   'test_landscape.cpp',

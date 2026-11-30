@@ -174,7 +174,7 @@ void PluginBody::setFocus(const std::string& id, Nav& nav) {
     flushChange();
     focus_.focused = id;
     if (id.empty()) nav.keyboard().hide();
-    else nav.keyboard().show();
+    else nav.keyboard().show(KeyboardMode::Handwriting);
     relayout(nav);
     nav.redrawAll(Waveform::Quality);
 }
@@ -424,8 +424,12 @@ void PluginBody::onKey(const KeyEvent& k, Nav& nav) {
     std::string& t = focus_.texts[id];
     const Laid* l = findLaid(laid_, id);
     if (k.code == KeyEvent::Code::Text) t += k.text;
-    else if (k.code == KeyEvent::Code::Backspace) popCodePoint(t);
-    else if (k.code == KeyEvent::Code::Return) {
+    else if (k.code == KeyEvent::Code::Backspace) {
+        for (int i = 0, n = std::max(1, k.deleteBefore); i < n && !t.empty(); ++i) popCodePoint(t);
+    } else if (k.code == KeyEvent::Code::Replace) {
+        for (int i = 0; i < k.deleteBefore && !t.empty(); ++i) popCodePoint(t);
+        t += k.text;
+    } else if (k.code == KeyEvent::Code::Return) {
         if (b->kind == K::Field && b->lines > 1) t += "\n";
         else {
             pendingChange_ = id;

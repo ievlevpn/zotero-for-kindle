@@ -83,7 +83,7 @@ void SearchScreen::layout(Nav& nav) {
 
 void SearchScreen::onShow(Nav& nav) {
     list_.closeSheet();
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     recent_ = nav.library().recentSearches();
     layout(nav);
     if (!searched_.empty()) list_.refresh(nav.library());
@@ -200,7 +200,7 @@ void SearchScreen::onGesture(const Gesture& g, Nav& nav) {
             if (openItem_) openItem_(r);
         });
         if (!list_.sheet()) {
-            nav.keyboard().show();
+            nav.keyboard().show(KeyboardMode::Handwriting);
             layout(nav);
             nav.redrawAll(Waveform::Ui);
         }
@@ -211,7 +211,7 @@ void SearchScreen::onGesture(const Gesture& g, Nav& nav) {
         return;
     }
     if (g.type == GestureType::Tap && fieldRect().contains(g.pos)) {
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         layout(nav);
         nav.redrawAll(Waveform::Quality);
         return;

@@ -1615,7 +1615,7 @@ void ReaderScreen::onBarTap(Point p, Nav& nav) {
             nav.damage(bar_->rect(), Waveform::Ui);
             bar_.reset();
             note_.emplace();
-            nav.keyboard().show();
+            nav.keyboard().show(KeyboardMode::Handwriting);
             noteBox_ = AnnotationEditor::commentRectAbove(nav.keyboard().bounds());
             nav.damage(noteRect(), Waveform::Ui);
             break;
@@ -2264,7 +2264,7 @@ void ReaderScreen::placeNote(Point at, Nav& nav) {
     linkId_ = 0;
     notePlace_ = NotePlace{page_, at};
     note_.emplace();
-    nav.keyboard().show();
+    nav.keyboard().show(KeyboardMode::Handwriting);
     noteBox_ = AnnotationEditor::commentRectAbove(nav.keyboard().bounds());
     nav.damage(noteRect(), Waveform::Ui);
 }

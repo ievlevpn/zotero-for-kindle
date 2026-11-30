@@ -109,7 +109,7 @@ public:
     DeviceSettings& device() override { return *device_; }
     // Where the device settings are kept (default: in memory only, for tests).
     void setDeviceSettings(DeviceSettings& d) { device_ = &d; }
-    Keyboard& keyboard() override { return keyboard_; }
+    Keyboard& keyboard() override { return keyboardProxy_; }
     int64_t nowMs() const override { return clock_(); }
     // A system dialog or the screensaver is over the app (the Kindle may be asleep).
     bool inBackground() const { return background_; }
@@ -164,6 +164,27 @@ private:
     DeviceSettings* device_ = &memoryDevice_;
     SyncControl* sync_;
     Keyboard& keyboard_;
+    // Routes every show/hide through App so WetInk is paused/released before the HWR keyboard opens
+    // and restored once it closes.
+    class KeyboardProxy final : public Keyboard {
+    public:
+        explicit KeyboardProxy(App& app) : app_(app) {}
+        void show() override { show(KeyboardMode::Plain); }
+        void show(KeyboardMode mode) override { app_.showKeyboard(mode); }
+        void hide() override { app_.hideKeyboard(); }
+        Rect bounds() const override { return app_.keyboard_.bounds(); }
+        bool supportsHandwriting() const override { return app_.keyboard_.supportsHandwriting(); }
+        bool handwritingActive() const override { return app_.keyboard_.handwritingActive(); }
+        void pollEvents(std::vector<KeyEvent>& out) override { app_.keyboard_.pollEvents(out); }
+        bool hasPendingEvents() const override { return app_.keyboard_.hasPendingEvents(); }
+
+    private:
+        App& app_;
+    };
+    KeyboardProxy keyboardProxy_{*this};
+    void showKeyboard(KeyboardMode mode);
+    void hideKeyboard();
+    bool inkSuspendedForKeyboard_ = false;
     std::function<int64_t()> clock_;
     Canvas canvas_;
     GestureRecognizer gestures_;

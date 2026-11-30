@@ -370,7 +370,7 @@ void AnnotationEditor::enter(State s, Nav& nav) {
             if (auto now = nav.library().annotation(annotation_.key); now && !now->deletedHere) annotation_ = *now;
         }
         comment_ = base_ = annotation_.comment;
-        nav.keyboard().show();
+        nav.keyboard().show(KeyboardMode::Handwriting);
         commentBox_ = commentRectAbove(nav.keyboard().bounds());
     } else if (state_ == State::Comment) {
         nav.keyboard().hide();
