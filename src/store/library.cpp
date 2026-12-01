@@ -588,8 +588,8 @@ void Library::migrate() {
     if (version >= kSchemaVersion) return;
     db_.exec("BEGIN");
     try {
-        if (version >= 2 && version <= 11) {
-            // Versions 2 to 8 may hold unsent Kindle work, so they are extended in place, never rebuilt.
+        if (version >= 2 && version < kSchemaVersion) {
+            // Versions 2+ may hold unsent Kindle work, so they are extended in place, never rebuilt.
             if (version == 2)
                 db_.exec(
                     "ALTER TABLE annotations ADD COLUMN deletedHere INTEGER NOT NULL DEFAULT 0;"

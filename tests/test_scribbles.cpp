@@ -857,3 +857,96 @@ TEST_CASE("standalone PDF scribbles: top-level dc:relation push, WriteGuard, lib
         CHECK(scr->md5 == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     }
 }
+
+TEST_CASE("library migration: schema 12 database upgrades in place to 13 without losing data") {
+    Db db = Db::open(":memory:");
+    // Build a realistic schema-12 database (no scribble_docs table, no attachments.relationKey column).
+    db.exec(R"sql(
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE items (
+          id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, version INTEGER NOT NULL DEFAULT 0,
+          itemType TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', date TEXT NOT NULL DEFAULT '',
+          publication TEXT NOT NULL DEFAULT '', parentKey TEXT NOT NULL DEFAULT '',
+          creators TEXT NOT NULL DEFAULT '[]', collections TEXT NOT NULL DEFAULT '[]',
+          tags TEXT NOT NULL DEFAULT '[]', dateAdded TEXT NOT NULL DEFAULT '',
+          dateModified TEXT NOT NULL DEFAULT '', json TEXT NOT NULL DEFAULT '{}',
+          creatorsText TEXT NOT NULL DEFAULT '', tagsText TEXT NOT NULL DEFAULT '',
+          year TEXT NOT NULL DEFAULT '', sortCreator TEXT NOT NULL DEFAULT '',
+          readableKey TEXT NOT NULL DEFAULT '', readableType TEXT NOT NULL DEFAULT '',
+          titleKey TEXT NOT NULL DEFAULT '', authorKey TEXT NOT NULL DEFAULT '',
+          lib INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE reading_state (itemKey TEXT PRIMARY KEY, attachmentKey TEXT NOT NULL DEFAULT '',
+          openedMs INTEGER NOT NULL DEFAULT 0, progress REAL NOT NULL DEFAULT 0, location TEXT NOT NULL DEFAULT '');
+        CREATE TABLE file_reading (attachmentKey TEXT PRIMARY KEY, location TEXT NOT NULL DEFAULT '',
+          progress REAL NOT NULL DEFAULT 0);
+        CREATE TABLE item_collections (itemKey TEXT NOT NULL, collectionKey TEXT NOT NULL,
+          PRIMARY KEY (collectionKey, itemKey));
+        CREATE TABLE collections (key TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+          parentKey TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0, lib INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE attachments (
+          key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', contentType TEXT NOT NULL DEFAULT '',
+          filename TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '', linkMode TEXT NOT NULL DEFAULT '',
+          mtime INTEGER NOT NULL DEFAULT 0, localPath TEXT NOT NULL DEFAULT '', state INTEGER NOT NULL DEFAULT 0,
+          title TEXT NOT NULL DEFAULT '', lib INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE annotations (
+          key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '',
+          text TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '',
+          pageLabel TEXT NOT NULL DEFAULT '', sortIndex TEXT NOT NULL DEFAULT '', position TEXT NOT NULL DEFAULT '',
+          tags TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0,
+          conflict INTEGER NOT NULL DEFAULT 0, createdHere INTEGER NOT NULL DEFAULT 0,
+          json TEXT NOT NULL DEFAULT '{}', dateModified TEXT NOT NULL DEFAULT '',
+          deletedHere INTEGER NOT NULL DEFAULT 0, localOnly INTEGER NOT NULL DEFAULT 0,
+          conflictOf TEXT NOT NULL DEFAULT '', lib INTEGER NOT NULL DEFAULT 0,
+          authorId INTEGER NOT NULL DEFAULT 0, authorName TEXT NOT NULL DEFAULT '');
+        CREATE TABLE notes (key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', html TEXT NOT NULL DEFAULT '',
+          version INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL DEFAULT '{}', dateModified TEXT NOT NULL DEFAULT '',
+          createdBy TEXT NOT NULL DEFAULT '', lib INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE tracked_attachments (key TEXT PRIMARY KEY);
+        CREATE TABLE object_versions (key TEXT PRIMARY KEY, version INTEGER NOT NULL);
+        CREATE TABLE reading_positions (attachmentKey TEXT PRIMARY KEY, remote TEXT NOT NULL DEFAULT '',
+          remoteVersion INTEGER NOT NULL DEFAULT 0, local TEXT NOT NULL DEFAULT '', dirty INTEGER NOT NULL DEFAULT 0,
+          remoteNew INTEGER NOT NULL DEFAULT 0, lastSent TEXT NOT NULL DEFAULT '');
+        CREATE TABLE read_marks (itemKey TEXT PRIMARY KEY, read INTEGER NOT NULL, tag TEXT NOT NULL);
+        CREATE VIRTUAL TABLE item_fts USING fts5(title, creators, publication, tags,
+          tokenize='unicode61 remove_diacritics 2');
+        CREATE VIRTUAL TABLE note_fts USING fts5(text, comment, tags, tokenize='unicode61 remove_diacritics 2');
+        CREATE TABLE libraries (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+          groupVersion INTEGER NOT NULL DEFAULT 0, libraryVersion INTEGER NOT NULL DEFAULT 0,
+          settingsVersion INTEGER NOT NULL DEFAULT 0, annotationsVersion INTEGER NOT NULL DEFAULT 0,
+          notesBackfill INTEGER NOT NULL DEFAULT 0, attachmentTitlesBackfill INTEGER NOT NULL DEFAULT 0,
+          owner INTEGER NOT NULL DEFAULT 0, admin INTEGER NOT NULL DEFAULT 0,
+          libraryEditing TEXT NOT NULL DEFAULT '', fileEditing TEXT NOT NULL DEFAULT '',
+          keyRead INTEGER NOT NULL DEFAULT 1, keyWrite INTEGER NOT NULL DEFAULT 0,
+          canEdit INTEGER NOT NULL DEFAULT 0, canEditFiles INTEGER NOT NULL DEFAULT 0,
+          enabled INTEGER NOT NULL DEFAULT 1, gone INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE plugin_changes (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, pluginId TEXT NOT NULL,
+          kind TEXT NOT NULL, itemKey TEXT NOT NULL DEFAULT '', parentKey TEXT NOT NULL DEFAULT '',
+          value TEXT NOT NULL DEFAULT '', dependsOn TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending',
+          message TEXT NOT NULL DEFAULT '', createdMs INTEGER NOT NULL DEFAULT 0, sentMs INTEGER NOT NULL DEFAULT 0);
+
+        INSERT INTO items (key, version, itemType, title, readableKey, readableType)
+          VALUES ('ITEM1234', 42, 'journalArticle', 'Preserved Paper', 'PDF12345', 'PDF');
+        INSERT INTO attachments (key, parentKey, contentType, filename, linkMode, state, localPath)
+          VALUES ('PDF12345', 'ITEM1234', 'application/pdf', 'paper.pdf', 'imported_file', 2, '/tmp/paper.pdf');
+        INSERT INTO annotations (key, parentKey, type, comment, dirty, createdHere)
+          VALUES ('ANNO1234', 'PDF12345', 'note', 'Unsent local note', 1, 1);
+        INSERT INTO meta (key, value) VALUES ('libraryVersion', '99');
+    )sql");
+    db.setUserVersion(12);
+
+    Library lib(db);
+    CHECK(db.userVersion() == 13);
+    CHECK(lib.libraryVersion() == 99);
+    const auto rows = lib.rows(ListQuery{});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].key == "ITEM1234");
+    CHECK(rows[0].title == "Preserved Paper");
+    CHECK(rows[0].attachmentKey == "PDF12345");
+    const auto anns = lib.annotationsFor("PDF12345");
+    REQUIRE(anns.size() == 1);
+    CHECK(anns[0].comment == "Unsent local note");
+    CHECK(anns[0].dirty);
+    // And scribble_docs + attachments.relationKey are ready to use!
+    const std::string scrKey = lib.ensureScribbleAttachmentKey("ITEM1234", kMyLibrary);
+    CHECK(scrKey.size() == 8);
+}
