@@ -32,6 +32,9 @@ public:
     // -> move to destDir/<key>/<filename> with the file's mtime. A web snapshot's zip is unpacked
     // whole (installSnapshot). On failure nothing is left behind.
     bool download(const AttachmentRecord&, const std::string& destDir, UserError*) override;
+    // Uploads localFilePath zipped as <key>.zip + <key>.prop (used for Scribbles.pdf).
+    bool upload(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
+                UserError*) override;
     // Free bytes at a path (statvfs by default); tests inject their own.
     void setFreeSpaceProbe(std::function<uint64_t(const std::string& path)>);
 

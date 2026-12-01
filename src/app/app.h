@@ -55,6 +55,7 @@ public:
     bool systemInk() const override { return display_.systemInk(); }
     void setSystemInk(bool on) override;
     void setSystemInkWidth(int px) override { display_.setSystemInkWidth(px); }
+    void setSystemInkRect(Rect r) override { display_.setSystemInkRect(r); }
     ColorCaps colorCaps() const override { return display_.colorCaps(); }
     void setColorScreen(bool on) override;
     // Palm rejection: touches are ignored while the pen is in range and this long after it left.

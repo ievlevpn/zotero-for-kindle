@@ -84,7 +84,9 @@ public:
     bool systemInk() const override { return hasSystemInk; }
     void setSystemInk(bool on) override { systemInkOn = on; }
     void setSystemInkWidth(int px) override { systemInkWidth = px; }
+    void setSystemInkRect(Rect r) override { systemInkRect = r; }
     int systemInkWidth = 0;
+    Rect systemInkRect{};
     PluginSink& plugins() override { return pluginSink; }
     PluginEntries* pluginEntries() override { return entries; }
     CatalogService* catalog() override { return catalogService; }

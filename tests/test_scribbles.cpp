@@ -1,0 +1,859 @@
+#include <doctest/doctest.h>
+
+#include <miniz.h>
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+
+#include "docs/engine_factory.h"
+#include "docs/scribble_pdf.h"
+#include "fake_engine.h"
+#include "fake_http.h"
+#include "fake_nav.h"
+#include "net/write_guard.h"
+#include "screens/reader.h"
+#include "screens/scribble_drawer.h"
+#include "store/db.h"
+#include "store/library.h"
+#include "sync/sync_engine.h"
+#include "sync/webdav.h"
+#include "sync/zotero_storage.h"
+#include "ui/canvas.h"
+#include "ui/metrics.h"
+#include "zotero/api.h"
+
+namespace fs = std::filesystem;
+using namespace zk;
+using namespace zk::test;
+using nlohmann::json;
+
+namespace {
+
+struct TempDir {
+    fs::path path;
+    TempDir(const std::string& tag) {
+        static int seq = 0;
+        path = fs::temp_directory_path() / ("zk-scribble-test-" + tag + "-" + std::to_string(++seq));
+        fs::remove_all(path);
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+PenEvent penEv(PenEvent::Type t, Point p, bool eraser = false) {
+    PenEvent e;
+    e.type = t;
+    e.pos = p;
+    e.eraser = eraser;
+    return e;
+}
+
+bool blockedByGuard(const HttpResponse& r) {
+    return r.status == 0 && r.curlCode == -1 && r.curlError.rfind("blocked by write guard: ", 0) == 0;
+}
+
+HttpResponse jsonResp(int status, std::string body) {
+    HttpResponse r;
+    r.status = status;
+    r.body = std::move(body);
+    return r;
+}
+
+HttpRequest makeReq(std::string method, std::string url, std::string body = {}) {
+    HttpRequest r;
+    r.method = std::move(method);
+    r.url = std::move(url);
+    r.body = std::move(body);
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("scribble_pdf: vector PDF encode/decode lossless round-trip and MuPDF readable") {
+    ScribbleDoc doc;
+    ScribblePage p1;
+    p1.id = "p1";
+    p1.grid = ScribbleGrid::Dots;
+    p1.strokes.push_back(ScribbleStroke{ScribbleTool::Highlighter, "#ffd400", 20.0f, {{0.10f, 0.25f}, {0.60f, 0.25f}}});
+    p1.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.15f, 0.20f}, {0.25f, 0.35f}, {0.40f, 0.22f}}});
+    p1.strokes.push_back(ScribbleStroke{ScribbleTool::Marker, "#2ea8e5", 7.0f, {{0.50f, 0.60f}, {0.80f, 0.70f}}});
+    doc.pages.push_back(p1);
+
+    ScribblePage p2;
+    p2.id = "p2";
+    p2.grid = ScribbleGrid::Ruled;
+    p2.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#ff6666", 4.0f, {{0.20f, 0.50f}, {0.80f, 0.50f}}});
+    doc.pages.push_back(p2);
+
+    const std::string pdf = encodeScribblePdf(doc);
+    REQUIRE(pdf.rfind("%PDF-1.4", 0) == 0);
+    REQUIRE(pdf.find("%%EOF") != std::string::npos);
+    CHECK(pdf.size() < 8192);  // pure vector PDF with zero embedded fonts stays tiny
+
+    const auto decoded = decodeScribblePdf(pdf);
+    REQUIRE(decoded.has_value());
+    REQUIRE(decoded->pages.size() == 2);
+    CHECK(decoded->pages[0].grid == ScribbleGrid::Dots);
+    CHECK(decoded->pages[1].grid == ScribbleGrid::Ruled);
+    REQUIRE(decoded->pages[0].strokes.size() == 3);
+    CHECK(decoded->pages[0].strokes[0].tool == ScribbleTool::Highlighter);
+    CHECK(decoded->pages[0].strokes[0].color == "#ffd400");
+    CHECK(decoded->pages[0].strokes[1].tool == ScribbleTool::Pen);
+    CHECK(decoded->pages[0].strokes[2].tool == ScribbleTool::Marker);
+    CHECK(decoded->pages[0].strokes[2].color == "#2ea8e5");
+    CHECK(decoded->pages[1].strokes.size() == 1);
+    CHECK(decoded->pages[1].strokes[0].pts.size() == 2);
+
+    // Verify MuPDF opens and renders our hand-rolled PDF cleanly!
+    TempDir tmp("mupdf");
+    const fs::path pdfPath = tmp.path / "Scribbles.pdf";
+    {
+        std::ofstream out(pdfPath, std::ios::binary);
+        out.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
+    }
+    UserError err;
+    EngineEnv env{"", {}, tmp.path.string()};
+    if (auto eng = loadEngine(DocType::Pdf, env, &err)) {
+        REQUIRE(eng->open(pdfPath.string(), &err));
+        CHECK(eng->pageCount() == 2);
+        Layout l;
+        l.width = 600;
+        l.height = 800;
+        eng->setLayout(l);
+        PageImage img = eng->render(0);
+        CHECK(img.width > 0);
+        CHECK(img.height > 0);
+    }
+}
+
+TEST_CASE("scribble_pdf: sticky-note pseudolink formatting, parsing, and page-number rewrites") {
+    const std::string c = scribblePinComment("SCRIB001", 4);
+    const auto ref = parseScribblePinComment(c);
+    REQUIRE(ref.has_value());
+    CHECK(ref->attachmentKey == "SCRIB001");
+    CHECK(ref->page == 4);
+
+    // User notes below the pseudolink are preserved when renumbering after deleting an earlier page.
+    const std::string withNote = c + "\nLemma 2 proof sketch";
+    const std::string updated = updateScribblePinComment(withNote, 3);
+    const auto ref2 = parseScribblePinComment(updated);
+    REQUIRE(ref2.has_value());
+    CHECK(ref2->attachmentKey == "SCRIB001");
+    CHECK(ref2->page == 3);
+    CHECK(updated.find("Scribble p. 3") != std::string::npos);
+    CHECK(updated.find("Lemma 2 proof sketch") != std::string::npos);
+
+    // Ordinary sticky notes are not treated as scribble pins.
+    CHECK_FALSE(parseScribblePinComment("Check equation (3.4) against the appendix.").has_value());
+}
+
+TEST_CASE("library: Scribbles.pdf is excluded from paper opener and tracked offline") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+
+    ItemRecord item;
+    item.key = "PAPER001";
+    item.itemType = "journalArticle";
+    item.title = "Stochastic Calculus";
+    lib.upsertItem(item);
+
+    AttachmentRecord paper;
+    paper.key = "PDF00001";
+    paper.parentKey = "PAPER001";
+    paper.filename = "paper.pdf";
+    paper.contentType = "application/pdf";
+    paper.linkMode = "imported_file";
+    lib.upsertAttachment(paper);
+
+    AttachmentRecord scr;
+    scr.key = "SCRIB001";
+    scr.parentKey = "PAPER001";
+    scr.title = "Scribbles";
+    scr.filename = "Scribbles.pdf";
+    scr.contentType = "application/pdf";
+    scr.linkMode = "imported_file";
+    lib.upsertAttachment(scr);
+
+    const auto readable = lib.readableAttachments("PAPER001");
+    REQUIRE(readable.size() == 1);
+    CHECK(readable[0].key == "PDF00001");
+    const auto foundScr = lib.scribbleAttachmentFor("PAPER001");
+    REQUIRE(foundScr.has_value());
+    CHECK(foundScr->key == "SCRIB001");
+
+    // Offline creation on a paper with no Scribbles.pdf yet allocates a valid 8-char key.
+    ItemRecord item2;
+    item2.key = "PAPER002";
+    item2.itemType = "journalArticle";
+    item2.title = "Optimal Control";
+    lib.upsertItem(item2);
+
+    const std::string key = lib.ensureScribbleAttachmentKey("PAPER002", kMyLibrary);
+    CHECK(key.size() == 8);
+    CHECK(lib.libraryOf(key) == std::optional<int64_t>{kMyLibrary});
+
+    ScribbleDoc doc;
+    doc.pages.push_back(ScribblePage{});
+    lib.saveScribbleDoc("PAPER002", key, kMyLibrary, serializeScribbleDoc(doc), true, 123456);
+    REQUIRE(lib.dirtyScribbles(kMyLibrary).size() == 1);
+    CHECK(lib.dirtyScribbles(kMyLibrary)[0].attachmentKey == key);
+    CHECK(lib.dirtyScribbles(kMyLibrary)[0].createdHere);
+
+    lib.markScribbleSynced("PAPER002", key, "deadbeef0123456789abcdef01234567", 123456, 7, "/tmp/Scribbles.pdf");
+    CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+    CHECK(lib.objectVersion(key) == 7);
+    const auto syncedAtt = lib.scribbleAttachmentFor("PAPER002");
+    REQUIRE(syncedAtt.has_value());
+    CHECK(syncedAtt->key == key);
+}
+
+TEST_CASE("scribble drawer: lean toolbox, drawing, eraser, pages, and delete-with-pins prompt") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+
+    ScribbleDoc doc;
+    doc.pages.push_back(ScribblePage{"p1", ScribbleGrid::Dots, {}});
+    doc.pages.push_back(ScribblePage{"p2", ScribbleGrid::Dots, {}});
+    doc.pages.push_back(ScribblePage{"p3", ScribbleGrid::Dots, {}});
+
+    int saves = 0;
+    int deletedPage = 0;
+    bool deletedAdjust = false;
+    ScribbleDrawer::Callbacks cb;
+    cb.save = [&](const ScribbleDoc&, bool) { ++saves; };
+    cb.countPinRefs = [](int p) -> std::pair<int, int> {
+        return p == 2 ? std::pair{1, 2} : std::pair{0, 0};
+    };
+    cb.onPageDeleted = [&](int p, bool adjust) {
+        deletedPage = p;
+        deletedAdjust = adjust;
+    };
+
+    ScribbleDrawer drawer(doc, std::move(cb), true);
+    CHECK(drawer.barRect().h == 76);
+    CHECK(drawer.pageCount() == 3);
+    CHECK(drawer.currentPage1Based() == 1);
+    CHECK(drawer.wantsSystemInk());
+
+    // Pen stroke on canvas.
+    const Rect cv = drawer.canvasRect();
+    const Point a{cv.x + 120, cv.y + 120}, b{cv.x + 360, cv.y + 200};
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Down, a), nav));
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Move, b), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, b), nav);
+    CHECK(drawer.doc().pages[0].strokes.size() == 1);
+    CHECK(drawer.canUndo());
+    CHECK(saves >= 1);
+
+    // Physical flip-eraser removes the stroke.
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Down, a, true), nav));
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Move, b, true), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, b, true), nav);
+    CHECK(drawer.doc().pages[0].strokes.empty());
+
+    // Finger drawing works on canvas (dragsAtOnceFrom = true inside canvas).
+    CHECK(drawer.dragsAtOnceFrom(a));
+    CHECK_FALSE(drawer.dragsAtOnceFrom(drawer.barRect().center()));
+    drawer.onGesture(Gesture{GestureType::DragStart, a, a}, nav);
+    drawer.onGesture(Gesture{GestureType::DragMove, a, b}, nav);
+    drawer.onGesture(Gesture{GestureType::DragEnd, a, b}, nav);
+    CHECK(drawer.doc().pages[0].strokes.size() == 1);
+
+    // Undo removes the stroke.
+    drawer.onGesture(tapAt(drawer.undoRect().center()), nav);
+    CHECK(drawer.doc().pages[0].strokes.empty());
+
+    // Highlighter disables system WetInk (needs translucent multiply rendering); Marker re-enables it.
+    drawer.onGesture(tapAt(drawer.highlighterRect().center()), nav);
+    CHECK(drawer.tool() == ScribbleDrawer::Tool::Highlighter);
+    CHECK_FALSE(drawer.wantsSystemInk());
+    drawer.onGesture(tapAt(drawer.markerRect().center()), nav);
+    CHECK(drawer.tool() == ScribbleDrawer::Tool::Marker);
+    CHECK(drawer.wantsSystemInk());
+
+    // Expand toggles drawer height.
+    const int hCollapsed = drawer.rect().h;
+    drawer.onGesture(tapAt(drawer.expandRect().center()), nav);
+    CHECK(drawer.expanded());
+    CHECK(drawer.rect().h > hCollapsed);
+
+    // Navigate to page 2 (which has pins on & after it) and open overflow -> Delete page.
+    drawer.onGesture(tapAt(drawer.nextRect().center()), nav);
+    CHECK(drawer.currentPage1Based() == 2);
+    drawer.onGesture(tapAt(drawer.moreRect().center()), nav);
+    REQUIRE(drawer.hasModal());
+
+    // Render smoke test with overflow menu open.
+    Canvas canvas(kScribe.width, kScribe.height);
+    drawer.draw(canvas.cr(), true, "Pinned on p. 4");
+
+    // Tap "Delete page…" (last row in overflow menu).
+    const Rect mr = drawer.overflowMenuRect();
+    drawer.onGesture(tapAt({mr.x + mr.w / 2, mr.y + mr.h - 32}), nav);
+    REQUIRE(drawer.deleteModalOpen());
+    drawer.draw(canvas.cr(), true, "Pinned on p. 4");
+
+    // Choose button 0 ("Delete & update sticky notes").
+    drawer.onGesture(tapAt(drawer.deleteButtonRect(0).center()), nav);
+    CHECK_FALSE(drawer.deleteModalOpen());
+    CHECK(drawer.pageCount() == 2);
+    CHECK(deletedPage == 2);
+    CHECK(deletedAdjust);
+
+    // Pin button arms pin placement.
+    CHECK(drawer.onGesture(tapAt(drawer.pinRect().center()), nav) == ScribbleDrawer::Result::RequestPin);
+    CHECK(drawer.pinArmed());
+
+    // Close button returns Closed.
+    CHECK(drawer.onGesture(tapAt(drawer.closeRect().center()), nav) == ScribbleDrawer::Result::Closed);
+}
+
+TEST_CASE("reader integration: open scratchpad, pin to PDF page, tap pin to jump, delete page adjusts pins") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+    nav.hasSystemInk = true;
+
+    ItemRecord item;
+    item.key = "PAPER100";
+    item.itemType = "journalArticle";
+    item.title = "Ergodic Theory";
+    lib.upsertItem(item);
+
+    AttachmentRecord att;
+    att.key = "ATT00100";
+    att.parentKey = "PAPER100";
+    att.filename = "ergodic.pdf";
+    att.contentType = "application/pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+
+    ItemRow row;
+    row.key = "PAPER100";
+    row.attachmentKey = "ATT00100";
+    row.title = "Ergodic Theory";
+
+    auto reader = std::make_unique<ReaderScreen>(
+        row, "/fake/ergodic.pdf", DocType::Pdf,
+        [] {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 10;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        reader->onTick(nav);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(reader->ready());
+    CHECK(reader->scribbleControls());
+
+    // Tap Scratch button in footer -> opens drawer and clips WetInk to canvasRect.
+    reader->onGesture(tapAt(reader->scratchRect().center()), nav);
+    REQUIRE(reader->scribbleOpen());
+    CHECK(nav.systemInkRect == reader->scribbleDrawer()->canvasRect());
+
+    // Add a second page and pin page 2 onto the PDF.
+    reader->onGesture(tapAt(reader->scribbleDrawer()->addPageRect().center()), nav);
+    CHECK(reader->scribbleDrawer()->currentPage1Based() == 2);
+    reader->onGesture(tapAt(reader->scribbleDrawer()->pinRect().center()), nav);
+    REQUIRE(reader->scribblePinArmed());
+    reader->onGesture(tapAt({600, 300}), nav);
+    CHECK_FALSE(reader->scribblePinArmed());
+    for (int i = 0; i < 40 && lib.annotationsFor("ATT00100").empty(); ++i) {
+        reader->onTick(nav);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto anns = lib.annotationsFor("ATT00100");
+    REQUIRE(anns.size() == 1);
+    CHECK(anns[0].type == "note");
+    const auto ref = parseScribblePinComment(anns[0].comment);
+    REQUIRE(ref.has_value());
+    CHECK(ref->page == 2);
+
+    // Go back to page 1, close drawer, then tap the sticky-note pin on the PDF -> reopens directly to page 2!
+    reader->onGesture(tapAt(reader->scribbleDrawer()->prevRect().center()), nav);
+    CHECK(reader->scribbleDrawer()->currentPage1Based() == 1);
+    reader->onGesture(tapAt(reader->scribbleDrawer()->closeRect().center()), nav);
+    CHECK_FALSE(reader->scribbleOpen());
+    CHECK(nav.systemInkRect.empty());
+
+    // Wait for highlights to arrive with the note icon.
+    for (int i = 0; i < 40 && reader->highlights().empty(); ++i) {
+        reader->onTick(nav);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE_FALSE(reader->highlights().empty());
+    const Point pinPos = reader->highlights()[0].rect.center();
+    reader->onGesture(tapAt(pinPos), nav);
+    REQUIRE(reader->scribbleOpen());
+    CHECK(reader->scribbleDrawer()->currentPage1Based() == 2);
+
+    // Now delete page 1 (which precedes our page 2 pin) and choose "Delete & update sticky notes".
+    reader->onGesture(tapAt(reader->scribbleDrawer()->prevRect().center()), nav);
+    CHECK(reader->scribbleDrawer()->currentPage1Based() == 1);
+    reader->onGesture(tapAt(reader->scribbleDrawer()->moreRect().center()), nav);
+    const Rect mr = reader->scribbleDrawer()->overflowMenuRect();
+    reader->onGesture(tapAt({mr.x + mr.w / 2, mr.y + mr.h - 32}), nav);
+    REQUIRE(reader->scribbleDrawer()->deleteModalOpen());
+    reader->onGesture(tapAt(reader->scribbleDrawer()->deleteButtonRect(0).center()), nav);
+
+    const auto updatedAnns = lib.annotationsFor("ATT00100");
+    REQUIRE(updatedAnns.size() == 1);
+    const auto updatedRef = parseScribblePinComment(updatedAnns[0].comment);
+    REQUIRE(updatedRef.has_value());
+    CHECK(updatedRef->page == 1);  // decremented from 2 -> 1!
+
+    reader->onClose(nav);
+}
+
+TEST_CASE("write guard: allows Scribbles.pdf creation and uploads while blocking non-scribble writes") {
+    FakeHttp inner;
+    std::set<std::string> scribbles{"SCRIB001"};
+    WriteGuard guard(inner, [](const std::string&) { return false; });
+    guard.setScribbles([&](const std::string& k) { return scribbles.count(k) > 0; }, "https://dav.example.org/dav");
+
+    // 1. Scribbles.pdf attachment creation (version 0) allowed; non-scribble or wrong filename blocked.
+    inner.expect("POST", "https://api.zotero.org/users/1/items", jsonResp(200, R"({"successful":{}})"));
+    HttpRequest okCreate;
+    okCreate.method = "POST";
+    okCreate.url = "https://api.zotero.org/users/1/items";
+    okCreate.headers = {{"If-Unmodified-Since-Version", "5"}};
+    okCreate.body = json::array({{{"key", "SCRIB001"},
+                                  {"version", 0},
+                                  {"itemType", "attachment"},
+                                  {"parentItem", "PAPER001"},
+                                  {"linkMode", "imported_file"},
+                                  {"title", "Scribbles"},
+                                  {"filename", "Scribbles.pdf"},
+                                  {"contentType", "application/pdf"},
+                                  {"tags", json::array()}}})
+                        .dump();
+    CHECK(guard.send(okCreate).status == 200);
+
+    // Wrong filename or unknown key or non-zero version -> blocked!
+    HttpRequest badFile = okCreate;
+    badFile.body = json::array({{{"key", "SCRIB001"},
+                                 {"version", 0},
+                                 {"itemType", "attachment"},
+                                 {"parentItem", "PAPER001"},
+                                 {"linkMode", "imported_file"},
+                                 {"title", "Scribbles"},
+                                 {"filename", "other.pdf"},
+                                 {"contentType", "application/pdf"}}})
+                       .dump();
+    CHECK(blockedByGuard(guard.send(badFile)));
+
+    HttpRequest badKey = okCreate;
+    badKey.body = json::array({{{"key", "PAPER999"},
+                                {"version", 0},
+                                {"itemType", "attachment"},
+                                {"parentItem", "PAPER001"},
+                                {"linkMode", "imported_file"},
+                                {"title", "Scribbles"},
+                                {"filename", "Scribbles.pdf"},
+                                {"contentType", "application/pdf"}}})
+                      .dump();
+    CHECK(blockedByGuard(guard.send(badKey)));
+
+    // 2. WebDAV PUT allowed ONLY for <webdavBase>/zotero/<scribbleKey>.(zip|prop).
+    inner.expect("PUT", "https://dav.example.org/dav/zotero/SCRIB001.zip", FakeHttp::status(201));
+    inner.expect("PUT", "https://dav.example.org/dav/zotero/SCRIB001.prop", FakeHttp::status(201));
+    HttpRequest putZip = makeReq("PUT", "https://dav.example.org/dav/zotero/SCRIB001.zip", "PK...");
+    HttpRequest putProp = makeReq("PUT", "https://dav.example.org/dav/zotero/SCRIB001.prop", "<properties/>");
+    CHECK(guard.send(putZip).status == 201);
+    CHECK(guard.send(putProp).status == 201);
+
+    HttpRequest badPut = makeReq("PUT", "https://dav.example.org/dav/zotero/OTHER001.zip", "PK...");
+    CHECK(blockedByGuard(guard.send(badPut)));
+    HttpRequest badPutExt = makeReq("PUT", "https://dav.example.org/dav/zotero/SCRIB001.pdf", "%PDF");
+    CHECK(blockedByGuard(guard.send(badPutExt)));
+
+    // 3. One-shot S3 upload URL: allowed once after allowUploadUrl, blocked on replay or other URL.
+    const std::string s3 = "https://zoterofilestorage.s3.amazonaws.com/upload/abc123";
+    inner.expect("POST", s3, FakeHttp::status(201));
+    HttpRequest s3Post = makeReq("POST", s3, "body");
+    CHECK(blockedByGuard(guard.send(s3Post)));  // not authorized yet
+    guard.allowUploadUrl(s3);
+    CHECK(guard.send(s3Post).status == 201);    // first authorized call passes
+    CHECK(blockedByGuard(guard.send(s3Post)));  // replay blocked!
+}
+
+TEST_CASE("sync engine: pushScribbles uploads to WebDAV and Zotero Storage through WriteGuard") {
+    TempDir tmp("sync");
+
+    SUBCASE("WebDAV upload creates attachment and PUTs valid .zip + .prop") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        lib.setLibraryVersion(kMyLibrary, 10);
+        ItemRecord item;
+        item.key = "PAPER001";
+        item.itemType = "journalArticle";
+        item.title = "Measure Theory";
+        lib.upsertItem(item);
+
+        const std::string attKey = lib.ensureScribbleAttachmentKey("PAPER001", kMyLibrary);
+        ScribbleDoc doc;
+        ScribblePage p;
+        p.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.7f, 0.8f}}});
+        doc.pages.push_back(p);
+        lib.saveScribbleDoc("PAPER001", attKey, kMyLibrary, serializeScribbleDoc(doc), true, 1700000000000LL);
+
+        FakeHttp inner;
+        WriteGuard guard(inner, [&](const std::string& k) { return lib.annotation(k).has_value(); });
+        guard.setLibraries([&](const std::string& k) { return lib.libraryOf(k); },
+                           [&](int64_t g) { return lib.libraryEditable(g); });
+        guard.setScribbles([&](const std::string& k) { return lib.scribbleByAttachmentKey(k).has_value(); },
+                           "https://dav.example.org/remote");
+
+        ZoteroApi api(guard, 42, "secret");
+        WebDav dav(guard, "https://dav.example.org/remote", "u", "p");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&dav, tmp.path.string());
+
+        CHECK(engine.pendingChanges() == 1);
+
+        HttpResponse createResp = jsonResp(200, json{{"successful", {{"0", {{"key", attKey}}}}},
+                                                           {"success", {{"0", attKey}}},
+                                                           {"unchanged", json::object()},
+                                                           {"failed", json::object()}}
+                                                          .dump());
+        createResp.headers["last-modified-version"] = "11";
+        inner.expect("POST", "https://api.zotero.org/users/42/items", createResp);
+        inner.expect("PUT", "https://dav.example.org/remote/zotero/" + attKey + ".zip", FakeHttp::status(201));
+        inner.expect("PUT", "https://dav.example.org/remote/zotero/" + attKey + ".prop", FakeHttp::status(201));
+
+        SyncReport rep = engine.push();
+        REQUIRE_FALSE(rep.error.has_value());
+        CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+        CHECK(engine.pendingChanges() == 0);
+        REQUIRE(inner.sent.size() == 3);
+        CHECK(inner.sent[1].method == "PUT");
+        CHECK(inner.sent[2].method == "PUT");
+        CHECK(inner.sent[2].body.find("<hash>") != std::string::npos);
+
+        // Verify the uploaded ZIP actually contains a valid lossless Scribbles.pdf!
+        mz_zip_archive z{};
+        REQUIRE(mz_zip_reader_init_mem(&z, inner.sent[1].body.data(), inner.sent[1].body.size(), 0));
+        size_t sz = 0;
+        void* extracted = mz_zip_reader_extract_file_to_heap(&z, "Scribbles.pdf", &sz, 0);
+        REQUIRE(extracted != nullptr);
+        std::string extractedPdf(static_cast<const char*>(extracted), sz);
+        mz_free(extracted);
+        mz_zip_reader_end(&z);
+        const auto decoded = decodeScribblePdf(extractedPdf);
+        REQUIRE(decoded.has_value());
+        CHECK(decoded->pages.size() == 1);
+        CHECK(decoded->pages[0].strokes.size() == 1);
+    }
+
+    SUBCASE("Zotero Storage 3-step upload passes through WriteGuard") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        lib.setLibraryVersion(kMyLibrary, 20);
+        ItemRecord item;
+        item.key = "PAPER002";
+        item.itemType = "journalArticle";
+        item.title = "Functional Analysis";
+        lib.upsertItem(item);
+
+        const std::string attKey = lib.ensureScribbleAttachmentKey("PAPER002", kMyLibrary);
+        ScribbleDoc doc;
+        doc.pages.push_back(ScribblePage{});
+        lib.saveScribbleDoc("PAPER002", attKey, kMyLibrary, serializeScribbleDoc(doc), true, 1700000001000LL);
+
+        FakeHttp inner;
+        WriteGuard guard(inner, [&](const std::string& k) { return lib.annotation(k).has_value(); });
+        guard.setLibraries([&](const std::string& k) { return lib.libraryOf(k); },
+                           [&](int64_t g) { return lib.libraryEditable(g); });
+        guard.setScribbles([&](const std::string& k) { return lib.scribbleByAttachmentKey(k).has_value(); });
+
+        ZoteroApi api(guard, 42, "secret");
+        ZoteroStorage storage(guard, 42, "secret");
+        storage.setOnAuthorizeUploadUrl([&](const std::string& url) { guard.allowUploadUrl(url); });
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&storage, tmp.path.string());
+
+        HttpResponse createResp = jsonResp(200, json{{"successful", {{"0", {{"key", attKey}}}}},
+                                                           {"success", {{"0", attKey}}},
+                                                           {"unchanged", json::object()},
+                                                           {"failed", json::object()}}
+                                                          .dump());
+        createResp.headers["last-modified-version"] = "21";
+        const std::string fileEndpoint = "https://api.zotero.org/users/42/items/" + attKey + "/file";
+        const std::string s3Url = "https://zoterofilestorage.s3.amazonaws.com/upload/signed123";
+
+        inner.expect("POST", "https://api.zotero.org/users/42/items", createResp);
+        inner.expect("POST", fileEndpoint,
+                     jsonResp(200, json{{"url", s3Url},
+                                              {"contentType", "multipart/form-data; boundary=XYZ"},
+                                              {"prefix", "--XYZ\r\n"},
+                                              {"suffix", "\r\n--XYZ--\r\n"},
+                                              {"uploadKey", "UPLKEY99"}}
+                                             .dump()));
+        inner.expect("POST", s3Url, FakeHttp::status(201));
+        inner.expect("POST", fileEndpoint, FakeHttp::status(204));
+
+        SyncReport rep = engine.push();
+        REQUIRE_FALSE(rep.error.has_value());
+        CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+        REQUIRE(inner.sent.size() == 4);
+        CHECK(inner.sent[2].url == s3Url);
+        CHECK(inner.sent[2].body.find("%PDF-1.4") != std::string::npos);
+        CHECK(inner.sent[3].body == "upload=UPLKEY99");
+    }
+}
+
+TEST_CASE("standalone PDF scribbles: top-level dc:relation push, WriteGuard, library hiding, and pull discovery") {
+    TempDir tmp("standalone");
+
+    SUBCASE("WriteGuard allows valid top-level Scribbles.pdf and blocks invalid standalone/relation shapes") {
+        FakeHttp inner;
+        std::set<std::string> scribbles{"SCRIB101"};
+        std::set<std::string> standalones{"LONEPDF1"};
+        std::map<std::string, int64_t> libs{{"SCRIB101", kMyLibrary}, {"LONEPDF1", kMyLibrary}, {"BOOK0001", kMyLibrary},
+                                            {"GRPPDF01", 555}, {"GRPSCR01", 555}};
+        scribbles.insert("GRPSCR01");
+        standalones.insert("GRPPDF01");
+
+        WriteGuard guard(inner, [](const std::string&) { return false; });
+        guard.setLibraries(
+            [&](const std::string& k) -> std::optional<int64_t> {
+                auto it = libs.find(k);
+                return it == libs.end() ? std::nullopt : std::optional<int64_t>{it->second};
+            },
+            [](int64_t g) { return g == 555; });
+        guard.setScribbles([&](const std::string& k) { return scribbles.count(k) > 0; }, "",
+                           [&](const std::string& k) { return standalones.count(k) > 0; });
+
+        auto postItems = [&](const std::string& url, const json& obj) {
+            HttpRequest r = makeReq("POST", url, json::array({obj}).dump());
+            r.headers = {{"If-Unmodified-Since-Version", "5"}};
+            return guard.send(r);
+        };
+
+        // Valid top-level Scribbles.pdf for standalone PDF in My Library -> allowed.
+        const json okTop = {{"key", "SCRIB101"},
+                            {"version", 0},
+                            {"itemType", "attachment"},
+                            {"linkMode", "imported_file"},
+                            {"title", "Scribbles — Standalone Notes"},
+                            {"filename", "Scribbles.pdf"},
+                            {"contentType", "application/pdf"},
+                            {"tags", json::array({{{"tag", "zk-scribbles"}}})},
+                            {"relations", {{"dc:relation", "http://zotero.org/users/42/items/LONEPDF1"}}}};
+        inner.expect("POST", "https://api.zotero.org/users/42/items", jsonResp(200, R"({"successful":{}})"));
+        CHECK(postItems("https://api.zotero.org/users/42/items", okTop).status == 200);
+
+        // Valid top-level Scribbles.pdf in a writable group -> allowed.
+        const json okGrp = {{"key", "GRPSCR01"},
+                            {"version", 0},
+                            {"itemType", "attachment"},
+                            {"linkMode", "imported_file"},
+                            {"title", "Scribbles — Group PDF"},
+                            {"filename", "Scribbles.pdf"},
+                            {"contentType", "application/pdf"},
+                            {"tags", json::array({{{"tag", "zk-scribbles"}}})},
+                            {"relations", {{"dc:relation", "http://zotero.org/groups/555/items/GRPPDF01"}}}};
+        inner.expect("POST", "https://api.zotero.org/groups/555/items", jsonResp(200, R"({"successful":{}})"));
+        CHECK(postItems("https://api.zotero.org/groups/555/items", okGrp).status == 200);
+
+        // Child attachment under a standalone PDF -> blocked (Zotero would reject attachment-under-attachment).
+        const json badChildOfStandalone = {{"key", "SCRIB101"},
+                                           {"version", 0},
+                                           {"itemType", "attachment"},
+                                           {"parentItem", "LONEPDF1"},
+                                           {"linkMode", "imported_file"},
+                                           {"title", "Scribbles"},
+                                           {"filename", "Scribbles.pdf"},
+                                           {"contentType", "application/pdf"}};
+        CHECK(blockedByGuard(postItems("https://api.zotero.org/users/42/items", badChildOfStandalone)));
+
+        // Missing zk-scribbles tag -> blocked.
+        json noTag = okTop;
+        noTag["tags"] = json::array();
+        CHECK(blockedByGuard(postItems("https://api.zotero.org/users/42/items", noTag)));
+
+        // Relation targeting a non-standalone regular item -> blocked.
+        json relBook = okTop;
+        relBook["relations"]["dc:relation"] = "http://zotero.org/users/42/items/BOOK0001";
+        CHECK(blockedByGuard(postItems("https://api.zotero.org/users/42/items", relBook)));
+
+        // Relation targeting a different userId -> blocked.
+        json wrongUser = okTop;
+        wrongUser["relations"]["dc:relation"] = "http://zotero.org/users/99/items/LONEPDF1";
+        CHECK(blockedByGuard(postItems("https://api.zotero.org/users/42/items", wrongUser)));
+
+        // Relation targeting a group item from My Library -> blocked.
+        json crossLib = okTop;
+        crossLib["relations"]["dc:relation"] = "http://zotero.org/groups/555/items/GRPPDF01";
+        CHECK(blockedByGuard(postItems("https://api.zotero.org/users/42/items", crossLib)));
+    }
+
+    SUBCASE("pushScribbles sends top-level payload with dc:relation and keeps Scribbles.pdf out of items") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        lib.setLibraryVersion(kMyLibrary, 10);
+
+        // Standalone PDF: top-level attachment + corresponding items row with itemType == "attachment".
+        ItemRecord loneItem;
+        loneItem.key = "LONEPDF1";
+        loneItem.itemType = "attachment";
+        loneItem.title = "Lecture Notes on PDEs";
+        lib.upsertItem(loneItem);
+
+        AttachmentRecord loneAtt;
+        loneAtt.key = "LONEPDF1";
+        loneAtt.parentKey = "";
+        loneAtt.title = "Lecture Notes on PDEs";
+        loneAtt.filename = "pde_notes.pdf";
+        loneAtt.contentType = "application/pdf";
+        loneAtt.linkMode = "imported_file";
+        lib.upsertAttachment(loneAtt);
+
+        REQUIRE(lib.isStandaloneAttachment("LONEPDF1"));
+
+        const std::string scrKey = lib.ensureScribbleAttachmentKey("LONEPDF1", kMyLibrary);
+        ScribbleDoc doc;
+        doc.pages.push_back(ScribblePage{});
+        lib.saveScribbleDoc("LONEPDF1", scrKey, kMyLibrary, serializeScribbleDoc(doc), true, 1700000002000LL);
+
+        FakeHttp inner;
+        WriteGuard guard(inner, [&](const std::string& k) { return lib.annotation(k).has_value(); });
+        guard.setLibraries([&](const std::string& k) { return lib.libraryOf(k); },
+                           [&](int64_t g) { return lib.libraryEditable(g); });
+        guard.setScribbles([&](const std::string& k) { return lib.scribbleByAttachmentKey(k).has_value(); },
+                           "https://dav.example.org/dav",
+                           [&](const std::string& k) { return lib.isStandaloneAttachment(k); });
+
+        ZoteroApi api(guard, 42, "secret");
+        WebDav dav(guard, "https://dav.example.org/dav", "u", "p");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&dav, tmp.path.string());
+
+        HttpResponse createResp = jsonResp(200, json{{"successful", {{"0", {{"key", scrKey}}}}},
+                                                     {"success", {{"0", scrKey}}},
+                                                     {"unchanged", json::object()},
+                                                     {"failed", json::object()}}
+                                                    .dump());
+        createResp.headers["last-modified-version"] = "11";
+        inner.expect("POST", "https://api.zotero.org/users/42/items", createResp);
+        inner.expect("PUT", "https://dav.example.org/dav/zotero/" + scrKey + ".zip", FakeHttp::status(201));
+        inner.expect("PUT", "https://dav.example.org/dav/zotero/" + scrKey + ".prop", FakeHttp::status(201));
+
+        SyncReport rep = engine.push();
+        REQUIRE_FALSE(rep.error.has_value());
+        REQUIRE(inner.sent.size() == 3);
+
+        // Verify POST /items payload shape.
+        const json body = json::parse(inner.sent[0].body);
+        REQUIRE(body.is_array());
+        REQUIRE(body.size() == 1);
+        const json& sentObj = body[0];
+        CHECK_FALSE(sentObj.contains("parentItem"));
+        CHECK(sentObj["itemType"] == "attachment");
+        CHECK(sentObj["linkMode"] == "imported_file");
+        CHECK(sentObj["filename"] == "Scribbles.pdf");
+        CHECK(sentObj["contentType"] == "application/pdf");
+        CHECK(sentObj["title"] == "Scribbles \xe2\x80\x94 Lecture Notes on PDEs");
+        CHECK(sentObj["tags"] == json::array({{{"tag", "zk-scribbles"}}}));
+        CHECK(sentObj["relations"] == json{{"dc:relation", "http://zotero.org/users/42/items/LONEPDF1"}});
+
+        // Verify local DB state: hidden from library items, discoverable via scribbleAttachmentFor.
+        CHECK_FALSE(lib.item(scrKey).has_value());
+        const auto rows = lib.rows(ListQuery{});
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].key == "LONEPDF1");
+
+        const auto found = lib.scribbleAttachmentFor("LONEPDF1");
+        REQUIRE(found.has_value());
+        CHECK(found->key == scrKey);
+        CHECK(found->parentKey.empty());
+        CHECK(found->relationKey == "LONEPDF1");
+    }
+
+    SUBCASE("pull hides top-level Scribbles.pdf from library list and discovers it via dc:relation") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+
+        FakeHttp inner;
+        ZoteroApi api(inner, 42, "secret");
+        SyncEngine engine(api, lib);
+
+        HttpResponse emptyCol = jsonResp(200, "{}");
+        emptyCol.headers["last-modified-version"] = "15";
+        inner.expect("GET", "https://api.zotero.org/users/42/collections?since=0&format=versions", emptyCol);
+
+        HttpResponse itemVers = jsonResp(200, json{{"LONEPDF2", 12}, {"SCRIB009", 15}}.dump());
+        itemVers.headers["last-modified-version"] = "15";
+        inner.expect("GET", "https://api.zotero.org/users/42/items?since=0&format=versions&includeTrashed=1&itemType=-annotation", itemVers);
+
+        const json fetched = json::array({
+            {{"key", "LONEPDF2"},
+             {"version", 12},
+             {"data",
+              {{"key", "LONEPDF2"},
+               {"version", 12},
+               {"itemType", "attachment"},
+               {"linkMode", "imported_file"},
+               {"title", "Probability Theory"},
+               {"filename", "prob.pdf"},
+               {"contentType", "application/pdf"},
+               {"md5", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}},
+            {{"key", "SCRIB009"},
+             {"version", 15},
+             {"data",
+              {{"key", "SCRIB009"},
+               {"version", 15},
+               {"itemType", "attachment"},
+               {"linkMode", "imported_file"},
+               {"title", "Scribbles \xe2\x80\x94 Probability Theory"},
+               {"filename", "Scribbles.pdf"},
+               {"contentType", "application/pdf"},
+               {"md5", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+               {"tags", json::array({{{"tag", "zk-scribbles"}}})},
+               {"relations", {{"dc:relation", json::array({"http://zotero.org/users/42/items/LONEPDF2"})}}}}}}
+        });
+        HttpResponse itemsResp = jsonResp(200, fetched.dump());
+        itemsResp.headers["last-modified-version"] = "15";
+        inner.expect("GET", "https://api.zotero.org/users/42/items?itemKey=LONEPDF2,SCRIB009&format=json&includeTrashed=1", itemsResp);
+
+        HttpResponse delResp = jsonResp(200, R"({"collections":[],"items":[],"settings":[]})");
+        delResp.headers["last-modified-version"] = "15";
+        inner.expect("GET", "https://api.zotero.org/users/42/deleted?since=0", delResp);
+
+        HttpResponse settingsResp = jsonResp(200, "{}");
+        settingsResp.headers["last-modified-version"] = "15";
+        inner.expect("GET", "https://api.zotero.org/users/42/settings?since=0", settingsResp);
+
+        SyncReport rep = engine.pull(nullptr);
+        REQUIRE_FALSE(rep.error.has_value());
+
+        // Only the standalone PDF appears in the Kindle library list; Scribbles.pdf is hidden!
+        const auto rows = lib.rows(ListQuery{});
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].key == "LONEPDF2");
+        CHECK_FALSE(lib.item("SCRIB009").has_value());
+
+        // Scribbles.pdf is stored in attachments and discovered for LONEPDF2 via dc:relation!
+        const auto scr = lib.scribbleAttachmentFor("LONEPDF2");
+        REQUIRE(scr.has_value());
+        CHECK(scr->key == "SCRIB009");
+        CHECK(scr->parentKey.empty());
+        CHECK(scr->relationKey == "LONEPDF2");
+        CHECK(scr->md5 == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    }
+}

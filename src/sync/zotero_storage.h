@@ -18,6 +18,9 @@ class ZoteroStorage final : public FileStore {
 public:
     ZoteroStorage(Http&, int64_t userId, std::string apiKey);
     bool download(const AttachmentRecord&, const std::string& destDir, UserError*) override;
+    bool upload(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
+                UserError*) override;
+    void setOnAuthorizeUploadUrl(std::function<void(const std::string&)> f) override { onAuthorizeUrl_ = std::move(f); }
     void setProgress(std::function<void(int64_t done, int64_t total)> f) override { progress_ = std::move(f); }
     void setRateLimiter(RateLimiter& r) override { rate_ = &r; }
     void setOnRateWait(std::function<void(const UserError&)> f) override { onRateWait_ = std::move(f); }
@@ -33,6 +36,7 @@ private:
     RateLimiter ownRate_;
     RateLimiter* rate_ = &ownRate_;  // for the /file requests to api.zotero.org (not the storage link)
     std::function<void(const UserError&)> onRateWait_;
+    std::function<void(const std::string&)> onAuthorizeUrl_;
 };
 
 }  // namespace zk

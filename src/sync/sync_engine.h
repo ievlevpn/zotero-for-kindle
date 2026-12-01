@@ -18,6 +18,8 @@
 
 namespace zk {
 
+class FileStore;
+
 // An annotation as Zotero's API takes it (what push sends).
 nlohmann::json annotationJson(const AnnotationRecord&);
 
@@ -78,6 +80,11 @@ public:
     // Whether a pull collects what it brought in for plugins (SyncReport::pluginEvents): asked at
     // the start of each pull; false (no plugin is on) builds nothing. Unset: always.
     void setPluginEventsWanted(std::function<bool()> wanted) { pluginEventsWanted_ = std::move(wanted); }
+    // File storage and local cache directory for uploading Scribbles.pdf scratchpad notebooks.
+    void setFileStore(FileStore* files, std::string filesDir) {
+        fileStore_ = files;
+        filesDir_ = std::move(filesDir);
+    }
 
 private:
     void pullInto(SyncReport&, const std::function<void(const SyncProgress&)>&);
@@ -103,10 +110,13 @@ private:
     bool pushPluginChanges(SyncReport&);
     bool pushPluginCreates(SyncReport&, std::vector<PluginChange>, bool& preconditionFailed);
     bool pushPluginEdit(SyncReport&, const PluginChange&);
+    bool pushScribbles(SyncReport&);
 
     ZoteroApi& api_;
     Library& lib_;
     int64_t libId_ = kMyLibrary;
+    FileStore* fileStore_ = nullptr;
+    std::string filesDir_;
     plugins::Pulled pulled_;  // this pull's changes for plugins; kept only when collecting_
     bool collecting_ = false;
     std::function<bool()> pluginEventsWanted_;

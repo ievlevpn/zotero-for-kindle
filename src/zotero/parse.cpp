@@ -1,5 +1,7 @@
 #include "zotero/parse.h"
 
+#include <regex>
+
 namespace zk {
 
 using nlohmann::json;
@@ -109,6 +111,28 @@ ItemRecord parseItem(const json& obj) {
     return r;
 }
 
+std::string relationKeyOf(const json& d) {
+    if (!d.is_object()) return {};
+    auto rel = d.find("relations");
+    if (rel == d.end() || !rel->is_object()) return {};
+    auto dc = rel->find("dc:relation");
+    if (dc == rel->end()) return {};
+    static const std::regex uriRe(R"(^https?://zotero\.org/(?:users|groups)/\d+/items/([A-Z0-9]{8})$)");
+    auto extract = [&](const json& v) -> std::string {
+        if (!v.is_string()) return {};
+        std::smatch m;
+        const std::string s = v.get<std::string>();
+        return std::regex_match(s, m, uriRe) ? m[1].str() : std::string{};
+    };
+    if (dc->is_string()) return extract(*dc);
+    if (dc->is_array()) {
+        for (const auto& entry : *dc) {
+            if (std::string k = extract(entry); !k.empty()) return k;
+        }
+    }
+    return {};
+}
+
 AttachmentRecord parseAttachment(const json& obj) {
     const json& d = dataOf(obj);
     AttachmentRecord a;
@@ -120,6 +144,7 @@ AttachmentRecord parseAttachment(const json& obj) {
     a.md5 = str(d, "md5");
     a.linkMode = str(d, "linkMode");
     a.mtime = num(d, "mtime");
+    a.relationKey = relationKeyOf(d);
     return a;
 }
 

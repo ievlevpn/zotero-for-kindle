@@ -26,6 +26,15 @@ public:
     // The file into destDir/<key>/<localFileName>, its MD5 checked against the attachment's.
     // On failure nothing is left behind.
     virtual bool download(const AttachmentRecord&, const std::string& destDir, UserError*) = 0;
+    // Uploads a local file (Scribbles.pdf) to storage (WebDAV <key>.zip + <key>.prop, or Zotero
+    // Storage 3-step API v3 upload). `oldMd5` is the previous synced MD5 (empty for first upload).
+    virtual bool upload(const AttachmentRecord&, const std::string& /*localFilePath*/,
+                        const std::string& /*oldMd5*/, UserError*) {
+        return false;
+    }
+    // Optional callback invoked with an authorized single-use upload URL returned by Zotero API
+    // step 1, so WriteGuard can permit the subsequent step-2 POST to that exact URL.
+    virtual void setOnAuthorizeUploadUrl(std::function<void(const std::string&)>) {}
     // Called while the file downloads (bytes done, total; total 0 = unknown).
     virtual void setProgress(std::function<void(int64_t done, int64_t total)>) = 0;
     // Zotero's rate limits (zotero/rate_limit.h) for requests to Zotero: the limiter to share with

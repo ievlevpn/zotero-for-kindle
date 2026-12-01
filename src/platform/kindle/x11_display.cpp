@@ -346,6 +346,13 @@ public:
     void setSystemInkWidth(int px) override {
         if (wet_) wet_->setThickness(px / 2.0f);
     }
+    void setSystemInkRect(Rect r) override {
+        if (r == wetRect_) return;
+        wetRect_ = r;
+        if (!wet_ || !wet_->connected()) return;
+        if (r.empty()) wet_->setCanvas(originX_ + w_, originY_ + h_);
+        else wet_->setCanvasRect(originX_ + r.x, originY_ + r.y, r.w, r.h);
+    }
     void suspendSystemInk(bool suspend) override {
         if (!wet_) return;
         if (suspend) {
@@ -901,9 +908,14 @@ private:
     int ppi_ = 0;
     std::unique_ptr<EvdevPen> pen_;
     std::string title_ = kWindowTitle;
-    bool reconnectWetInk() { return wet_ && wet_->connect(win_, originX_ + w_, originY_ + h_); }
+    bool reconnectWetInk() {
+        if (!wet_ || !wet_->connect(win_, originX_ + w_, originY_ + h_)) return false;
+        if (!wetRect_.empty()) wet_->setCanvasRect(originX_ + wetRect_.x, originY_ + wetRect_.y, wetRect_.w, wetRect_.h);
+        return true;
+    }
 
     std::unique_ptr<WetInk> wet_;
+    Rect wetRect_{};
     bool wetSuspended_ = false;
     bool wetReconnectPending_ = false;
     int wetReconnectTries_ = 0;

@@ -26,6 +26,8 @@ public:
     // The window turned: the handler draws only inside the canvas it was given, so it gets the
     // canvas again at the new size (landscape, 2026-11-11: without it the right of 1860 px stayed dry).
     void setCanvas(int w, int h);
+    // Restricts hardware wet ink to a sub-rectangle in screen coordinates (e.g., the scratchpad drawer).
+    void setCanvasRect(int x, int y, int w, int h);
     // The line's thickness, in the handler's unit (the notebook's default pen: 3.5). Kept for
     // later connects too.
     void setThickness(float t);

@@ -88,9 +88,10 @@ net_dep = declare_dependency(link_with : net_lib, dependencies : [core_dep, curl
 store_lib = static_library('zk-store',
   'src/store/db.cpp',
   'src/store/library.cpp',
+  'src/docs/scribble_pdf.cpp',
   include_directories : [inc, include_directories('third_party', is_system : true)],
-  dependencies : [net_dep, sqlite_dep, dependency('glib-2.0')])  # glib: Unicode folding for sort keys
-store_dep = declare_dependency(link_with : store_lib, dependencies : [net_dep, sqlite_dep, dependency('glib-2.0')])
+  dependencies : [net_dep, sqlite_dep, miniz_dep, dependency('glib-2.0')])  # glib: Unicode folding for sort keys
+store_dep = declare_dependency(link_with : store_lib, dependencies : [net_dep, sqlite_dep, miniz_dep, dependency('glib-2.0')])
 
 zotero_lib = static_library('zk-zotero',
   'src/zotero/parse.cpp',
@@ -308,6 +309,7 @@ screens_lib = static_library('zk-screens',
   'src/screens/home.cpp',
   'src/screens/annotation_bar.cpp',
   'src/screens/note_popup.cpp',
+  'src/screens/scribble_drawer.cpp',
   'src/screens/collection_search.cpp',
   'src/screens/read_tag.cpp',
   'src/screens/group_libraries.cpp',

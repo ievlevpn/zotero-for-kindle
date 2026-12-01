@@ -11,6 +11,7 @@ extern "C" {
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <utime.h>
@@ -213,6 +214,56 @@ bool WebDav::download(const AttachmentRecord& a, const std::string& destDir, Use
     fs::create_directories(finalDir, ec);
     fs::rename(staged, finalDir / name, ec);
     if (ec) return setError(err, fileError(ErrorKind::Other, "Can't save " + name + ": " + ec.message() + ".", ec.message())), false;
+    return true;
+}
+
+bool WebDav::upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& /*oldMd5*/,
+                    UserError* err) {
+    const std::string name = localFileName(a);
+    std::ifstream in(localFilePath, std::ios::binary);
+    if (!in)
+        return setError(err, fileError(ErrorKind::Other, "Can't read " + name + " for upload.", localFilePath)), false;
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string md5 = md5OfFile(localFilePath);
+    if (md5.empty())
+        return setError(err, fileError(ErrorKind::Other, "Can't hash " + name + " for upload.", localFilePath)), false;
+
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_heap(&zip, 0, bytes.size() + 1024))
+        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip init")), false;
+    const bool added =
+        mz_zip_writer_add_mem(&zip, name.c_str(), bytes.data(), bytes.size(), MZ_DEFAULT_COMPRESSION) != 0;
+    void* zipBuf = nullptr;
+    size_t zipSize = 0;
+    const bool fin = added && mz_zip_writer_finalize_heap_archive(&zip, &zipBuf, &zipSize) != 0;
+    const std::string zipErr = mz_zip_get_error_string(mz_zip_get_last_error(&zip));
+    mz_zip_writer_end(&zip);
+    if (!fin || !zipBuf) {
+        if (zipBuf) mz_free(zipBuf);
+        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip: " + zipErr)), false;
+    }
+    std::string zipBody(static_cast<const char*>(zipBuf), zipSize);
+    mz_free(zipBuf);
+
+    HttpRequest putZip = get(a.key + ".zip");
+    putZip.method = "PUT";
+    putZip.headers.emplace_back("Content-Type", "application/zip");
+    putZip.body = std::move(zipBody);
+    putZip.timeoutS = 120;
+    HttpResponse rz = http_.send(putZip);
+    if (rz.curlCode || (rz.status != 200 && rz.status != 201 && rz.status != 204))
+        return setError(err, fail(rz)), false;
+
+    const int64_t mtimeMs = a.mtime > 0 ? a.mtime : 0;
+    HttpRequest putProp = get(a.key + ".prop");
+    putProp.method = "PUT";
+    putProp.headers.emplace_back("Content-Type", "text/xml");
+    putProp.body = "<properties version=\"1\"><mtime>" + std::to_string(mtimeMs) + "</mtime><hash>" + md5 +
+                   "</hash></properties>";
+    putProp.timeoutS = 60;
+    HttpResponse rp = http_.send(putProp);
+    if (rp.curlCode || (rp.status != 200 && rp.status != 201 && rp.status != 204))
+        return setError(err, fail(rp)), false;
     return true;
 }
 

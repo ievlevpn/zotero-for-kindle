@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -72,8 +73,19 @@ public:
         groupWritable_ = std::move(groupWritable);
         annotationEditable_ = std::move(annotationEditable);
     }
+    // Narrow rules for Scribbles.pdf scratchpad notebooks: allows creating a new imported_file
+    // Scribbles.pdf attachment (version 0) — either as a child of a non-attachment parent item,
+    // or as a top-level attachment tagged "zk-scribbles" with relations["dc:relation"] pointing to
+    // a known standalone PDF in the same library — and uploading its bytes via Zotero Storage
+    // (steps 1-3, with step-2 S3 URL authorized one-shot via allowUploadUrl) or WebDAV
+    // (<webdavBase>/<key>.zip and .prop), ONLY for keys accepted by `isScribble`.
+    void setScribbles(std::function<bool(const std::string& key)> isScribble, std::string webdavBase = {},
+                      std::function<bool(const std::string& key)> isStandalonePdf = nullptr);
+    void allowUploadUrl(const std::string& url);
 
 private:
+    bool consumeUploadUrl(const std::string& url);
+
     Http& inner_;
     std::function<bool(const std::string&)> isAnnotation_, isAttachment_;
     ItemTags itemTags_;
@@ -81,6 +93,11 @@ private:
     LibraryOf libraryOf_;
     std::function<bool(int64_t)> groupWritable_;
     std::function<bool(const std::string&)> annotationEditable_;
+    std::function<bool(const std::string&)> isScribble_;
+    std::function<bool(const std::string&)> isStandalonePdf_;
+    std::string webdavBase_;
+    std::mutex uploadUrlMu_;
+    std::string authorizedUploadUrl_;
 };
 
 }  // namespace zk

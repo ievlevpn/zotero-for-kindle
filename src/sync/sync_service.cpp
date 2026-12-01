@@ -62,12 +62,14 @@ struct SyncService::Worker {
     std::unique_ptr<ZoteroApi> api;
     std::unique_ptr<SyncEngine> engine;  // My Library's (on-demand annotations find their file's library)
     std::map<int64_t, std::unique_ptr<SyncEngine>> groupEngines;
+    std::string filesDir;
     SyncEngine& engineFor(int64_t lib, const std::function<bool()>& eventsWanted) {
         if (lib == kMyLibrary) return *engine;
         auto& e = groupEngines[lib];
         if (!e) {
             e = std::make_unique<SyncEngine>(*api, *this->lib, lib);
             e->setPluginEventsWanted(eventsWanted);
+            e->setFileStore(files.get(), filesDir);
         }
         return *e;
     }
@@ -286,16 +288,27 @@ void SyncService::run() {
         w.guard->setLibraries([lib](const std::string& key) { return lib->libraryOf(key); },
                               [lib](int64_t group) { return lib->libraryEditable(group); },
                               [lib](const std::string& key) { return lib->annotationEditable(key); });
+        w.guard->setScribbles(
+            [lib](const std::string& key) {
+                if (lib->scribbleByAttachmentKey(key).has_value()) return true;
+                auto a = lib->attachment(key);
+                return a && a->filename == "Scribbles.pdf";
+            },
+            deps_.config.webdavUrl,
+            [lib](const std::string& key) { return lib->isStandaloneAttachment(key); });
         if (lib->userId() == 0 && deps_.config.userId > 0) lib->setUser(deps_.config.userId, "");
         w.rate.setSleeper([this](int s) { return sleepFor(s); });  // stop() cuts it short
         // A long wait Zotero asks for isn't slept: no sync asks before it is over (zoteroWaitUntil).
         w.rate.setOnGiveUp([this, lib](int s) { lib->setMetaValue(kZoteroWaitMeta, std::to_string(deps_.wallMs() + std::min<int64_t>(s, kMaxZoteroWaitS) * 1000)); });
         w.api = std::make_unique<ZoteroApi>(*w.guard, deps_.config.userId, deps_.config.apiKey);
         w.api->setRateLimiter(w.rate);
-        w.engine = std::make_unique<SyncEngine>(*w.api, *w.lib);
-        w.engine->setPluginEventsWanted(deps_.pluginEventsWanted);
+        w.filesDir = deps_.filesDir;
         w.files = makeFileStore(*w.guard, deps_.config);
         w.files->setRateLimiter(w.rate);
+        w.files->setOnAuthorizeUploadUrl([g = w.guard.get()](const std::string& url) { g->allowUploadUrl(url); });
+        w.engine = std::make_unique<SyncEngine>(*w.api, *w.lib);
+        w.engine->setPluginEventsWanted(deps_.pluginEventsWanted);
+        w.engine->setFileStore(w.files.get(), deps_.filesDir);
     } catch (const DbError& e) {
         log(LogLevel::Error, "sync service: can't open the database: %s", e.what());
         SyncEvent ev;
@@ -494,6 +507,21 @@ void SyncService::run() {
                         ready.report = rep;
                         ready.error = rep.error;
                         if (!stopping_) emit(std::move(ready));
+                        // If this paper also has a remote Scribbles.pdf notebook, fetch it quietly.
+                        if (auto scr = w.lib->scribbleAttachmentFor(cmd.itemKey);
+                            scr && !stopping_ &&
+                            (scr->state != AttachmentRecord::State::Local || !fs::exists(scr->localPath))) {
+                            UserError scrErr;
+                            if (w.files->download(*scr, deps_.filesDir, &scrErr)) {
+                                w.lib->setFileState(scr->key, AttachmentRecord::State::Local,
+                                                    (fs::path(deps_.filesDir) / scr->key / localFileName(*scr)).string());
+                                SyncEvent fin;
+                                fin.kind = SyncEvent::Kind::DownloadFinished;
+                                fin.itemKey = cmd.itemKey;
+                                fin.attachmentKey = scr->key;
+                                if (!stopping_) emit(std::move(fin));
+                            }
+                        }
                     }
                     break;
                 }

@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <cerrno>
 #include <cstring>
@@ -186,13 +187,16 @@ void WetInk::setThickness(float t) {
     post(kWake, 1);
 }
 
-void WetInk::setCanvas(int w, int h) {
+void WetInk::setCanvas(int w, int h) { setCanvasRect(0, 0, w, h); }
+
+void WetInk::setCanvasRect(int x, int y, int w, int h) {
     if (!connected_) return;
-    const uint16_t canvas[4] = {0, 0, static_cast<uint16_t>(w), static_cast<uint16_t>(h)};
+    const uint16_t canvas[4] = {static_cast<uint16_t>(std::max(0, x)), static_cast<uint16_t>(std::max(0, y)),
+                                static_cast<uint16_t>(std::max(0, w)), static_cast<uint16_t>(std::max(0, h))};
     send(kSetCanvas, canvas, 8);
     post(kMessages, 1);
     post(kWake, 1);
-    log(LogLevel::Info, "wet ink: canvas %dx%d", w, h);
+    log(LogLevel::Debug, "wet ink: canvas %d,%d %dx%d", x, y, w, h);
 }
 
 bool WetInk::setMode(Mode m) {

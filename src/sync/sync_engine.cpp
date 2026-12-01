@@ -1,9 +1,14 @@
 #include "sync/sync_engine.h"
 
 #include "core/log.h"
+#include "docs/scribble_pdf.h"
+#include "sync/file_store.h"
+#include "sync/webdav.h"
 #include "zotero/parse.h"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <set>
 
@@ -30,6 +35,19 @@ bool trashed(const json& obj) {
 
 int64_t versionOf(const json& obj) {
     return obj.contains("version") && obj["version"].is_number_integer() ? obj["version"].get<int64_t>() : 0;
+}
+
+bool isScribblesAttachmentObj(const AttachmentRecord& a, const json& obj) {
+    if (a.filename == kScribblesFilename) return true;
+    if (a.contentType == "application/pdf" && obj.is_object() && obj.contains("data") && obj["data"].is_object()) {
+        const auto& d = obj["data"];
+        if (d.contains("tags") && d["tags"].is_array()) {
+            for (const auto& t : d["tags"]) {
+                if (t.is_object() && t.value("tag", "") == kScribblesTag) return true;
+            }
+        }
+    }
+    return false;
 }
 
 // A title short enough for a toast: at most kMax bytes (never inside a UTF-8 character), with "…".
@@ -472,8 +490,10 @@ void SyncEngine::apply(const json& obj, SyncReport& rep) {
                 }
             }
             lib_.upsertAttachment(incoming);
-            if (incoming.parentKey.empty()) {
+            if (incoming.parentKey.empty() && !isScribblesAttachmentObj(incoming, obj)) {
                 // A file without a parent item is a top-level entry in Zotero: list and index it.
+                // Top-level Scribbles.pdf attachments (linked to standalone PDFs via dc:relation)
+                // stay in `attachments` only so they never clutter the Kindle library list.
                 const bool known = lib_.objectVersion(key) > 0;
                 ItemRecord entry = parseItem(obj);
                 entry.lib = libId_;
@@ -668,6 +688,8 @@ SyncReport SyncEngine::push() {
         if (!rep.error) pushPluginChanges(rep);
         // Read marks of items a plugin has just created in Zotero.
         if (!rep.error && rep.pluginSent > 0 && !lib_.readMarks(libId_).empty()) pushReadMarks(rep);
+        // Scribbles.pdf scratchpad notebooks: create attachment if new, then upload vector PDF.
+        if (!rep.error) pushScribbles(rep);
         // Reading positions, on their own: a refused one never holds annotations back.
         if (!rep.error && !pushPositions(rep, precondition) && precondition && !rep.error) {
             SyncReport pulled = pull(nullptr);  // the computer moved: the reader will ask
@@ -690,7 +712,7 @@ int SyncEngine::pendingChanges() {
     for (const auto& a : lib_.pendingDeletions(libId_)) n += lib_.annotationEditable(a);  // as pushDeletions sends them
     for (const auto& a : lib_.dirtyAnnotations(libId_)) n += !a.conflict && !a.localOnly && lib_.annotationEditable(a);
     return n + static_cast<int>(sendablePositions().size() + lib_.readMarks(libId_).size() +
-                                lib_.pendingPluginChanges("", libId_).size());
+                                lib_.pendingPluginChanges("", libId_).size() + lib_.dirtyScribbles(libId_).size());
 }
 
 // Each mark adds the read tag to its item or takes it off, sending the item's whole tag list
@@ -1237,6 +1259,168 @@ bool SyncEngine::pushDeletions(SyncReport& rep, bool& preconditionFailed) {
         }
         lib_.setLibraryVersion(libId_, res->libraryVersion);  // our deletion was the only change since (else 412)
         tx.commit();
+    }
+    return true;
+}
+
+bool SyncEngine::pushScribbles(SyncReport& rep) {
+    if (!fileStore_ || filesDir_.empty()) return true;
+    namespace fs = std::filesystem;
+    for (const ScribbleRecord& rec : lib_.dirtyScribbles(libId_)) {
+        auto doc = parseScribbleDoc(rec.json);
+        if (!doc) {
+            log(LogLevel::Warn, "sync: scribble %s has invalid JSON; skipping", rec.attachmentKey.c_str());
+            continue;
+        }
+        const std::string pdfBytes = encodeScribblePdf(*doc);
+        if (pdfBytes.empty()) continue;
+
+        std::error_code ec;
+        const fs::path dir = fs::path(filesDir_) / rec.attachmentKey;
+        fs::create_directories(dir, ec);
+        const fs::path pdfPath = dir / "Scribbles.pdf";
+        const fs::path tmpPath = dir / ".Scribbles.pdf.tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            out.write(pdfBytes.data(), static_cast<std::streamsize>(pdfBytes.size()));
+            if (!out) {
+                fs::remove(tmpPath, ec);
+                rep.error = UserError{ErrorKind::DiskFull, "Couldn't write Scribbles.pdf to storage.", tmpPath.string()};
+                return false;
+            }
+        }
+        fs::rename(tmpPath, pdfPath, ec);
+        if (ec) {
+            fs::remove(tmpPath, ec);
+            rep.error = UserError{ErrorKind::Other, "Couldn't save Scribbles.pdf.", ec.message()};
+            return false;
+        }
+
+        const std::string md5 = md5OfFile(pdfPath.string());
+        const int64_t mtimeMs = rec.updatedMs > 0 ? rec.updatedMs : nowMs();
+
+        // 1. Ensure the attachment item exists on Zotero (child attachment for regular papers,
+        // or top-level attachment linked via dc:relation for standalone PDFs).
+        const bool standalone = lib_.isStandaloneAttachment(rec.itemKey);
+        std::string scribbleTitle = kScribblesTitle;
+        if (standalone) {
+            std::string pdfTitle;
+            if (auto it = lib_.zoteroItem(rec.itemKey); it && !it->title.empty()) pdfTitle = it->title;
+            else if (auto a = lib_.attachment(rec.itemKey); a && !a->title.empty()) pdfTitle = a->title;
+            else if (auto a = lib_.attachment(rec.itemKey); a && !a->filename.empty()) pdfTitle = a->filename;
+            if (!pdfTitle.empty()) scribbleTitle = std::string(kScribblesTitle) + " \xe2\x80\x94 " + pdfTitle;
+        }
+        auto existing = lib_.attachment(rec.attachmentKey);
+        int64_t attVersion = lib_.objectVersion(rec.attachmentKey);
+        const std::string oldMd5 = existing ? existing->md5 : std::string{};
+        if (rec.createdHere || attVersion <= 0) {
+            json obj;
+            if (standalone) {
+                const std::string relationUri =
+                    libId_ != kMyLibrary
+                        ? "http://zotero.org/groups/" + std::to_string(libId_) + "/items/" + rec.itemKey
+                        : "http://zotero.org/users/" + std::to_string(api_.userId()) + "/items/" + rec.itemKey;
+                obj = {{"key", rec.attachmentKey},
+                       {"version", 0},
+                       {"itemType", "attachment"},
+                       {"linkMode", "imported_file"},
+                       {"title", scribbleTitle},
+                       {"filename", kScribblesFilename},
+                       {"contentType", "application/pdf"},
+                       {"tags", json::array({{{"tag", kScribblesTag}}})},
+                       {"relations", {{"dc:relation", relationUri}}}};
+            } else {
+                obj = {{"key", rec.attachmentKey},
+                       {"version", 0},
+                       {"itemType", "attachment"},
+                       {"parentItem", rec.itemKey},
+                       {"linkMode", "imported_file"},
+                       {"title", scribbleTitle},
+                       {"filename", kScribblesFilename},
+                       {"contentType", "application/pdf"},
+                       {"tags", json::array()}};
+            }
+            json batch = json::array();
+            batch.push_back(std::move(obj));
+
+            bool created = false;
+            for (int attempt = 0; attempt < 2 && !created; ++attempt) {
+                UserError err;
+                auto res = api_.createItems(batch, lib_.libraryVersion(libId_), &err);
+                if (!res) {
+                    rep.error = err;
+                    return false;
+                }
+                if (res->preconditionFailed) {
+                    if (attempt > 0) {
+                        rep.error = UserError{ErrorKind::Other, "Zotero kept changing while saving Scribbles.pdf.",
+                                              "HTTP 412 twice"};
+                        return false;
+                    }
+                    SyncReport pulled = pull(nullptr);
+                    rep.conflicts += pulled.conflicts;
+                    rep.pluginEvents.insert(rep.pluginEvents.end(), pulled.pluginEvents.begin(),
+                                            pulled.pluginEvents.end());
+                    if (pulled.error) {
+                        rep.error = pulled.error;
+                        return false;
+                    }
+                    if (const int64_t v = lib_.objectVersion(rec.attachmentKey); v > 0) {
+                        attVersion = v;
+                        created = true;
+                        break;
+                    }
+                    continue;
+                }
+                if (!res->successKeys.empty() || !res->unchangedKeys.empty()) {
+                    attVersion = res->libraryVersion > 0 ? res->libraryVersion : 1;
+                    if (res->libraryVersion > 0) lib_.setLibraryVersion(libId_, res->libraryVersion);
+                    created = true;
+                } else if (!res->failed.empty()) {
+                    // Check if the attachment already exists on Zotero (e.g. earlier answer lost).
+                    UserError err2;
+                    auto fetched = api_.fetch("items", {rec.attachmentKey}, &err2);
+                    if (fetched && !fetched->empty()) {
+                        auto tx = lib_.begin();
+                        for (const auto& o : *fetched) apply(o, rep);
+                        tx.commit();
+                        if (const int64_t v = lib_.objectVersion(rec.attachmentKey); v > 0) {
+                            attVersion = v;
+                            created = true;
+                        }
+                    }
+                    if (!created) {
+                        rep.error = UserError{ErrorKind::Other, "Zotero refused creating Scribbles.pdf.",
+                                              res->failed.begin()->second};
+                        return false;
+                    }
+                }
+            }
+        }
+
+        // 2. Upload the Scribbles.pdf file bytes (WebDAV or Zotero Storage).
+        AttachmentRecord att;
+        att.key = rec.attachmentKey;
+        att.parentKey = standalone ? std::string{} : rec.itemKey;
+        att.relationKey = standalone ? rec.itemKey : std::string{};
+        att.lib = libId_;
+        att.title = scribbleTitle;
+        att.filename = kScribblesFilename;
+        att.contentType = "application/pdf";
+        att.linkMode = "imported_file";
+        att.md5 = md5;
+        att.mtime = mtimeMs;
+        att.state = AttachmentRecord::State::Local;
+        att.localPath = pdfPath.string();
+
+        UserError err;
+        if (!fileStore_->upload(att, pdfPath.string(), oldMd5, &err)) {
+            rep.error = err;
+            return false;
+        }
+        lib_.markScribbleSynced(rec.itemKey, rec.attachmentKey, md5, mtimeMs, attVersion, pdfPath.string(),
+                                standalone, scribbleTitle);
+        ++rep.itemsUpdated;
     }
     return true;
 }

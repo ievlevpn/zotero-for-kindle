@@ -26,13 +26,14 @@ using nlohmann::json;
 
 namespace {
 
-constexpr int64_t kSchemaVersion = 12;
+constexpr int64_t kSchemaVersion = 13;
 
 // The files the Kindle reads (isReadableType), kept in Zotero (not linked), as SQL over attachments
-// (`a` the table's alias with its dot, or "").
+// (`a` the table's alias with its dot, or ""). Excludes our companion Scribbles.pdf notebook so
+// opening a paper never confuses it with its scribble attachment.
 std::string readableFile(const std::string& a = "") {
     return a + "contentType IN ('application/epub+zip', 'application/pdf', 'text/html') AND " + a +
-           "linkMode NOT IN ('linked_file', 'linked_url')";
+           "linkMode NOT IN ('linked_file', 'linked_url') AND " + a + "filename != 'Scribbles.pdf'";
 }
 // Sets items' readableKey/readableType (reindex(), and once over the whole library for snapshots).
 const char* const kReadableUpdate =
@@ -42,6 +43,7 @@ const char* const kReadableUpdate =
     "    WHERE (parentKey = items.key OR (key = items.key AND parentKey = '')) "
     "      AND contentType IN ('application/epub+zip', 'application/pdf', 'text/html') "
     "      AND linkMode NOT IN ('linked_file', 'linked_url') "
+    "      AND filename != 'Scribbles.pdf' "
     "    ORDER BY CASE contentType WHEN 'application/epub+zip' THEN 0 WHEN 'application/pdf' THEN 1 ELSE 2 END, key "
     "    LIMIT 1) a) ";
 
@@ -94,8 +96,9 @@ CREATE TABLE attachments (
   key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', contentType TEXT NOT NULL DEFAULT '',
   filename TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '', linkMode TEXT NOT NULL DEFAULT '',
   mtime INTEGER NOT NULL DEFAULT 0, localPath TEXT NOT NULL DEFAULT '', state INTEGER NOT NULL DEFAULT 0,
-  title TEXT NOT NULL DEFAULT '', lib INTEGER NOT NULL DEFAULT 0);
+  title TEXT NOT NULL DEFAULT '', lib INTEGER NOT NULL DEFAULT 0, relationKey TEXT NOT NULL DEFAULT '');
 CREATE INDEX attachments_parent ON attachments(parentKey);
+CREATE INDEX attachments_relation ON attachments(relationKey) WHERE relationKey != '';
 CREATE TABLE annotations (
   key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
   comment TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', pageLabel TEXT NOT NULL DEFAULT '',
@@ -138,6 +141,20 @@ CREATE TABLE IF NOT EXISTS libraries (id INTEGER PRIMARY KEY, name TEXT NOT NULL
   keyRead INTEGER NOT NULL DEFAULT 1, keyWrite INTEGER NOT NULL DEFAULT 0,
   canEdit INTEGER NOT NULL DEFAULT 0, canEditFiles INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1, gone INTEGER NOT NULL DEFAULT 0);
+)sql";
+
+// Per-paper vector scratchpad notebooks (schema 13), synced as a single child "Scribbles.pdf" attachment.
+const char* kScribbleDocs = R"sql(
+CREATE TABLE IF NOT EXISTS scribble_docs (
+  itemKey TEXT PRIMARY KEY,
+  attachmentKey TEXT NOT NULL DEFAULT '',
+  lib INTEGER NOT NULL DEFAULT 0,
+  json TEXT NOT NULL DEFAULT '{}',
+  dirty INTEGER NOT NULL DEFAULT 0,
+  createdHere INTEGER NOT NULL DEFAULT 0,
+  updatedMs INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS scribble_docs_att ON scribble_docs(attachmentKey);
 )sql";
 
 // Shown: My Library's, or an enabled group's still there (`alias` with its dot, or "").
@@ -283,7 +300,8 @@ std::string nowUtc() {
     return buf;
 }
 
-const char* kAttachmentColumns = "key, parentKey, contentType, filename, md5, linkMode, mtime, localPath, state, title, lib";
+const char* kAttachmentColumns =
+    "key, parentKey, contentType, filename, md5, linkMode, mtime, localPath, state, title, lib, relationKey";
 
 std::vector<AttachmentRecord> readAttachments(Stmt& st) {
     std::vector<AttachmentRecord> out;
@@ -300,6 +318,7 @@ std::vector<AttachmentRecord> readAttachments(Stmt& st) {
         a.state = static_cast<AttachmentRecord::State>(st.integer(8));
         a.title = st.text(9);
         a.lib = st.integer(10);
+        a.relationKey = st.text(11);
         out.push_back(std::move(a));
     }
     return out;
@@ -651,9 +670,20 @@ void Library::migrate() {
                 addColumn(table, "lib", "INTEGER NOT NULL DEFAULT 0");
             addColumn("annotations", "authorId", "INTEGER NOT NULL DEFAULT 0");
             addColumn("annotations", "authorName", "TEXT NOT NULL DEFAULT ''");
+            addColumn("attachments", "relationKey", "TEXT NOT NULL DEFAULT ''");
             db_.exec(kLibraries);
+            db_.exec(kScribbleDocs);
+            if (has("attachments"))
+                db_.exec("CREATE INDEX IF NOT EXISTS attachments_relation ON attachments(relationKey) WHERE relationKey != '';");
             if (has("items")) db_.exec("CREATE INDEX IF NOT EXISTS items_lib ON items(lib, parentKey);");
             if (has("collections")) db_.exec("CREATE INDEX IF NOT EXISTS collections_lib ON collections(lib, parentKey);");
+            if (has("items") && has("attachments") && version < 13) {
+                db_.exec("DELETE FROM item_fts WHERE rowid IN (SELECT id FROM items WHERE itemType = 'attachment' "
+                         "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf'));");
+                db_.exec("DELETE FROM items WHERE itemType = 'attachment' "
+                         "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf');");
+                db_.exec(kReadableUpdate);
+            }
             db_.setUserVersion(kSchemaVersion);
             db_.exec("COMMIT");
             return;
@@ -676,6 +706,7 @@ void Library::migrate() {
         db_.exec(kNoteSearch);
         db_.exec(kPluginChanges);
         db_.exec(kLibraries);
+        db_.exec(kScribbleDocs);
         db_.exec("CREATE INDEX items_lib ON items(lib, parentKey);"
                  "CREATE INDEX collections_lib ON collections(lib, parentKey);");
         db_.setUserVersion(kSchemaVersion);
@@ -764,14 +795,14 @@ void Library::upsertAttachment(const AttachmentRecord& r) {
     guarded([&] {
         const std::string oldParent = itemOfAttachment(r.key);
         Stmt st = db_.prepare(
-            "INSERT INTO attachments (key, parentKey, contentType, filename, md5, linkMode, mtime, localPath, state, title, lib) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET parentKey=excluded.parentKey, "
+            "INSERT INTO attachments (key, parentKey, contentType, filename, md5, linkMode, mtime, localPath, state, title, lib, relationKey) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET parentKey=excluded.parentKey, "
             "contentType=excluded.contentType, filename=excluded.filename, md5=excluded.md5, "
             "linkMode=excluded.linkMode, mtime=excluded.mtime, localPath=excluded.localPath, state=excluded.state, "
-            "title=excluded.title");
+            "title=excluded.title, relationKey=excluded.relationKey");
         st.bind(1, r.key).bind(2, r.parentKey).bind(3, r.contentType).bind(4, r.filename).bind(5, r.md5);
         st.bind(6, r.linkMode).bind(7, r.mtime).bind(8, r.localPath).bind(9, static_cast<int64_t>(r.state)).bind(10, r.title);
-        st.bind(11, r.lib);
+        st.bind(11, r.lib).bind(12, r.relationKey);
         st.step();
         const std::string entry = r.parentKey.empty() ? r.key : r.parentKey;
         if (!oldParent.empty() && oldParent != entry) touch(oldParent);
@@ -2454,7 +2485,8 @@ std::optional<int64_t> Library::libraryOf(const std::string& key) {
         Stmt st = db_.prepare(
             "SELECT lib FROM items WHERE key = ?1 UNION ALL SELECT lib FROM attachments WHERE key = ?1 "
             "UNION ALL SELECT lib FROM annotations WHERE key = ?1 UNION ALL SELECT lib FROM notes WHERE key = ?1 "
-            "UNION ALL SELECT lib FROM collections WHERE key = ?1 LIMIT 1");
+            "UNION ALL SELECT lib FROM collections WHERE key = ?1 "
+            "UNION ALL SELECT lib FROM scribble_docs WHERE attachmentKey = ?1 LIMIT 1");
         st.bind(1, key);
         if (!st.step()) return std::nullopt;
         return st.integer(0);
@@ -2605,7 +2637,7 @@ int Library::unsentIn(int64_t lib) {
     int n = 0;
     for (const auto& a : dirtyAnnotations(lib)) n += !a.conflict && !a.localOnly && ownAnnotation(a);
     for (const auto& a : pendingDeletions(lib)) n += ownAnnotation(a);
-    n += static_cast<int>(pendingPluginChanges("", lib).size() + readMarks(lib).size());
+    n += static_cast<int>(pendingPluginChanges("", lib).size() + readMarks(lib).size() + dirtyScribbles(lib).size());
     return n;
 }
 
@@ -2627,7 +2659,8 @@ LibraryRemoval Library::libraryRemovalCheck(int64_t lib) {
         // meant for Zotero. Its pending plugin changes are refused at the next sync.
         r.unsent = positions;
         for (const auto& a : dirtyAnnotations(lib)) r.stranded += !a.conflict && !a.localOnly;
-        r.stranded += static_cast<int>(pendingDeletions(lib).size() + pendingPluginChanges("", lib).size());
+        r.stranded += static_cast<int>(pendingDeletions(lib).size() + pendingPluginChanges("", lib).size() +
+                                       dirtyScribbles(lib).size());
         if (guarded([&] { return groupColumn(lib, "gone") != 0; })) r.stranded += static_cast<int>(readMarks(lib).size());
     }
     guarded([&] {
@@ -3207,6 +3240,156 @@ int Library::discardPluginChanges(const std::string& pluginId) {
             prunePluginLog(pluginId);
         });
         return n;
+    });
+}
+
+// ---- Scribble notebooks ------------------------------------------------------------------------
+
+namespace {
+
+ScribbleRecord readScribble(Stmt& st) {
+    ScribbleRecord r;
+    r.itemKey = st.text(0);
+    r.attachmentKey = st.text(1);
+    r.lib = st.integer(2);
+    r.json = st.text(3);
+    r.dirty = st.integer(4) != 0;
+    r.createdHere = st.integer(5) != 0;
+    r.updatedMs = st.integer(6);
+    return r;
+}
+
+}  // namespace
+
+std::optional<ScribbleRecord> Library::scribbleDoc(const std::string& itemKey) {
+    return guarded([&]() -> std::optional<ScribbleRecord> {
+        Stmt st = db_.prepare(
+            "SELECT itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs FROM scribble_docs WHERE itemKey = ?");
+        st.bind(1, itemKey);
+        if (!st.step()) return std::nullopt;
+        return readScribble(st);
+    });
+}
+
+std::optional<ScribbleRecord> Library::scribbleByAttachmentKey(const std::string& attachmentKey) {
+    return guarded([&]() -> std::optional<ScribbleRecord> {
+        Stmt st = db_.prepare(
+            "SELECT itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs FROM scribble_docs WHERE attachmentKey = ?");
+        st.bind(1, attachmentKey);
+        if (!st.step()) return std::nullopt;
+        return readScribble(st);
+    });
+}
+
+std::optional<AttachmentRecord> Library::scribbleAttachmentFor(const std::string& itemKey) {
+    return guarded([&]() -> std::optional<AttachmentRecord> {
+        Stmt st = db_.prepare(
+            std::string("SELECT ") + kAttachmentColumns +
+            " FROM attachments WHERE (parentKey = ?1 OR (parentKey = '' AND relationKey = ?1)) "
+            "AND filename = 'Scribbles.pdf' AND contentType = 'application/pdf' ORDER BY key LIMIT 1");
+        st.bind(1, itemKey);
+        auto v = readAttachments(st);
+        if (v.empty()) return std::nullopt;
+        return v[0];
+    });
+}
+
+bool Library::isStandaloneAttachment(const std::string& itemKey) {
+    return guarded([&] {
+        Stmt a = db_.prepare("SELECT 1 FROM attachments WHERE key = ?1 AND parentKey = '' AND filename != 'Scribbles.pdf'");
+        a.bind(1, itemKey);
+        if (a.step()) return true;
+        Stmt i = db_.prepare("SELECT 1 FROM items WHERE key = ?1 AND itemType = 'attachment'");
+        i.bind(1, itemKey);
+        return i.step();
+    });
+}
+
+std::string Library::ensureScribbleAttachmentKey(const std::string& itemKey, int64_t lib) {
+    return guarded([&] {
+        if (auto existing = scribbleDoc(itemKey); existing && !existing->attachmentKey.empty()) return existing->attachmentKey;
+        if (auto att = scribbleAttachmentFor(itemKey); att && !att->key.empty()) {
+            atomically([&] {
+                Stmt st = db_.prepare(
+                    "INSERT INTO scribble_docs (itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs) "
+                    "VALUES (?1, ?2, ?3, '{}', 0, 0, 0) "
+                    "ON CONFLICT(itemKey) DO UPDATE SET attachmentKey = excluded.attachmentKey, lib = excluded.lib");
+                st.bind(1, itemKey).bind(2, att->key).bind(3, att->lib).step();
+            });
+            return att->key;
+        }
+        const std::string key = freshKey();
+        atomically([&] {
+            Stmt st = db_.prepare(
+                "INSERT INTO scribble_docs (itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs) "
+                "VALUES (?1, ?2, ?3, '{}', 0, 1, 0) "
+                "ON CONFLICT(itemKey) DO UPDATE SET attachmentKey = excluded.attachmentKey");
+            st.bind(1, itemKey).bind(2, key).bind(3, lib).step();
+        });
+        return key;
+    });
+}
+
+void Library::saveScribbleDoc(const std::string& itemKey, const std::string& attachmentKey, int64_t lib,
+                              const std::string& json, bool dirty, int64_t nowMs) {
+    guarded([&] {
+        atomically([&] {
+            const bool existedInZotero = attachment(attachmentKey).has_value();
+            Stmt st = db_.prepare(
+                "INSERT INTO scribble_docs (itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs) "
+                "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+                "ON CONFLICT(itemKey) DO UPDATE SET attachmentKey = excluded.attachmentKey, lib = excluded.lib, "
+                "json = excluded.json, dirty = excluded.dirty, updatedMs = excluded.updatedMs");
+            st.bind(1, itemKey)
+                .bind(2, attachmentKey)
+                .bind(3, lib)
+                .bind(4, json)
+                .bind(5, dirty ? 1 : 0)
+                .bind(6, existedInZotero ? 0 : 1)
+                .bind(7, nowMs)
+                .step();
+        });
+    });
+}
+
+std::vector<ScribbleRecord> Library::dirtyScribbles(int64_t lib) {
+    return guarded([&] {
+        std::vector<ScribbleRecord> out;
+        Stmt st = db_.prepare(
+            "SELECT itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs FROM scribble_docs WHERE dirty = 1" +
+            (lib == kAllLibraries ? std::string{} : " AND lib = " + std::to_string(lib)) + " ORDER BY updatedMs");
+        while (st.step()) out.push_back(readScribble(st));
+        return out;
+    });
+}
+
+void Library::markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
+                                 int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone,
+                                 const std::string& title) {
+    guarded([&] {
+        atomically([&] {
+            auto rec = scribbleDoc(itemKey);
+            const int64_t lib = rec ? rec->lib : kMyLibrary;
+            const bool isStandalone = standalone || isStandaloneAttachment(itemKey);
+            Stmt st = db_.prepare(
+                "UPDATE scribble_docs SET dirty = 0, createdHere = 0, attachmentKey = ?2 WHERE itemKey = ?1");
+            st.bind(1, itemKey).bind(2, attachmentKey).step();
+            AttachmentRecord a;
+            a.key = attachmentKey;
+            a.parentKey = isStandalone ? std::string{} : itemKey;
+            a.relationKey = isStandalone ? itemKey : std::string{};
+            a.contentType = "application/pdf";
+            a.filename = "Scribbles.pdf";
+            a.title = title.empty() ? "Scribbles" : title;
+            a.linkMode = "imported_file";
+            a.md5 = md5;
+            a.mtime = mtimeMs;
+            a.localPath = localPath;
+            a.state = localPath.empty() ? AttachmentRecord::State::Remote : AttachmentRecord::State::Local;
+            a.lib = lib;
+            upsertAttachment(a);
+            if (version > 0) setObjectVersion(attachmentKey, version);
+        });
     });
 }
 

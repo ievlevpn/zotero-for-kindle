@@ -7,7 +7,11 @@
 
 #include <utime.h>
 
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
+
+#include <nlohmann/json.hpp>
 
 namespace zk {
 
@@ -26,6 +30,22 @@ struct Cleanup {
 bool fail(UserError* err, UserError e) {
     if (err) *err = std::move(e);
     return false;
+}
+
+std::string urlEncode(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            char buf[4];
+            std::snprintf(buf, sizeof buf, "%%%02X", c);
+            out += buf;
+        }
+    }
+    return out;
 }
 
 }  // namespace
@@ -116,6 +136,97 @@ bool ZoteroStorage::download(const AttachmentRecord& a, const std::string& destD
     return true;
 }
 
+bool ZoteroStorage::upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& oldMd5,
+                           UserError* err) {
+    const std::string name = localFileName(a);
+    std::ifstream in(localFilePath, std::ios::binary);
+    if (!in) return fail(err, {ErrorKind::Other, "Can't read " + name + " for upload.", localFilePath});
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string md5 = md5OfFile(localFilePath);
+    if (md5.empty()) return fail(err, {ErrorKind::Other, "Can't hash " + name + " for upload.", localFilePath});
+
+    const std::string fileUrl =
+        "https://api.zotero.org/" +
+        (a.lib != kMyLibrary ? "groups/" + std::to_string(a.lib) : "users/" + std::to_string(userId_)) +
+        "/items/" + a.key + "/file";
+
+    auto makeApiReq = [&] {
+        HttpRequest req;
+        req.method = "POST";
+        req.url = fileUrl;
+        req.headers = {{"Zotero-API-Key", apiKey_},
+                       {"Zotero-API-Version", "3"},
+                       {"Content-Type", "application/x-www-form-urlencoded"}};
+        if (oldMd5.empty()) req.headers.emplace_back("If-None-Match", "*");
+        else req.headers.emplace_back("If-Match", oldMd5);
+        req.timeoutS = 60;
+        return req;
+    };
+
+    // Step 1: request upload authorization from Zotero API v3.
+    HttpRequest auth = makeApiReq();
+    auth.body = "md5=" + urlEncode(md5) + "&filename=" + urlEncode(name) +
+                "&filesize=" + std::to_string(bytes.size()) + "&mtime=" + std::to_string(a.mtime);
+    const HttpResponse r1 = rate_->send(http_, auth, [&](const HttpResponse& busy) {
+        if (onRateWait_) onRateWait_(classify(busy, NetState{}, "api.zotero.org", false));
+    });
+    if (r1.curlCode == 0 && r1.status == 403)
+        return fail(err, {ErrorKind::ApiKeyRejected,
+                          "This API key can't upload files. Allow file access at zotero.org/settings/keys.",
+                          "HTTP 403"});
+    if (r1.curlCode || r1.status != 200) {
+        UserError e = classify(r1, r1.curlCode ? probeNetState() : NetState{}, "api.zotero.org", false, "POST");
+        if (e.kind == ErrorKind::None)
+            e = {ErrorKind::Other, "Zotero didn't authorize uploading " + name + ".", "HTTP " + std::to_string(r1.status)};
+        return fail(err, e);
+    }
+    const nlohmann::json j = nlohmann::json::parse(r1.body, nullptr, false);
+    if (!j.is_object())
+        return fail(err, {ErrorKind::Other, "Zotero returned invalid upload authorization for " + name + ".", "bad JSON"});
+    if (j.value("exists", 0) == 1) return true;  // Zotero already has identical content
+
+    const std::string uploadUrl = j.value("url", "");
+    const std::string contentType = j.value("contentType", "");
+    const std::string prefix = j.value("prefix", "");
+    const std::string suffix = j.value("suffix", "");
+    const std::string uploadKey = j.value("uploadKey", "");
+    if (uploadUrl.empty() || uploadKey.empty())
+        return fail(err, {ErrorKind::Other, "Zotero upload authorization is incomplete for " + name + ".", "missing url/uploadKey"});
+
+    // Step 2: upload file bytes directly to the signed storage URL (no Zotero API key).
+    if (onAuthorizeUrl_) onAuthorizeUrl_(uploadUrl);
+    HttpRequest put;
+    put.method = "POST";
+    put.url = uploadUrl;
+    if (!contentType.empty()) put.headers.emplace_back("Content-Type", contentType);
+    put.body.reserve(prefix.size() + bytes.size() + suffix.size());
+    put.body += prefix;
+    put.body += bytes;
+    put.body += suffix;
+    put.timeoutS = 120;
+    const HttpResponse r2 = http_.send(put);
+    if (r2.curlCode || (r2.status != 200 && r2.status != 201 && r2.status != 204)) {
+        UserError e = classify(r2, r2.curlCode ? probeNetState() : NetState{}, hostOf(uploadUrl), false, "POST");
+        if (e.kind == ErrorKind::None)
+            e = {ErrorKind::Other, "Zotero storage refused uploading " + name + ".", "HTTP " + std::to_string(r2.status)};
+        return fail(err, e);
+    }
+
+    // Step 3: register completed upload with Zotero API.
+    HttpRequest reg = makeApiReq();
+    reg.body = "upload=" + urlEncode(uploadKey);
+    const HttpResponse r3 = rate_->send(http_, reg, [&](const HttpResponse& busy) {
+        if (onRateWait_) onRateWait_(classify(busy, NetState{}, "api.zotero.org", false));
+    });
+    if (r3.curlCode || (r3.status != 204 && r3.status != 200)) {
+        UserError e = classify(r3, r3.curlCode ? probeNetState() : NetState{}, "api.zotero.org", false, "POST");
+        if (e.kind == ErrorKind::None)
+            e = {ErrorKind::Other, "Zotero didn't finish registering " + name + ".", "HTTP " + std::to_string(r3.status)};
+        return fail(err, e);
+    }
+    return true;
+}
+
 namespace {
 
 // WebDAV for My Library's files, Zotero storage for groups' (Zotero never puts a group's files on
@@ -127,6 +238,14 @@ public:
     bool download(const AttachmentRecord& a, const std::string& destDir, UserError* err) override {
         if (a.lib != kMyLibrary) return zotero_.download(a, destDir, err);
         return webdav_.download(a, destDir, err);
+    }
+    bool upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& oldMd5,
+                UserError* err) override {
+        if (a.lib != kMyLibrary) return zotero_.upload(a, localFilePath, oldMd5, err);
+        return webdav_.upload(a, localFilePath, oldMd5, err);
+    }
+    void setOnAuthorizeUploadUrl(std::function<void(const std::string&)> f) override {
+        zotero_.setOnAuthorizeUploadUrl(std::move(f));
     }
     void setProgress(std::function<void(int64_t, int64_t)> f) override {
         webdav_.setProgress(f);

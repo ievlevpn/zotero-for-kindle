@@ -150,6 +150,17 @@ struct ReadingState {
     std::string location;
 };
 
+// One paper's multi-page vector scratchpad (synced as a single child attachment "Scribbles.pdf").
+struct ScribbleRecord {
+    std::string itemKey;
+    std::string attachmentKey;  // 8-char Zotero attachment key (generated locally offline)
+    int64_t lib = kMyLibrary;
+    std::string json;           // serialized ScribbleDoc
+    bool dirty = false;
+    bool createdHere = false;   // attachment item not yet created in Zotero
+    int64_t updatedMs = 0;
+};
+
 // "Kuhn · 1962", "Adda, Cooper · 2003", "Raissi et al. · 2019", "2019", "".
 std::string byline(const ItemRecord&);
 
@@ -506,6 +517,21 @@ public:
     void markPluginChange(const std::string& id, PluginChange::State, const std::string& message, int64_t sentMs = 0);
     // Every pending change of the plugin becomes Cancelled, put back; returns how many were withdrawn.
     int discardPluginChanges(const std::string& pluginId);
+
+    // ---- Scribble notebooks (one combined Scribbles.pdf child or related top-level attachment per paper) ----
+    std::optional<ScribbleRecord> scribbleDoc(const std::string& itemKey);
+    std::optional<ScribbleRecord> scribbleByAttachmentKey(const std::string& attachmentKey);
+    std::optional<AttachmentRecord> scribbleAttachmentFor(const std::string& itemKey);
+    // True when `itemKey` is a standalone top-level attachment (no parent item).
+    bool isStandaloneAttachment(const std::string& itemKey);
+    // Returns the paper's existing Scribbles.pdf key, or allocates a fresh 8-char Zotero key offline.
+    std::string ensureScribbleAttachmentKey(const std::string& itemKey, int64_t lib);
+    void saveScribbleDoc(const std::string& itemKey, const std::string& attachmentKey, int64_t lib,
+                         const std::string& json, bool dirty, int64_t nowMs);
+    std::vector<ScribbleRecord> dirtyScribbles(int64_t lib = kAllLibraries);
+    void markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
+                            int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone = false,
+                            const std::string& title = {});
 
     Transaction begin();
 

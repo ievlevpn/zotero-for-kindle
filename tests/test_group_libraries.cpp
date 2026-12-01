@@ -386,7 +386,7 @@ TEST_CASE("groups: a schema 11 database gains libraries; its rows are My Library
     {
         Db db = Db::open(path.string());
         Library lib(db);
-        CHECK(db.userVersion() == 12);
+        CHECK(db.userVersion() == 13);
         CHECK(lib.item("BOOK0001")->lib == kMyLibrary);
         CHECK(lib.annotation("ANN00001")->lib == kMyLibrary);
         CHECK(lib.libraryVersion() == 33);

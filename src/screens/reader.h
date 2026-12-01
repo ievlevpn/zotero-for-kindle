@@ -22,6 +22,8 @@ class Lipc;
 class AnnotationBar;
 class AnnotationEditor;
 class NotePopup;
+class ScribbleDrawer;
+struct ScribbleDoc;
 
 class ReaderScreen final : public Screen {
 public:
@@ -225,6 +227,15 @@ public:
     void undoInk(Nav&);
     bool penSeen() const { return penSeen_; }  // a pen was used here (the Display panel offers the choice)
     bool penOnKindle() const { return penOnKindle_; }  // persisted: a pen has been used on this Kindle
+    // On-demand math scratchpad drawer (Scribbles.pdf): shown in the footer on pen-enabled Kindles,
+    // large screens (Scribe), or whenever the paper already has scribbles.
+    bool scribbleControls() const;
+    Rect scratchRect() const;
+    bool scribbleOpen() const { return scribble_ != nullptr; }
+    ScribbleDrawer* scribbleDrawer() { return scribble_.get(); }
+    bool scribblePinArmed() const { return scribblePinArmed_; }
+    bool openScribble(Nav&, int page1Based = 0);
+    void closeScribble(Nav&);
     static Rect noteCancelRect(Rect box);
     static Rect noteSaveRect(Rect box);
     void commitInk();
@@ -237,31 +248,24 @@ public:
     // that a touch of the eraser deletes whole (and that Zotero might refuse).
     static constexpr size_t kMaxInkStrokes = 24, kMaxInkPoints = 2000;
     static constexpr int64_t kMaxInkSpanMs = 10000;
-    void onHide(Nav&) override {
+    void onHide(Nav& nav) override {
         palmTap_.reset();
         penSelecting_ = false;
+        scribblePinArmed_ = false;
+        if (scribble_) nav.setSystemInkRect({});
         commitInk();
         dropArea(notePicking_);  // also Add note, and a note's pop-up unless its own + Tag picker covers it
     }
-    void onBackground(Nav&) override {
+    void onBackground(Nav& nav) override {
         palmTap_.reset();     // a tap just before the power button doesn't turn on the way back
         penSelecting_ = false;  // its lift may never come
+        scribblePinArmed_ = false;
+        if (scribble_) nav.setSystemInkRect({});
         commitInk();
         dropArea();
         if (worker_) worker_->trimCaches();  // MuPDF's store is refilled when we're back
     }
-    void onClose(Nav& nav) override {
-        if (result_) result_->stop();
-        flushInk(nav);
-        if (preview_) {
-            if (auto cb = std::exchange(preview_->closedWithResult, nullptr)) {
-                std::string action = previewCloseAction_;
-                if (action.empty() && preview_->saveMode != PreviewSaveMode::None) action = "close";
-                cb(PreviewCloseResult{std::move(action), previewAnnotations_});
-            }
-            if (auto cb = std::exchange(preview_->closed, nullptr)) cb();
-        }
-    }
+    void onClose(Nav& nav) override;
 
 private:
     void startSelection(Point at, Nav&);
@@ -294,9 +298,14 @@ private:
     void onArea(const RenderEvent&, Nav&);
     void placeNote(Point, Nav&);                    // the tap after Add note: the note box opens
     void saveNote(const std::string& text, Nav&);  // Return in it (empty: nothing)
-    bool openNoteAt(Point, Nav&);                   // a note near the tap: its pop-up
+    bool openNoteAt(Point, Nav&, bool forcePopup = false);  // a note near the tap: scribble drawer or pop-up
     void onNotePopup(const Gesture&, Nav&);
     void closeNotePopup(Nav&);
+    ScribbleDoc loadScribbleDoc(Nav&);
+    void refreshScribbleMeta(Nav&);
+    void placeScribblePin(Point, Nav&);
+    void syncScribbleSystemInk(Nav&);
+    std::string scribblePinSummary(int page1Based) const;
     std::vector<std::string> selectionChips(Nav&, const std::string& first = "") const;
 
     ItemRow row_;
@@ -467,6 +476,7 @@ private:
         int delta = 0;
         int undos = 0;
         bool chip = false;
+        bool scratch = false;
         bool back = false;
         bool bookmark = false;
         bool menus = false;
@@ -508,6 +518,14 @@ private:
     int64_t inkFirstMs_ = 0;          // the first pending stroke's start
     int inkPage_ = -1;
     int64_t inkLastMs_ = 0, inkDownMs_ = 0;
+
+    // On-demand math scratchpad drawer (Scribbles.pdf).
+    std::unique_ptr<ScribbleDrawer> scribble_;
+    bool scribblePinArmed_ = false;
+    std::string scribbleAttKey_;
+    int scribblePageCount_ = 0;
+    std::map<std::string, int> scribblePinPages_;  // annotationKey -> 1-based scribble page
+    std::map<int, std::vector<std::string>> scribblePinsByPage_;  // scribble page -> PDF page labels
 };
 
 }  // namespace zk

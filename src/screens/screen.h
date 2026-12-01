@@ -56,6 +56,7 @@ public:
     virtual bool systemInk() const { return false; }
     virtual void setSystemInk(bool /*on*/) {}
     virtual void setSystemInkWidth(int /*px*/) {}  // the pen's width, in pixels
+    virtual void setSystemInkRect(Rect /*r*/) {}   // empty: full window
     // Where plugin events go (src/plugins/events.h): queuing only, never waits. Drops them by default.
     virtual PluginSink& plugins() { return nullPluginSink(); }
     // Plugins' entry points and actions (plugin_entries.h); null: none (no plugin shows anywhere).

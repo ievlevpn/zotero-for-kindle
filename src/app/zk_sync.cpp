@@ -177,6 +177,14 @@ int main(int argc, char** argv) {
     http.setLibraries([&](const std::string& key) { return lib.libraryOf(key); },
                       [&](int64_t group) { return lib.libraryEditable(group); },
                       [&](const std::string& key) { return lib.annotationEditable(key); });
+    http.setScribbles(
+        [&](const std::string& key) {
+            if (lib.scribbleByAttachmentKey(key).has_value()) return true;
+            auto a = lib.attachment(key);
+            return a && a->filename == "Scribbles.pdf";
+        },
+        cfg->webdavUrl,
+        [&](const std::string& key) { return lib.isStandaloneAttachment(key); });
     if (lib.userId() == 0) lib.setUser(cfg->userId, "");
     ZoteroApi api(http, cfg->userId, cfg->apiKey);
     auto nowMs = [] {
@@ -291,8 +299,13 @@ int main(int argc, char** argv) {
                 std::printf("refused %d plugin change(s) to group libraries the Kindle can't edit\n", refused);
             std::vector<int64_t> groups;
             SyncReport all;
+            auto files = makeFileStore(http, *cfg);
+            files->setOnAuthorizeUploadUrl([&](const std::string& url) { http.allowUploadUrl(url); });
+            const std::string filesDir =
+                inAccount ? accountPaths(paths, target.userId).filesDir : paths.cacheDir + "/files";
             for (int64_t l : librariesToSync(lib)) {
                 SyncEngine engine(api, lib, l);
+                engine.setFileStore(files.get(), filesDir);
                 const int pending = engine.pendingChanges();
                 if (pending == 0 && l != kMyLibrary) continue;
                 SyncReport rep = engine.push();

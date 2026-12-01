@@ -26,6 +26,12 @@ public:
     bool repaintsOnForeground() const override { return screen_->repaintsOnForeground(); }
     bool systemInk() const override { return screen_->systemInk(); }
     bool setSystemInk(bool on) override { return screen_->setSystemInk(on); }
+    void setSystemInkWidth(int px) override { screen_->setSystemInkWidth(px); }
+    void setSystemInkRect(Rect r) override {
+        if (r.empty()) screen_->setSystemInkRect({});
+        else screen_->setSystemInkRect({static_cast<int>(r.x * scale_), static_cast<int>(r.y * scale_),
+                                        static_cast<int>(r.w * scale_), static_cast<int>(r.h * scale_)});
+    }
     void suspendSystemInk(bool suspend) override { screen_->suspendSystemInk(suspend); }
     // Shrinking averages to gray (no color panel is scaled: the Colorsofts are 300 ppi).
     ColorCaps colorCaps() const override { return {screen_->colorCaps().panel, false}; }

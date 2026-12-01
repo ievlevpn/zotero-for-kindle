@@ -45,6 +45,7 @@ struct AttachmentRecord {
     enum class State { Remote, Downloading, Local } state = State::Remote;
     std::string title;  // Zotero's ("Full Text PDF"), "" if none
     int64_t lib = kMyLibrary;  // set on insert; an existing row keeps its library
+    std::string relationKey;  // target item key from Zotero relations["dc:relation"] (e.g. standalone PDF Scribbles)
 };
 
 // The files the Kindle reads: EPUB, PDF and web snapshots (Zotero's saved pages, text/html, a zip of

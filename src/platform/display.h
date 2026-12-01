@@ -50,6 +50,8 @@ public:
     virtual bool systemInk() const { return false; }
     virtual bool setSystemInk(bool /*on*/) { return true; }  // false: not done, ask again
     virtual void setSystemInkWidth(int /*px*/) {}            // the system's line, as wide as the app's
+    // Restricts hardware wet ink to a window-coordinate rect (empty: full window).
+    virtual void setSystemInkRect(Rect /*r*/) {}
     // Releases the wet-ink session while Amazon's HWR keyboard owns the stylus, then restores it.
     virtual void suspendSystemInk(bool /*suspend*/) {}
     // Color (Colorsoft, platform/color.h): whether the screen is a color one and color is shown.

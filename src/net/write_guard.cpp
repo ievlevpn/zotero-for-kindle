@@ -287,17 +287,110 @@ std::string pluginDeleteRefusal(const HttpRequest& req, const std::string& key,
     return againstVersion(req, key, *shape);
 }
 
+// POST /items, a new Scribbles.pdf attachment object (version 0, imported_file, application/pdf):
+// either a child of a non-attachment parent item, or top-level (no parentItem) tagged
+// "zk-scribbles" with relations["dc:relation"] pointing to a known standalone PDF in the same library.
+std::string scribbleAttachmentPostRefusal(const nlohmann::json& obj, const std::string& itemsPathStr,
+                                          const IsAnnotation& isScribble, const IsAnnotation& isStandalonePdf,
+                                          const Scope& scope) {
+    if (!isScribble) return "POST object is not an annotation";
+    if (!obj.contains("key") || !isKey(obj["key"])) return "Scribbles attachment without key";
+    const std::string key = obj["key"].get<std::string>();
+    if (!isScribble(key) || !scope.has(key)) return "attachment " + key + " is not a scribble notebook of this library";
+    if (!obj.contains("version") || !obj["version"].is_number_integer() || obj["version"].get<int64_t>() != 0)
+        return "attachment " + key + " must be created with version 0";
+    if (obj.value("linkMode", "") != "imported_file") return "attachment " + key + " linkMode must be imported_file";
+    if (obj.value("contentType", "") != "application/pdf") return "attachment " + key + " contentType must be application/pdf";
+    if (obj.value("filename", "") != "Scribbles.pdf") return "attachment " + key + " filename must be Scribbles.pdf";
+
+    auto hasSingleScribbleTag = [](const nlohmann::json& tags) {
+        return tags.is_array() && tags.size() == 1 && tags[0].is_object() && tags[0].size() == 1 &&
+               tags[0].value("tag", "") == "zk-scribbles";
+    };
+
+    if (obj.contains("parentItem")) {
+        if (!isKey(obj["parentItem"])) return "attachment " + key + " has invalid parentItem";
+        const std::string parent = obj["parentItem"].get<std::string>();
+        if (!scope.has(parent)) return "attachment " + key + " has parentItem in another library";
+        if (isStandalonePdf && isStandalonePdf(parent))
+            return "attachment " + key + " cannot have standalone attachment " + parent + " as parentItem";
+        if (obj.value("title", "") != "Scribbles") return "attachment " + key + " title must be Scribbles";
+        for (const auto& [field, v] : obj.items()) {
+            if (field == "key" || field == "version" || field == "itemType" || field == "parentItem" ||
+                field == "linkMode" || field == "contentType" || field == "filename" || field == "title")
+                continue;
+            if (field == "tags" && ((v.is_array() && v.empty()) || hasSingleScribbleTag(v))) continue;
+            return "attachment " + key + " has disallowed field " + field;
+        }
+        return {};
+    }
+
+    // Top-level Scribbles.pdf for a standalone PDF: linked via relations["dc:relation"].
+    const std::string title = obj.contains("title") && obj["title"].is_string() ? obj["title"].get<std::string>() : "";
+    if (title.rfind("Scribbles", 0) != 0) return "top-level Scribbles attachment " + key + " has invalid title";
+    if (!obj.contains("tags") || !hasSingleScribbleTag(obj["tags"]))
+        return "top-level Scribbles attachment " + key + " must be tagged zk-scribbles";
+    if (!obj.contains("relations") || !obj["relations"].is_object() || obj["relations"].size() != 1 ||
+        !obj["relations"].contains("dc:relation") || !obj["relations"]["dc:relation"].is_string())
+        return "top-level Scribbles attachment " + key + " must carry relations.dc:relation";
+
+    // Match the exact /users/<id> or /groups/<id> prefix of the POST request URL.
+    static const std::regex libPrefixRe(R"(^/(users|groups)/(\d+)/items/?$)");
+    std::smatch pm;
+    if (!std::regex_match(itemsPathStr, pm, libPrefixRe))
+        return "top-level Scribbles attachment " + key + " on unexpected path";
+    const std::string expectedPrefix = "http://zotero.org/" + pm[1].str() + "/" + pm[2].str() + "/items/";
+    const std::string relUri = obj["relations"]["dc:relation"].get<std::string>();
+    if (relUri.rfind(expectedPrefix, 0) != 0)
+        return "top-level Scribbles attachment " + key + " relation targets another library";
+    const std::string targetKey = relUri.substr(expectedPrefix.size());
+    static const std::regex keyRe(R"(^[A-Z0-9]{8}$)");
+    if (!std::regex_match(targetKey, keyRe) || !scope.has(targetKey))
+        return "top-level Scribbles attachment " + key + " relation target is not in this library";
+    if (!isStandalonePdf || !isStandalonePdf(targetKey))
+        return "top-level Scribbles attachment " + key + " relation target " + targetKey + " is not a standalone PDF";
+
+    for (const auto& [field, v] : obj.items()) {
+        if (field == "key" || field == "version" || field == "itemType" || field == "linkMode" ||
+            field == "contentType" || field == "filename" || field == "title" || field == "tags" ||
+            field == "relations")
+            continue;
+        return "attachment " + key + " has disallowed field " + field;
+    }
+    return {};
+}
+
+bool hasUploadMatchHeader(const HttpRequest& req) {
+    for (const auto& [name, value] : req.headers)
+        if ((name == "If-None-Match" || name == "If-Match") && !value.empty()) return true;
+    return false;
+}
+
 // Why the request must not go out, or empty if it may.
 std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, const IsAnnotation& isAttachment,
                     const WriteGuard::ItemTags& anyItemTags, const WriteGuard::PluginChanges& anyPluginChanges,
                     const WriteGuard::LibraryOf& libraryOf, const std::function<bool(int64_t)>& groupWritable,
-                    const IsAnnotation& annotationEditable) {
+                    const IsAnnotation& annotationEditable, const IsAnnotation& isScribble,
+                    const IsAnnotation& isStandalonePdf, const std::string& webdavBase,
+                    const std::function<bool(const std::string&)>& consumeUploadUrl) {
     const std::string& m = req.method;
     if (m == "GET" || m == "HEAD" || m == "PROPFIND")
         return req.body.empty() ? std::string{} : m + " with a body";  // curl would send it as a POST
-    if (!isZoteroApi(req.url)) return m + " outside the Zotero API";
+    if (!isZoteroApi(req.url)) {
+        if (isScribble && m == "PUT" && !webdavBase.empty() && req.url.rfind(webdavBase, 0) == 0) {
+            static const std::regex davFile(R"(^([A-Z0-9]{8})\.(zip|prop)$)");
+            std::smatch dm;
+            const std::string tail = req.url.substr(webdavBase.size());
+            Scope myLib{0, &libraryOf};
+            if (std::regex_match(tail, dm, davFile) && isScribble(dm[1].str()) && myLib.has(dm[1].str(), 0))
+                return {};
+        }
+        if (isScribble && m == "POST" && consumeUploadUrl && consumeUploadUrl(req.url)) return {};
+        return m + " outside the Zotero API";
+    }
 
     static const std::regex itemPath(R"(^/(?:users|groups)/\d+/items/([A-Z0-9]{8})/?$)");
+    static const std::regex itemFilePath(R"(^/(?:users|groups)/\d+/items/([A-Z0-9]{8})/file/?$)");
     static const std::regex itemsPath(R"(^/(?:users|groups)/\d+/items/?$)");
     static const std::regex groupPath(R"(^/groups/([1-9]\d{0,17})/)");
     const std::string path = pathOf(req.url);
@@ -344,6 +437,11 @@ std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, c
             return pluginPatchRefusal(req, key, body, pluginChanges, scope);
         return tagsRefusal(req, key, itemTags, pluginChanges);
     }
+    if (m == "POST" && std::regex_match(path, match, itemFilePath) && query.empty()) {
+        const std::string key = match[1].str();
+        if (isScribble && isScribble(key) && scope.has(key) && hasUploadMatchHeader(req)) return {};
+        return "POST " + path + " is not an allowed scribble file upload";
+    }
     static const std::regex settingsPath(R"(^/users/\d+/settings/?$)");
     if (m == "POST" && std::regex_match(path, settingsPath)) return settingsRefusal(req, isAttachment, scope);
     if (m == "POST" && std::regex_match(path, itemsPath)) {
@@ -352,6 +450,13 @@ std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, c
         for (const auto& obj : body) {
             if (!obj.is_object()) return "POST body holds a non-object";
             auto type = obj.find("itemType");
+            if (type != obj.end() && *type == "attachment" && isScribble) {
+                if (!versioned(req)) return "POST of Scribbles attachment without If-Unmodified-Since-Version";
+                if (std::string why = scribbleAttachmentPostRefusal(obj, path, isScribble, isStandalonePdf, scope);
+                    !why.empty())
+                    return why;
+                continue;
+            }
             if (type == obj.end() || *type != "annotation") {
                 if (!versioned(req)) return "POST of a plugin's object without If-Unmodified-Since-Version";
                 if (std::string why = pluginPostRefusal(obj, pluginChanges, scope); !why.empty()) return why;
@@ -378,9 +483,37 @@ WriteGuard::WriteGuard(Http& inner, std::function<bool(const std::string& key)> 
     : inner_(inner), isAnnotation_(std::move(isAnnotation)), isAttachment_(std::move(isAttachment)),
       itemTags_(std::move(itemTags)), pluginChanges_(std::move(pluginChanges)) {}
 
+void WriteGuard::setScribbles(std::function<bool(const std::string& key)> isScribble, std::string webdavBase,
+                              std::function<bool(const std::string& key)> isStandalonePdf) {
+    isScribble_ = std::move(isScribble);
+    isStandalonePdf_ = std::move(isStandalonePdf);
+    if (!webdavBase.empty()) {
+        if (webdavBase.back() != '/') webdavBase += '/';
+        const std::string folder = "/zotero/";
+        if (webdavBase.size() < folder.size() ||
+            webdavBase.compare(webdavBase.size() - folder.size(), folder.size(), folder) != 0)
+            webdavBase += "zotero/";
+    }
+    webdavBase_ = std::move(webdavBase);
+}
+
+void WriteGuard::allowUploadUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(uploadUrlMu_);
+    authorizedUploadUrl_ = url;
+}
+
+bool WriteGuard::consumeUploadUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(uploadUrlMu_);
+    if (authorizedUploadUrl_.empty() || authorizedUploadUrl_ != url) return false;
+    authorizedUploadUrl_.clear();
+    return true;
+}
+
 HttpResponse WriteGuard::send(const HttpRequest& req) {
     const std::string why =
-        refusal(req, isAnnotation_, isAttachment_, itemTags_, pluginChanges_, libraryOf_, groupWritable_, annotationEditable_);
+        refusal(req, isAnnotation_, isAttachment_, itemTags_, pluginChanges_, libraryOf_, groupWritable_,
+                annotationEditable_, isScribble_, isStandalonePdf_, webdavBase_,
+                [this](const std::string& u) { return consumeUploadUrl(u); });
     if (why.empty()) return inner_.send(req);
     log(LogLevel::Warn, "write guard refused %s %s: %s", req.method.c_str(), pathOf(req.url).c_str(), why.c_str());
     HttpResponse r;
