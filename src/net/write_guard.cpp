@@ -371,8 +371,8 @@ std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, c
                     const WriteGuard::ItemTags& anyItemTags, const WriteGuard::PluginChanges& anyPluginChanges,
                     const WriteGuard::LibraryOf& libraryOf, const std::function<bool(int64_t)>& groupWritable,
                     const IsAnnotation& annotationEditable, const IsAnnotation& isScribble,
-                    const IsAnnotation& isStandalonePdf, const std::string& webdavBase,
-                    const std::function<bool(const std::string&)>& consumeUploadUrl) {
+                    const IsAnnotation& isStandalonePdf, const WriteGuard::PendingTrashVersion& pendingTrashVersion,
+                    const std::string& webdavBase, const std::function<bool(const std::string&)>& consumeUploadUrl) {
     const std::string& m = req.method;
     if (m == "GET" || m == "HEAD" || m == "PROPFIND")
         return req.body.empty() ? std::string{} : m + " with a body";  // curl would send it as a POST
@@ -433,6 +433,21 @@ std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, c
         const std::string key = match[1].str();
         if (isAnnotation(key)) return {};
         auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (body.is_object() && body.size() == 1 && body.contains("deleted") && pendingTrashVersion) {
+            if (auto ver = pendingTrashVersion(key); ver && *ver > 0) {
+                if (m != "PATCH") return "attachment " + key + ": only PATCH";
+                if (!query.empty()) return "PATCH attachment with a query";
+                if (!scope.has(key)) return "attachment " + key + " is not an item of this library";
+                if (body["deleted"] != 1) return "PATCH attachment " + key + ": deleted is not 1";
+                if (!versioned(req)) return "PATCH attachment " + key + " without If-Unmodified-Since-Version";
+                for (const auto& [name, value] : req.headers)
+                    if (name == "If-Unmodified-Since-Version")
+                        return value == std::to_string(*ver)
+                                   ? std::string{}
+                                   : "attachment " + key + " sent against version " + value + ", not " + std::to_string(*ver);
+                return "PATCH attachment " + key + " without If-Unmodified-Since-Version";
+            }
+        }
         if (body.is_object() && body.size() == 1 && (body.contains("collections") || body.contains("deleted")))
             return pluginPatchRefusal(req, key, body, pluginChanges, scope);
         return tagsRefusal(req, key, itemTags, pluginChanges);
@@ -512,7 +527,7 @@ bool WriteGuard::consumeUploadUrl(const std::string& url) {
 HttpResponse WriteGuard::send(const HttpRequest& req) {
     const std::string why =
         refusal(req, isAnnotation_, isAttachment_, itemTags_, pluginChanges_, libraryOf_, groupWritable_,
-                annotationEditable_, isScribble_, isStandalonePdf_, webdavBase_,
+                annotationEditable_, isScribble_, isStandalonePdf_, pendingTrashVersion_, webdavBase_,
                 [this](const std::string& u) { return consumeUploadUrl(u); });
     if (why.empty()) return inner_.send(req);
     log(LogLevel::Warn, "write guard refused %s %s: %s", req.method.c_str(), pathOf(req.url).c_str(), why.c_str());

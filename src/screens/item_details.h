@@ -29,7 +29,9 @@ public:
     bool showsTabBar() const override { return false; }
 
     static Rect openRect();
+    std::vector<Rect> collectionRects() const;  // one per collection row on the current page (tap to jump)
     std::vector<Rect> removeRects() const;  // one per file on the Kindle, in files order (else empty)
+    std::vector<Rect> trashRects() const;   // one per deletable attachment in Zotero, in files order
     std::vector<Rect> fileOpenRects() const;  // one per readable file if more than one (and `open`), in files order
     const ItemDetails& details() const { return details_; }
     const std::vector<PluginAction>& actions() const { return actions_; }
@@ -45,8 +47,11 @@ private:
     std::function<void(const ItemRow&)> open_;
     ItemDetails details_;
     std::string library_;  // a group item's library ("Library" section)
-    std::string confirming_;  // attachment key whose Remove was tapped once
-    mutable std::vector<std::pair<std::string, Rect>> removeTargets_, openTargets_;  // laid out by draw
+    bool editableLib_ = true;  // whether attachments in this library can be moved to Zotero Trash
+    std::string confirming_;       // attachment key whose Remove from Kindle was tapped once
+    std::string confirmingTrash_;  // attachment key whose Delete in Zotero was tapped once
+    mutable std::vector<std::pair<ItemDetails::CollectionRef, Rect>> collectionTargets_;  // laid out by draw
+    mutable std::vector<std::pair<std::string, Rect>> removeTargets_, trashTargets_, openTargets_;  // laid out by draw
     std::vector<PluginAction> actions_;
     mutable std::vector<Rect> actionRects_;  // laid out by draw
     std::unique_ptr<PluginResult> result_;

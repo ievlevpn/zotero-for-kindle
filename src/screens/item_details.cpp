@@ -1,5 +1,6 @@
 #include "screens/item_details.h"
 
+#include "screens/collections.h"
 #include "screens/item_sheet.h"
 #include "plugins/identifiers.h"
 #include "ui/metrics.h"
@@ -35,9 +36,21 @@ ItemDetailsScreen::ItemDetailsScreen(ItemRow row, std::function<void(const ItemR
 
 Rect ItemDetailsScreen::openRect() { return {kMargin, H() - kMargin - 100, 360, 100}; }
 
+std::vector<Rect> ItemDetailsScreen::collectionRects() const {
+    std::vector<Rect> out;
+    for (const auto& [col, r] : collectionTargets_) out.push_back(r);
+    return out;
+}
+
 std::vector<Rect> ItemDetailsScreen::removeRects() const {
     std::vector<Rect> out;
     for (const auto& [key, r] : removeTargets_) out.push_back(r);
+    return out;
+}
+
+std::vector<Rect> ItemDetailsScreen::trashRects() const {
+    std::vector<Rect> out;
+    for (const auto& [key, r] : trashTargets_) out.push_back(r);
     return out;
 }
 
@@ -52,6 +65,7 @@ std::vector<Rect> ItemDetailsScreen::actionRects() const { return actionRects_; 
 void ItemDetailsScreen::onShow(Nav& nav) {
     if (auto d = nav.library().details(row_.key)) details_ = std::move(*d);
     library_ = details_.item.lib != kMyLibrary ? nav.library().libraryName(details_.item.lib) : "";
+    editableLib_ = details_.item.lib == kMyLibrary || nav.library().libraryEditable(details_.item.lib);
     if (auto r = nav.library().rowFor(row_.key)) row_ = std::move(*r);
     PluginEntries* e = nav.pluginEntries();
     entriesVersion_ = e ? e->version() : 0;
@@ -120,17 +134,30 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
     if (!item.date.empty()) kind += " · " + item.date;
     section("Type", kind, 1);
     section("Published in", item.publication, 2);
-    std::string collections;
-    for (const auto& c : details_.collectionPaths) collections += (collections.empty() ? "" : "\n") + c;
-    section("Collections", collections, 3);
+    // Tappable collection rows: tapping jumps straight into that collection.
+    for (size_t i = 0; i < details_.collections.size(); ++i)
+        pieces.push_back([&, i](cairo_t* c, int y) {
+            const int y0 = y;
+            if (i == 0) {
+                drawText(c, "Collections", label, {x, y, w, 40}, 1);
+                y += 46;
+            }
+            const Rect r{x, y, w, 72};
+            centredText(c, details_.collections[i].path, value, {r.x, r.y, r.w - 44, r.h}, Align::Left);
+            centredText(c, "›", {kSans, 10, 400, false, kSecondary}, {r.x + r.w - 36, r.y, 36, r.h}, Align::Right);
+            hRule(c, r.y + r.h - 2, r.x, r.x + r.w);
+            collectionTargets_.push_back({details_.collections[i], r});
+            return y + 72 + (i + 1 == details_.collections.size() ? 22 : 0) - y0;
+        });
     if (item.lib != kMyLibrary) section("Library", library_, 1);  // a group's item
     std::string tags;
     for (const auto& t : item.tags) tags += (tags.empty() ? "" : ", ") + t;
     section("Tags", tags, 2);
 
-    // Files, each with its own Open and Remove from Kindle; the heading goes with the first.
+    // Files, each with Open (when multiple), Remove from Kindle (when downloaded), and Delete in Zotero.
     auto readable = [](const AttachmentRecord& a) {
-        return isReadableType(a.contentType) && a.linkMode != "linked_file" && a.linkMode != "linked_url";
+        return isReadableType(a.contentType) && a.linkMode != "linked_file" && a.linkMode != "linked_url" &&
+               a.filename != "Scribbles.pdf";
     };
     const auto readables = std::count_if(details_.files.begin(), details_.files.end(),
                                          [&](const ItemDetails::File& f) { return readable(f.attachment); });
@@ -145,18 +172,30 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
             y += drawText(c, fileLine(f, f.progress), value, {x, y, w, 110}, 2).height + 14;
             const auto& a = f.attachment;
             int bx = x;
+            bool drewButtons = false;
+            auto placeButton = [&](int bw, const std::string& lbl) -> Rect {
+                if (bx > x && bx + bw > x + w) {
+                    bx = x;
+                    y += 84 + 16;
+                }
+                const Rect r{bx, y, std::min(bw, w), 84};
+                drawButton(c, r, lbl, false);
+                bx += r.w + 20;
+                drewButtons = true;
+                return r;
+            };
             if (readables > 1 && readable(a) && open_) {  // one file: the page's Open is the file's
-                const Rect r{bx, y, 200, 84};
-                drawButton(c, r, "Open", false);
-                openTargets_.push_back({a.key, r});
-                bx += 200 + 24;
+                openTargets_.push_back({a.key, placeButton(180, "Open")});
             }
             if (f.onKindle) {
-                const Rect r{bx, y, 440, 84};
-                drawButton(c, r, confirming_ == f.attachment.key ? "Tap again to remove" : "Remove from Kindle", false);
-                removeTargets_.push_back({f.attachment.key, r});
+                const std::string lbl = confirming_ == a.key ? "Tap again to remove" : "Remove from Kindle";
+                removeTargets_.push_back({a.key, placeButton(390, lbl)});
             }
-            if (bx > x || f.onKindle) y += 84 + 14;
+            if (editableLib_) {
+                const std::string lbl = confirmingTrash_ == a.key ? "Tap again to trash" : "Delete in Zotero";
+                trashTargets_.push_back({a.key, placeButton(340, lbl)});
+            }
+            if (drewButtons) y += 84 + 14;
             y += 16;
             if (i + 1 == details_.files.size()) y += 12;
             return y - y0;
@@ -206,7 +245,9 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
     pages_ = static_cast<int>(starts.size()) + (abstractAlone ? 1 : 0);
     page_ = std::clamp(page_, 0, pages_ - 1);
 
+    collectionTargets_.clear();
     removeTargets_.clear();
+    trashTargets_.clear();
     openTargets_.clear();
     actionRects_.assign(actions_.size(), Rect{});  // by action; empty: not on this page
     y = top;
@@ -236,6 +277,7 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
         if (to >= 0 && to < pages_) {
             page_ = to;
             confirming_.clear();
+            confirmingTrash_.clear();
             nav.damage({0, 0, W(), H()}, Waveform::Quality);
         }
         return;
@@ -247,12 +289,23 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
     }
     const bool hasReadable = std::any_of(details_.files.begin(), details_.files.end(), [](const ItemDetails::File& f) {
         return isReadableType(f.attachment.contentType) && f.attachment.linkMode != "linked_file" &&
-               f.attachment.linkMode != "linked_url";
+               f.attachment.linkMode != "linked_url" && f.attachment.filename != "Scribbles.pdf";
     });
     if (hasReadable && open_ && openRect().contains(g.pos)) {
         open_(row_);
         return;
     }
+    for (const auto& [col, r] : collectionTargets_)
+        if (r.contains(g.pos)) {
+            confirming_.clear();
+            confirmingTrash_.clear();
+            CollectionEntry entry;
+            entry.collection.key = col.key;
+            entry.collection.name = col.name;
+            entry.collection.lib = col.lib;
+            nav.push(std::make_unique<CollectionScreen>(std::move(entry), open_));
+            return;
+        }
     for (size_t i = 0; i < actionRects_.size() && i < actions_.size(); ++i)
         if (actionRects_[i].contains(g.pos)) {
             if (result_) {  // one run at a time; its "Working…" row tapped again stops it
@@ -280,9 +333,10 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
         }
     for (const auto& [key, r] : removeTargets_)
         if (r.contains(g.pos)) {
+            confirmingTrash_.clear();
             if (confirming_ != key) {
                 confirming_ = key;
-                nav.damage(r, Waveform::Ui);
+                nav.damage({0, 0, W(), H()}, Waveform::Ui);
                 return;
             }
             confirming_.clear();
@@ -291,8 +345,30 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
             nav.damage({0, 0, W(), H()}, Waveform::Ui);
             return;
         }
-    if (!confirming_.empty()) {
+    for (const auto& [key, r] : trashTargets_)
+        if (r.contains(g.pos)) {
+            confirming_.clear();
+            if (confirmingTrash_ != key) {
+                confirmingTrash_ = key;
+                nav.damage({0, 0, W(), H()}, Waveform::Ui);
+                return;
+            }
+            confirmingTrash_.clear();
+            if (nav.library().trashAttachment(key)) {
+                nav.sync().pushSoon();
+                nav.toast("Moved to Zotero Trash");
+                if (key == row_.key) {  // standalone attachment itself was trashed
+                    nav.pop();
+                    return;
+                }
+            }
+            onShow(nav);
+            nav.damage({0, 0, W(), H()}, Waveform::Quality);
+            return;
+        }
+    if (!confirming_.empty() || !confirmingTrash_.empty()) {
         confirming_.clear();
+        confirmingTrash_.clear();
         nav.damage({0, 0, W(), H()}, Waveform::Ui);
     }
 }

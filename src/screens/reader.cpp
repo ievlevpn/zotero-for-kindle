@@ -1923,6 +1923,18 @@ std::string ReaderScreen::footerRight() const {
 
 void ReaderScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
+    // Fast path: when a partial damage lies strictly inside the opaque Scratchpad drawer (e.g.,
+    // post-stroke settle, erase, undo, tool toggle, page turn), skip blitting the PDF underneath.
+    if (scribble_ && !menus_ && !previewClosePrompt_ && !result_ && !scribble_->hasModal()) {
+        double cx0 = 0, cy0 = 0, cx1 = W(), cy1 = H();
+        cairo_clip_extents(cr, &cx0, &cy0, &cx1, &cy1);
+        if (cy0 >= scribble_->rect().y) {
+            const int cur = scribble_->currentPage1Based();
+            const bool pinned = scribblePinsByPage_.count(cur) && !scribblePinsByPage_.at(cur).empty();
+            scribble_->draw(cr, pinned, scribblePinSummary(cur));
+            return;
+        }
+    }
     const int panY = scribblePanY();
     if (image_ && !error_) {  // white only beside and below the page: the page covers the rest
         const int imgBottom = std::max(0, image_->height - panY);
@@ -3092,16 +3104,22 @@ ScribbleDoc ReaderScreen::loadScribbleDoc(Nav& nav) {
     return doc;
 }
 
+namespace {
+bool scribbleHasContent(const ScribbleDoc& d) {
+    return d.pages.size() > 1 || (!d.pages.empty() && !d.pages[0].strokes.empty());
+}
+}  // namespace
+
 void ReaderScreen::refreshScribbleMeta(Nav& nav) {
     if (type_ != DocType::Pdf || web_ || preview_) return;
     if (scribble_) {
-        scribblePageCount_ = scribble_->pageCount();
+        scribblePageCount_ = scribble_->hasContent() ? scribble_->pageCount() : 0;
         return;
     }
     if (auto rec = nav.library().scribbleDoc(row_.key); rec && !rec->json.empty()) {
         scribbleAttKey_ = rec->attachmentKey;
         if (auto parsed = parseScribbleDoc(rec->json)) {
-            scribblePageCount_ = static_cast<int>(parsed->pages.size());
+            scribblePageCount_ = scribbleHasContent(*parsed) ? static_cast<int>(parsed->pages.size()) : 0;
             return;
         }
     }
@@ -3114,14 +3132,17 @@ void ReaderScreen::refreshScribbleMeta(Nav& nav) {
                 if (auto parsed = decodeScribblePdf(bytes)) {
                     nav.library().saveScribbleDoc(row_.key, att->key, att->lib, serializeScribbleDoc(*parsed), false,
                                                   nav.nowMs());
-                    scribblePageCount_ = static_cast<int>(parsed->pages.size());
+                    scribblePageCount_ = scribbleHasContent(*parsed) ? static_cast<int>(parsed->pages.size()) : 0;
                     return;
                 }
             }
         }
         // Remote Scribbles.pdf known to exist even before download finishes.
         if (scribblePageCount_ == 0) scribblePageCount_ = 1;
+        return;
     }
+    scribbleAttKey_.clear();
+    scribblePageCount_ = 0;
 }
 
 void ReaderScreen::syncScribbleSystemInk(Nav& nav) {
@@ -3161,6 +3182,13 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
 
     ScribbleDrawer::Callbacks cb;
     cb.save = [this, n = &nav](const ScribbleDoc& d, bool dirty) {
+        if (!scribbleHasContent(d)) {
+            n->library().deleteScribbleDoc(row_.key);
+            scribbleAttKey_.clear();
+            scribblePageCount_ = 0;
+            if (dirty) n->sync().pushSoon();
+            return;
+        }
         const auto att = n->library().attachment(row_.attachmentKey);
         const int64_t lib = att ? att->lib : row_.lib;
         if (scribbleAttKey_.empty()) scribbleAttKey_ = n->library().ensureScribbleAttachmentKey(row_.key, lib);
@@ -3200,6 +3228,12 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
             n->sync().pushSoon();
         }
     };
+    cb.onDeletedAll = [this, n = &nav]() {
+        n->library().deleteScribbleDoc(row_.key);
+        scribbleAttKey_.clear();
+        scribblePageCount_ = 0;
+        n->sync().pushSoon();
+    };
 
     // On pen-enabled Kindles (and all Scribe models >= 1800 px), only the stylus draws so resting
     // hands or fingers never leave stray lines on the scratchpad.
@@ -3208,7 +3242,7 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
     if (page1Based > 0) scribble_->goToPage(page1Based);
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;
-    scribblePageCount_ = scribble_->pageCount();
+    scribblePageCount_ = scribble_->hasContent() ? scribble_->pageCount() : 0;
     syncScribbleSystemInk(nav);
     nav.damage(Rect{0, 0, W(), H()}, Waveform::Quality);
     return true;
@@ -3223,7 +3257,7 @@ void ReaderScreen::closeScribble(Nav& nav) {
     scribble_->flushPersist();
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;
-    scribblePageCount_ = scribble_->pageCount();
+    scribblePageCount_ = scribble_->hasContent() ? scribble_->pageCount() : 0;
     scribble_.reset();
     syncScribbleSystemInk(nav);
     nav.damage(Rect{0, 0, W(), H()}, Waveform::Quality);

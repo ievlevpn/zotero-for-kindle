@@ -237,7 +237,7 @@ TEST_CASE("library nav: a version-8 database gets the sort keys") {
     {
         Db db = Db::open(path);
         Library lib(db);
-        CHECK(db.userVersion() == 13);
+        CHECK(db.userVersion() == 14);
         ListQuery q;
         q.sort = SortBy::Title;
         auto sections = lib.sectionCounts(q);

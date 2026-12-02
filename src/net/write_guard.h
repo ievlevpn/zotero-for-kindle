@@ -81,6 +81,10 @@ public:
     // (<webdavBase>/<key>.zip and .prop), ONLY for keys accepted by `isScribble`.
     void setScribbles(std::function<bool(const std::string& key)> isScribble, std::string webdavBase = {},
                       std::function<bool(const std::string& key)> isStandalonePdf = nullptr);
+    // Narrow rule for user-initiated attachment trashing: allows PATCH /items/<key> {"deleted": 1}
+    // against the queued version ONLY for attachment keys returned by `pendingTrashVersion`.
+    using PendingTrashVersion = std::function<std::optional<int64_t>(const std::string& key)>;
+    void setAttachmentTrashes(PendingTrashVersion pending) { pendingTrashVersion_ = std::move(pending); }
     void allowUploadUrl(const std::string& url);
 
 private:
@@ -95,6 +99,7 @@ private:
     std::function<bool(const std::string&)> annotationEditable_;
     std::function<bool(const std::string&)> isScribble_;
     std::function<bool(const std::string&)> isStandalonePdf_;
+    PendingTrashVersion pendingTrashVersion_;
     std::string webdavBase_;
     std::mutex uploadUrlMu_;
     std::string authorizedUploadUrl_;

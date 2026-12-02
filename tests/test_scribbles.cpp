@@ -938,7 +938,7 @@ TEST_CASE("library migration: schema 12 database upgrades in place to 13 without
     db.setUserVersion(12);
 
     Library lib(db);
-    CHECK(db.userVersion() == 13);
+    CHECK(db.userVersion() == 14);
     CHECK(lib.libraryVersion() == 99);
     const auto rows = lib.rows(ListQuery{});
     REQUIRE(rows.size() == 1);
@@ -1151,4 +1151,142 @@ TEST_CASE("scribble drawer: erase damages only erased stroke bounds and pen Kind
     CHECK(nav.damages[0].rect.w < cv.w / 2);
     CHECK(nav.damages[0].rect.h < cv.h / 2);
     CHECK(nav.damages[0].rect.y >= cv.y);  // strictly inside canvas, toolbar untouched!
+}
+
+TEST_CASE("scribble drawer: deleting the only page clears badge to 0, closes drawer, and trashes synced Scribbles.pdf") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord paper;
+    paper.key = "PAPER001";
+    paper.itemType = "journalArticle";
+    paper.title = "Paper";
+    lib.upsertItem(paper);
+    AttachmentRecord pdf;
+    pdf.key = "PDF00001";
+    pdf.parentKey = "PAPER001";
+    pdf.contentType = "application/pdf";
+    pdf.filename = "paper.pdf";
+    pdf.linkMode = "imported_file";
+    lib.upsertAttachment(pdf);
+    // Simulate a previously synced 1-page Scribbles.pdf attachment (version 12).
+    ScribbleDoc initial;
+    initial.pages.push_back({"sc-1", ScribbleGrid::Dots, {ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.1f}, {0.3f, 0.3f}}}}});
+    lib.saveScribbleDoc("PAPER001", "SCRIB001", kMyLibrary, serializeScribbleDoc(initial), false, 100);
+    lib.markScribbleSynced("PAPER001", "SCRIB001", "deadbeef", 100, 12, "", false, "Scribbles");
+
+    FakeNav nav(lib);
+    nav.now = 2000;
+    auto row = lib.rowFor("PAPER001");
+    REQUIRE(row);
+    auto reader = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 3;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+    CHECK(reader->scribblePageCount() == 1);
+
+    reader->onGesture(tapAt(reader->scratchRect().center()), nav);
+    REQUIRE(reader->scribbleOpen());
+    auto* drawer = reader->scribbleDrawer();
+    REQUIRE(drawer);
+
+    // Open overflow menu (⋯) -> Delete page -> confirm Delete page.
+    reader->onGesture(tapAt(drawer->moreRect().center()), nav);
+    reader->onGesture(tapAt(drawer->overflowRowRect(2).center()), nav);
+    REQUIRE(drawer->deleteModalOpen());
+    reader->onGesture(tapAt(drawer->deleteButtonRect(0).center()), nav);
+
+    // Drawer closed, badge count back to 0, scribble doc deleted, synced Scribbles.pdf queued for Zotero Trash!
+    CHECK_FALSE(reader->scribbleOpen());
+    CHECK(reader->scribblePageCount() == 0);
+    CHECK_FALSE(lib.scribbleDoc("PAPER001").has_value());
+    CHECK_FALSE(lib.attachment("SCRIB001").has_value());
+    const auto trashes = lib.pendingAttachmentTrashes();
+    REQUIRE(trashes.size() == 1);
+    CHECK(trashes[0].key == "SCRIB001");
+    CHECK(trashes[0].version == 12);
+}
+
+TEST_CASE("attachment trash: WriteGuard enforces queued version and SyncEngine sends PATCH deleted=1") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord paper;
+    paper.key = "PAPER001";
+    paper.itemType = "journalArticle";
+    paper.title = "Paper";
+    lib.upsertItem(paper);
+    AttachmentRecord att;
+    att.key = "SCRIB001";
+    att.parentKey = "PAPER001";
+    att.contentType = "application/pdf";
+    att.filename = "Scribbles.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    lib.setObjectVersion("SCRIB001", 9);
+
+    REQUIRE(lib.trashAttachment("SCRIB001"));
+    CHECK_FALSE(lib.attachment("SCRIB001").has_value());
+    CHECK(lib.libraryOf("SCRIB001") == std::optional<int64_t>(kMyLibrary));
+    REQUIRE(lib.pendingAttachmentTrashes().size() == 1);
+
+    struct RecordingHttp final : Http {
+        std::vector<HttpRequest> seen;
+        HttpResponse send(const HttpRequest& req) override {
+            seen.push_back(req);
+            HttpResponse r;
+            r.status = 204;
+            r.headers["last-modified-version"] = "10";
+            return r;
+        }
+    } raw;
+
+    WriteGuard guard(
+        raw, [&](const std::string&) { return false; }, [&](const std::string&) { return false; }, nullptr, nullptr);
+    guard.setLibraries([&](const std::string& k) { return lib.libraryOf(k); }, [](int64_t) { return false; });
+    guard.setAttachmentTrashes([&](const std::string& k) -> std::optional<int64_t> {
+        if (auto t = lib.pendingAttachmentTrash(k)) return t->version;
+        return std::nullopt;
+    });
+
+    // Guard refuses wrong version, non-deleted body, unqueued key, and hard DELETE.
+    HttpRequest badVer;
+    badVer.method = "PATCH";
+    badVer.url = "https://api.zotero.org/users/1/items/SCRIB001";
+    badVer.headers = {{"If-Unmodified-Since-Version", "8"}};
+    badVer.body = R"({"deleted":1})";
+    CHECK(guard.send(badVer).curlCode == -1);
+    HttpRequest badKey = badVer;
+    badKey.url = "https://api.zotero.org/users/1/items/PAPER001";
+    badKey.headers = {{"If-Unmodified-Since-Version", "9"}};
+    CHECK(guard.send(badKey).curlCode == -1);
+    HttpRequest badDel = badVer;
+    badDel.method = "DELETE";
+    badDel.headers = {{"If-Unmodified-Since-Version", "9"}};
+    badDel.body.clear();
+    CHECK(guard.send(badDel).curlCode == -1);
+    CHECK(raw.seen.empty());
+
+    // SyncEngine pushes the queued trash cleanly and clears the pending row.
+    ZoteroApi api(guard, 1, "secret");
+    SyncEngine engine(api, lib);
+    CHECK(engine.pendingChanges() == 1);
+    const SyncReport rep = engine.push();
+    CHECK_FALSE(rep.error.has_value());
+    REQUIRE(raw.seen.size() == 1);
+    CHECK(raw.seen[0].method == "PATCH");
+    CHECK(raw.seen[0].url == "https://api.zotero.org/users/1/items/SCRIB001");
+    CHECK(lib.pendingAttachmentTrashes().empty());
+    CHECK(engine.pendingChanges() == 0);
 }

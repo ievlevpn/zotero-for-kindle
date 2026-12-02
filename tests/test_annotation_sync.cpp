@@ -418,7 +418,7 @@ TEST_CASE("annotations: schema v2 databases gain the new columns without losing 
     }
     Db db = Db::open(path);
     Library lib(db);
-    CHECK(db.userVersion() == 13);
+    CHECK(db.userVersion() == 14);
     {  // version 6: the highlights already there are searchable (this bare database has no items for Notes to list them under)
         Stmt fts = db.prepare("SELECT count(*) FROM note_fts WHERE note_fts MATCH 'mine'");
         REQUIRE(fts.step());

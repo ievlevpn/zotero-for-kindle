@@ -296,6 +296,10 @@ void SyncService::run() {
             },
             deps_.config.webdavUrl,
             [lib](const std::string& key) { return lib->isStandaloneAttachment(key); });
+        w.guard->setAttachmentTrashes([lib](const std::string& key) -> std::optional<int64_t> {
+            if (auto t = lib->pendingAttachmentTrash(key)) return t->version;
+            return std::nullopt;
+        });
         if (lib->userId() == 0 && deps_.config.userId > 0) lib->setUser(deps_.config.userId, "");
         w.rate.setSleeper([this](int s) { return sleepFor(s); });  // stop() cuts it short
         // A long wait Zotero asks for isn't slept: no sync asks before it is over (zoteroWaitUntil).

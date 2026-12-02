@@ -233,6 +233,7 @@ public:
     bool scribbleControls() const;
     Rect scratchRect() const;
     bool scribbleOpen() const { return scribble_ != nullptr; }
+    int scribblePageCount() const { return scribblePageCount_; }
     ScribbleDrawer* scribbleDrawer() { return scribble_.get(); }
     bool scribblePinArmed() const { return scribblePinArmed_; }
     int scribblePanY() const;

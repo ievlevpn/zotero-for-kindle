@@ -44,7 +44,8 @@ std::string peopleLine(const ItemRecord& item, int max) {
 
 std::string fileLine(const ItemDetails::File& f, double progress) {
     const auto& a = f.attachment;
-    std::string s = isWebSnapshot(a.contentType) && a.linkMode != "linked_url" ? "Web page"
+    std::string s = a.filename == "Scribbles.pdf"                           ? "Scribbles (PDF)"
+                    : isWebSnapshot(a.contentType) && a.linkMode != "linked_url" ? "Web page"
                     : *fileLabel(a.contentType)                             ? fileLabel(a.contentType)
                     : a.filename.empty()                                    ? "File"
                                                                             : a.filename;

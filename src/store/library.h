@@ -80,7 +80,14 @@ struct ItemRow {
 struct ItemDetails {
     ItemRecord item;
     std::string abstract;                      // the abstractNote field, or ""
+    struct CollectionRef {
+        std::string key;
+        std::string name;
+        std::string path;  // "Classics › Novels"
+        int64_t lib = kMyLibrary;
+    };
     std::vector<std::string> collectionPaths;  // "Classics › Novels"
+    std::vector<CollectionRef> collections;    // same order as collectionPaths; for jumping to a collection
     struct File {
         AttachmentRecord attachment;
         bool onKindle = false;  // downloaded, and the file is there
@@ -91,6 +98,13 @@ struct ItemDetails {
     std::vector<File> files;  // readable files first (EPUB, then PDF, then web snapshot), as rows pick them
     double progress = -1;     // how far the item was read; -1 if never opened
     bool read = false;        // as ItemRow::read
+};
+
+// An attachment queued to be moved to Zotero's Trash (PATCH /items/<key> {"deleted": 1}).
+struct PendingAttachmentTrash {
+    std::string key;
+    int64_t lib = kMyLibrary;
+    int64_t version = 0;
 };
 
 // One of an item's readable files, as "Open which file?" lists them.
@@ -532,6 +546,15 @@ public:
     void markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
                             int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone = false,
                             const std::string& title = {});
+    // Removes a paper's scratchpad locally, and queues its Zotero Scribbles.pdf attachment for Trash if synced.
+    void deleteScribbleDoc(const std::string& itemKey);
+
+    // ---- Moving attachments to Zotero's Trash (user-initiated, synced as PATCH {"deleted": 1}) ----
+    bool trashAttachment(const std::string& attachmentKey);
+    std::vector<PendingAttachmentTrash> pendingAttachmentTrashes(int64_t lib = kAllLibraries);
+    std::optional<PendingAttachmentTrash> pendingAttachmentTrash(const std::string& key);
+    void clearAttachmentTrash(const std::string& key);
+    void updateAttachmentTrashVersion(const std::string& key, int64_t version);
 
     Transaction begin();
 

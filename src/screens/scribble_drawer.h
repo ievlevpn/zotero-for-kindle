@@ -32,6 +32,8 @@ public:
         std::function<std::pair<int, int>(int page1Based)> countPinRefs;
         // Called after deleting page `page1Based`; `adjustPins` = true if user chose to update sticky notes.
         std::function<void(int page1Based, bool adjustPins)> onPageDeleted;
+        // Called when the user deletes the last remaining page (scratchpad is now empty and should be removed).
+        std::function<void()> onDeletedAll;
     };
 
     ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw = true);
@@ -60,11 +62,15 @@ public:
     // Popover & modal geometry (empty when closed).
     Rect colourPopoverRect() const;
     Rect overflowMenuRect() const;
+    Rect overflowRowRect(int i) const;
     Rect deleteModalRect() const;
     Rect deleteButtonRect(int index) const;
 
     int currentPage1Based() const { return page_ + 1; }
     int pageCount() const { return static_cast<int>(doc_.pages.size()); }
+    bool hasContent() const {
+        return doc_.pages.size() > 1 || (!doc_.pages.empty() && !doc_.pages[0].strokes.empty());
+    }
     bool goToPage(int page1Based);
     bool expanded() const { return expanded_; }
     bool pinArmed() const { return pinArmed_; }
@@ -103,12 +109,11 @@ private:
     void extendStroke(Point p, Nav& nav);
     void endStroke(Nav& nav);
     void eraseAt(Point p, Nav& nav);
-    void finishDelete(bool adjustPins, Nav& nav);
+    bool finishDelete(bool adjustPins, Nav& nav);
     void persist(bool dirty);
 
     Rect colourSwatchRect(int i) const;
     Rect thicknessRect(int i) const;
-    Rect overflowRowRect(int i) const;
 
     ScribbleDoc doc_;
     Callbacks cb_;

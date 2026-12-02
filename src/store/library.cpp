@@ -26,7 +26,7 @@ using nlohmann::json;
 
 namespace {
 
-constexpr int64_t kSchemaVersion = 13;
+constexpr int64_t kSchemaVersion = 14;
 
 // The files the Kindle reads (isReadableType), kept in Zotero (not linked), as SQL over attachments
 // (`a` the table's alias with its dot, or ""). Excludes our companion Scribbles.pdf notebook so
@@ -155,6 +155,15 @@ CREATE TABLE IF NOT EXISTS scribble_docs (
   updatedMs INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS scribble_docs_att ON scribble_docs(attachmentKey);
+)sql";
+
+// User-initiated attachment deletions queued as PATCH /items/<key> {"deleted": 1} (schema 14).
+const char* kAttachmentTrashes = R"sql(
+CREATE TABLE IF NOT EXISTS attachment_trashes (
+  key TEXT PRIMARY KEY,
+  lib INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 0
+);
 )sql";
 
 // Shown: My Library's, or an enabled group's still there (`alias` with its dot, or "").
@@ -673,6 +682,7 @@ void Library::migrate() {
             addColumn("attachments", "relationKey", "TEXT NOT NULL DEFAULT ''");
             db_.exec(kLibraries);
             db_.exec(kScribbleDocs);
+            db_.exec(kAttachmentTrashes);
             if (has("attachments"))
                 db_.exec("CREATE INDEX IF NOT EXISTS attachments_relation ON attachments(relationKey) WHERE relationKey != '';");
             if (has("items")) db_.exec("CREATE INDEX IF NOT EXISTS items_lib ON items(lib, parentKey);");
@@ -707,6 +717,7 @@ void Library::migrate() {
         db_.exec(kPluginChanges);
         db_.exec(kLibraries);
         db_.exec(kScribbleDocs);
+        db_.exec(kAttachmentTrashes);
         db_.exec("CREATE INDEX items_lib ON items(lib, parentKey);"
                  "CREATE INDEX collections_lib ON collections(lib, parentKey);");
         db_.setUserVersion(kSchemaVersion);
@@ -1578,12 +1589,21 @@ std::optional<ItemDetails> Library::details(const std::string& itemKey) {
             path = path.empty() ? it->second.name : it->second.name + " › " + path;
             if (it->second.parentKey.empty()) break;
         }
-        if (!path.empty()) d.collectionPaths.push_back(path);
+        if (!path.empty()) {
+            const auto& col = all.at(key);
+            d.collections.push_back({col.key, col.name, path, col.lib});
+        }
     }
-    std::sort(d.collectionPaths.begin(), d.collectionPaths.end());
-    // A lone file is its own attachment.
+    std::sort(d.collections.begin(), d.collections.end(),
+              [](const ItemDetails::CollectionRef& a, const ItemDetails::CollectionRef& b) { return a.path < b.path; });
+    for (const auto& c : d.collections) d.collectionPaths.push_back(c.path);
+    // A lone file is its own attachment; include companion Scribbles.pdf linked via dc:relation too.
     std::vector<AttachmentRecord> atts = attachmentsOf(itemKey);
     if (auto self = attachment(itemKey)) atts.insert(atts.begin(), *self);
+    if (auto sc = scribbleAttachmentFor(itemKey)) {
+        const bool already = std::any_of(atts.begin(), atts.end(), [&](const AttachmentRecord& a) { return a.key == sc->key; });
+        if (!already) atts.push_back(*sc);
+    }
     auto rank = [](const AttachmentRecord& a) {
         if (a.linkMode == "linked_file") return 4;
         return readableRank(a.contentType);
@@ -2486,7 +2506,8 @@ std::optional<int64_t> Library::libraryOf(const std::string& key) {
             "SELECT lib FROM items WHERE key = ?1 UNION ALL SELECT lib FROM attachments WHERE key = ?1 "
             "UNION ALL SELECT lib FROM annotations WHERE key = ?1 UNION ALL SELECT lib FROM notes WHERE key = ?1 "
             "UNION ALL SELECT lib FROM collections WHERE key = ?1 "
-            "UNION ALL SELECT lib FROM scribble_docs WHERE attachmentKey = ?1 LIMIT 1");
+            "UNION ALL SELECT lib FROM scribble_docs WHERE attachmentKey = ?1 "
+            "UNION ALL SELECT lib FROM attachment_trashes WHERE key = ?1 LIMIT 1");
         st.bind(1, key);
         if (!st.step()) return std::nullopt;
         return st.integer(0);
@@ -2637,7 +2658,8 @@ int Library::unsentIn(int64_t lib) {
     int n = 0;
     for (const auto& a : dirtyAnnotations(lib)) n += !a.conflict && !a.localOnly && ownAnnotation(a);
     for (const auto& a : pendingDeletions(lib)) n += ownAnnotation(a);
-    n += static_cast<int>(pendingPluginChanges("", lib).size() + readMarks(lib).size() + dirtyScribbles(lib).size());
+    n += static_cast<int>(pendingPluginChanges("", lib).size() + readMarks(lib).size() + dirtyScribbles(lib).size() +
+                          pendingAttachmentTrashes(lib).size());
     return n;
 }
 
@@ -2660,7 +2682,7 @@ LibraryRemoval Library::libraryRemovalCheck(int64_t lib) {
         r.unsent = positions;
         for (const auto& a : dirtyAnnotations(lib)) r.stranded += !a.conflict && !a.localOnly;
         r.stranded += static_cast<int>(pendingDeletions(lib).size() + pendingPluginChanges("", lib).size() +
-                                       dirtyScribbles(lib).size());
+                                       dirtyScribbles(lib).size() + pendingAttachmentTrashes(lib).size());
         if (guarded([&] { return groupColumn(lib, "gone") != 0; })) r.stranded += static_cast<int>(readMarks(lib).size());
     }
     guarded([&] {
@@ -3390,6 +3412,79 @@ void Library::markScribbleSynced(const std::string& itemKey, const std::string& 
             upsertAttachment(a);
             if (version > 0) setObjectVersion(attachmentKey, version);
         });
+    });
+}
+
+void Library::deleteScribbleDoc(const std::string& itemKey) {
+    guarded([&] {
+        std::string attKey;
+        if (auto rec = scribbleDoc(itemKey)) attKey = rec->attachmentKey;
+        if (attKey.empty()) {
+            if (auto att = scribbleAttachmentFor(itemKey)) attKey = att->key;
+        }
+        atomically([&] {
+            Stmt st = db_.prepare("DELETE FROM scribble_docs WHERE itemKey = ?");
+            st.bind(1, itemKey).step();
+        });
+        if (!attKey.empty() && attachment(attKey)) {
+            trashAttachment(attKey);
+        }
+    });
+}
+
+bool Library::trashAttachment(const std::string& attachmentKey) {
+    return guarded([&]() -> bool {
+        auto att = attachment(attachmentKey);
+        if (!att) return false;
+        if (att->lib != kMyLibrary && !libraryEditable(att->lib)) return false;
+        const int64_t ver = objectVersion(attachmentKey);
+        atomically([&] {
+            Stmt delSc = db_.prepare("DELETE FROM scribble_docs WHERE attachmentKey = ?");
+            delSc.bind(1, attachmentKey).step();
+            if (ver > 0) {
+                Stmt st = db_.prepare(
+                    "INSERT INTO attachment_trashes (key, lib, version) VALUES (?1, ?2, ?3) "
+                    "ON CONFLICT(key) DO UPDATE SET lib = excluded.lib, version = excluded.version");
+                st.bind(1, attachmentKey).bind(2, att->lib).bind(3, ver).step();
+            }
+            removeObject("attachment", attachmentKey);
+            if (att->parentKey.empty()) removeObject("item", attachmentKey);
+        });
+        return true;
+    });
+}
+
+std::vector<PendingAttachmentTrash> Library::pendingAttachmentTrashes(int64_t lib) {
+    return guarded([&] {
+        std::vector<PendingAttachmentTrash> out;
+        Stmt st = db_.prepare("SELECT key, lib, version FROM attachment_trashes" +
+                              (lib == kAllLibraries ? std::string{} : " WHERE lib = " + std::to_string(lib)) +
+                              " ORDER BY key");
+        while (st.step()) out.push_back({st.text(0), st.integer(1), st.integer(2)});
+        return out;
+    });
+}
+
+std::optional<PendingAttachmentTrash> Library::pendingAttachmentTrash(const std::string& key) {
+    return guarded([&]() -> std::optional<PendingAttachmentTrash> {
+        Stmt st = db_.prepare("SELECT key, lib, version FROM attachment_trashes WHERE key = ?");
+        st.bind(1, key);
+        if (!st.step()) return std::nullopt;
+        return PendingAttachmentTrash{st.text(0), st.integer(1), st.integer(2)};
+    });
+}
+
+void Library::clearAttachmentTrash(const std::string& key) {
+    guarded([&] {
+        Stmt st = db_.prepare("DELETE FROM attachment_trashes WHERE key = ?");
+        st.bind(1, key).step();
+    });
+}
+
+void Library::updateAttachmentTrashVersion(const std::string& key, int64_t version) {
+    guarded([&] {
+        Stmt st = db_.prepare("UPDATE attachment_trashes SET version = ?1 WHERE key = ?2");
+        st.bind(1, version).bind(2, key).step();
     });
 }
 

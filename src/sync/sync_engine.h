@@ -110,6 +110,7 @@ private:
     bool pushPluginChanges(SyncReport&);
     bool pushPluginCreates(SyncReport&, std::vector<PluginChange>, bool& preconditionFailed);
     bool pushPluginEdit(SyncReport&, const PluginChange&);
+    bool pushAttachmentTrashes(SyncReport&);
     bool pushScribbles(SyncReport&);
 
     ZoteroApi& api_;

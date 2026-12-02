@@ -281,3 +281,40 @@ TEST_CASE("item details fix: on KT4 a crowded item pages; nothing reaches the Op
     page.onGesture(swipe(Direction::Down), rig.nav);
     CHECK(page.page() == page.pages() - 2);
 }
+
+TEST_CASE("item details: tapping a collection jumps into it; Delete in Zotero queues attachment trash") {
+    Rig rig;
+    // Set an object version on PRIDE001's attachment so trashing queues a Zotero PATCH.
+    const auto detBefore = rig.lib.details("PRIDE001");
+    REQUIRE(detBefore);
+    REQUIRE_FALSE(detBefore->collections.empty());
+    REQUIRE_FALSE(detBefore->files.empty());
+    const std::string attKey = detBefore->files[0].attachment.key;
+    rig.lib.setObjectVersion(attKey, 7);
+
+    ItemDetailsScreen page(rig.row("PRIDE001"), [](const ItemRow&) {});
+    page.onShow(rig.nav);
+    Canvas c(kPw5.width, kPw5.height);
+    page.draw(c);
+
+    // Jump to collection: tapping the first collection pushes CollectionScreen onto nav.
+    REQUIRE_FALSE(page.collectionRects().empty());
+    const size_t pushedBefore = rig.nav.pushed.size();
+    page.onGesture(tapAt(page.collectionRects()[0].center()), rig.nav);
+    REQUIRE(rig.nav.pushed.size() == pushedBefore + 1);
+
+    // Delete in Zotero: requires two taps; removes local attachment and queues PATCH {"deleted": 1}.
+    REQUIRE(page.trashRects().size() == 1);
+    const Point trashPt = page.trashRects()[0].center();
+    page.onGesture(tapAt(trashPt), rig.nav);
+    CHECK(rig.lib.attachment(attKey).has_value());  // first tap only asks to confirm
+    CHECK(rig.lib.pendingAttachmentTrashes().empty());
+
+    page.onGesture(tapAt(trashPt), rig.nav);
+    CHECK_FALSE(rig.lib.attachment(attKey).has_value());
+    const auto trashes = rig.lib.pendingAttachmentTrashes();
+    REQUIRE(trashes.size() == 1);
+    CHECK(trashes[0].key == attKey);
+    CHECK(trashes[0].version == 7);
+    CHECK(rig.nav.syncFake.pushes >= 1);
+}

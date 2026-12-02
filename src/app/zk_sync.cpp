@@ -185,6 +185,10 @@ int main(int argc, char** argv) {
         },
         cfg->webdavUrl,
         [&](const std::string& key) { return lib.isStandaloneAttachment(key); });
+    http.setAttachmentTrashes([&](const std::string& key) -> std::optional<int64_t> {
+        if (auto t = lib.pendingAttachmentTrash(key)) return t->version;
+        return std::nullopt;
+    });
     if (lib.userId() == 0) lib.setUser(cfg->userId, "");
     ZoteroApi api(http, cfg->userId, cfg->apiKey);
     auto nowMs = [] {

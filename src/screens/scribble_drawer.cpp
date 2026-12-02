@@ -527,106 +527,144 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
     const Rect b = barRect();
     const Rect c = canvasRect();
 
+    double clipX0 = 0, clipY0 = 0, clipX1 = W(), clipY1 = H();
+    cairo_clip_extents(cr, &clipX0, &clipY0, &clipX1, &clipY1);
+    const bool drawBar = clipY0 < b.y + b.h;
+    const bool drawCanvas = clipY1 > c.y;
+
     // Drawer background + crisp top rule
-    fillRect(cr, r, 255);
-    fillRect(cr, b, kPaper);
-    fillRect(cr, {r.x, r.y, r.w, 4}, kInk);
-    fillRect(cr, {b.x, b.y + b.h - 2, b.w, 2}, kRule);
+    if (drawBar) {
+        fillRect(cr, b, kPaper);
+        fillRect(cr, {r.x, r.y, r.w, 4}, kInk);
+        fillRect(cr, {b.x, b.y + b.h - 2, b.w, 2}, kRule);
 
-    // Left: pager ‹ 1/3 › +
-    const bool hasPrev = page_ > 0;
-    const bool hasNext = page_ + 1 < static_cast<int>(doc_.pages.size());
-    centredText(cr, "‹", {kSans, 10, 500, false, hasPrev ? kInk : kRule}, prevRect());
-    const Rect numRect{prevRect().x + prevRect().w, b.y, nextRect().x - (prevRect().x + prevRect().w), b.h};
-    centredText(cr, std::to_string(page_ + 1) + "/" + std::to_string(doc_.pages.size()), {kSans, 7.5, 700, false, kInk}, numRect);
-    centredText(cr, "›", {kSans, 10, 500, false, hasNext ? kInk : kRule}, nextRect());
-    centredText(cr, "+", {kSans, 9.5, 500, false, kInk}, addPageRect());
+        // Left: pager ‹ 1/3 › +
+        const bool hasPrev = page_ > 0;
+        const bool hasNext = page_ + 1 < static_cast<int>(doc_.pages.size());
+        centredText(cr, "‹", {kSans, 10, 500, false, hasPrev ? kInk : kRule}, prevRect());
+        const Rect numRect{prevRect().x + prevRect().w, b.y, nextRect().x - (prevRect().x + prevRect().w), b.h};
+        centredText(cr, std::to_string(page_ + 1) + "/" + std::to_string(doc_.pages.size()), {kSans, 7.5, 700, false, kInk}, numRect);
+        centredText(cr, "›", {kSans, 10, 500, false, hasNext ? kInk : kRule}, nextRect());
+        centredText(cr, "+", {kSans, 9.5, 500, false, kInk}, addPageRect());
 
-    // Center: Pen, Marker, Highlighter, Eraser, Colour swatch
-    drawActivePill(cr, penRect(), tool_ == Tool::Pen);
-    drawPenIcon(cr, penRect(), tool_ == Tool::Pen ? 255 : kInk);
+        // Center: Pen, Marker, Highlighter, Eraser, Colour swatch
+        drawActivePill(cr, penRect(), tool_ == Tool::Pen);
+        drawPenIcon(cr, penRect(), tool_ == Tool::Pen ? 255 : kInk);
 
-    drawActivePill(cr, markerRect(), tool_ == Tool::Marker);
-    drawMarkerIcon(cr, markerRect(), tool_ == Tool::Marker ? 255 : kInk);
+        drawActivePill(cr, markerRect(), tool_ == Tool::Marker);
+        drawMarkerIcon(cr, markerRect(), tool_ == Tool::Marker ? 255 : kInk);
 
-    drawActivePill(cr, highlighterRect(), tool_ == Tool::Highlighter);
-    drawHighlighterIcon(cr, highlighterRect(), tool_ == Tool::Highlighter ? 255 : kInk);
+        drawActivePill(cr, highlighterRect(), tool_ == Tool::Highlighter);
+        drawHighlighterIcon(cr, highlighterRect(), tool_ == Tool::Highlighter ? 255 : kInk);
 
-    drawActivePill(cr, eraserRect(), tool_ == Tool::Eraser);
-    drawEraserIcon(cr, eraserRect(), tool_ == Tool::Eraser ? 255 : kInk);
+        drawActivePill(cr, eraserRect(), tool_ == Tool::Eraser);
+        drawEraserIcon(cr, eraserRect(), tool_ == Tool::Eraser ? 255 : kInk);
 
-    {
-        const Rect crct = colourRect();
-        drawActivePill(cr, crct, colourOpen_);
-        const double cx = crct.x + crct.w / 2.0, cy = crct.y + crct.h / 2.0;
-        cairo_save(cr);
-        setHexColor(cr, activeColor(), color_, tool_ == Tool::Eraser ? 0.35 : 1.0);
-        cairo_arc(cr, cx, cy, 17, 0, 2 * kPi);
-        cairo_fill_preserve(cr);
-        gray(cr, colourOpen_ ? 255 : kSecondary);
-        cairo_set_line_width(cr, 2.5);
-        cairo_stroke(cr);
-        cairo_restore(cr);
+        {
+            const Rect crct = colourRect();
+            drawActivePill(cr, crct, colourOpen_);
+            const double cx = crct.x + crct.w / 2.0, cy = crct.y + crct.h / 2.0;
+            cairo_save(cr);
+            setHexColor(cr, activeColor(), color_, tool_ == Tool::Eraser ? 0.35 : 1.0);
+            cairo_arc(cr, cx, cy, 17, 0, 2 * kPi);
+            cairo_fill_preserve(cr);
+            gray(cr, colourOpen_ ? 255 : kSecondary);
+            cairo_set_line_width(cr, 2.5);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+
+        // Right: Undo, Pin | ⋯, Expand, Close
+        drawUndoIcon(cr, undoRect(), canUndo() ? kInk : kRule);
+
+        drawActivePill(cr, pinRect(), pinArmed_);
+        drawPinIcon(cr, pinRect(), pinArmed_ ? 255 : kInk, currentPagePinned && !pinArmed_);
+
+        // Subtle divider between Pin and ⋯
+        fillRect(cr, {moreRect().x - 9, b.y + 20, 2, b.h - 40}, kRule);
+
+        drawActivePill(cr, moreRect(), menuOpen_);
+        centredText(cr, "···", {kSans, 8.5, 700, false, menuOpen_ ? uint8_t{255} : kInk}, moreRect());
+
+        drawExpandIcon(cr, expandRect(), kInk);
+        centredText(cr, "×", {kSans, 10.5, 400, false, kInk}, closeRect());
     }
-
-    // Right: Undo, Pin | ⋯, Expand, Close
-    drawUndoIcon(cr, undoRect(), canUndo() ? kInk : kRule);
-
-    drawActivePill(cr, pinRect(), pinArmed_);
-    drawPinIcon(cr, pinRect(), pinArmed_ ? 255 : kInk, currentPagePinned && !pinArmed_);
-
-    // Subtle divider between Pin and ⋯
-    fillRect(cr, {moreRect().x - 9, b.y + 20, 2, b.h - 40}, kRule);
-
-    drawActivePill(cr, moreRect(), menuOpen_);
-    centredText(cr, "···", {kSans, 8.5, 700, false, menuOpen_ ? uint8_t{255} : kInk}, moreRect());
-
-    drawExpandIcon(cr, expandRect(), kInk);
-    centredText(cr, "×", {kSans, 10.5, 400, false, kInk}, closeRect());
-
-    // Canvas background grid + vector strokes
-    cairo_save(cr);
-    cairo_rectangle(cr, c.x, c.y, c.w, c.h);
-    cairo_clip(cr);
 
     const ScribblePage& pg = currentPage();
-    if (pg.grid == ScribbleGrid::Dots) {
-        gray(cr, 200);
-        for (int y = c.y + 42; y < c.y + c.h - 16; y += 48) {
-            for (int x = c.x + 42; x < c.x + c.w - 16; x += 48) {
-                cairo_arc(cr, x, y, 2.2, 0, 2 * kPi);
-                cairo_fill(cr);
-            }
-        }
-    } else if (pg.grid == ScribbleGrid::Ruled) {
-        gray(cr, 222);
-        cairo_set_line_width(cr, 1.5);
-        for (int y = c.y + 64; y < c.y + c.h - 16; y += 64) {
-            cairo_move_to(cr, c.x + 36, y);
-            cairo_line_to(cr, c.x + c.w - 36, y);
-        }
-        cairo_stroke(cr);
-    }
+    // Canvas background grid + vector strokes (clipped to dirty rect for snappy partial redraws)
+    if (drawCanvas) {
+        cairo_save(cr);
+        cairo_rectangle(cr, c.x, c.y, c.w, c.h);
+        cairo_clip(cr);
 
-    auto drawSaved = [&](bool highlighters) {
-        for (const auto& st : pg.strokes) {
-            if ((st.tool == ScribbleTool::Highlighter) != highlighters) continue;
-            std::vector<Point> pts;
-            pts.reserve(st.pts.size());
-            for (const auto& pt : st.pts) pts.push_back(toPx(pt));
-            const double wPx = std::max(1.5, static_cast<double>(st.width) * c.w / 1000.0);
-            drawStrokePolyline(cr, pts, st.tool, st.color, wPx, color_);
+        double cx0 = c.x, cy0 = c.y, cx1 = c.x + c.w, cy1 = c.y + c.h;
+        cairo_clip_extents(cr, &cx0, &cy0, &cx1, &cy1);
+        fillRect(cr,
+                 {static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
+                  std::max(1, static_cast<int>(std::ceil(cx1 - cx0))),
+                  std::max(1, static_cast<int>(std::ceil(cy1 - cy0)))},
+                 255);
+
+        if (pg.grid == ScribbleGrid::Dots) {
+            gray(cr, 200);
+            const int xStart = c.x + 42 + std::max(0, static_cast<int>(std::floor((cx0 - 4 - (c.x + 42)) / 48.0))) * 48;
+            const int yStart = c.y + 42 + std::max(0, static_cast<int>(std::floor((cy0 - 4 - (c.y + 42)) / 48.0))) * 48;
+            const int xEnd = std::min(c.x + c.w - 16, static_cast<int>(std::ceil(cx1 + 4)));
+            const int yEnd = std::min(c.y + c.h - 16, static_cast<int>(std::ceil(cy1 + 4)));
+            for (int y = yStart; y < yEnd; y += 48) {
+                for (int x = xStart; x < xEnd; x += 48) {
+                    cairo_rectangle(cr, x - 2, y - 2, 4, 4);
+                }
+            }
+            cairo_fill(cr);
+        } else if (pg.grid == ScribbleGrid::Ruled) {
+            gray(cr, 222);
+            cairo_set_line_width(cr, 1.5);
+            const int yStart = c.y + 64 + std::max(0, static_cast<int>(std::floor((cy0 - 4 - (c.y + 64)) / 64.0))) * 64;
+            const int yEnd = std::min(c.y + c.h - 16, static_cast<int>(std::ceil(cy1 + 4)));
+            for (int y = yStart; y < yEnd; y += 64) {
+                cairo_move_to(cr, c.x + 36, y);
+                cairo_line_to(cr, c.x + c.w - 36, y);
+            }
+            cairo_stroke(cr);
         }
-    };
-    drawSaved(true);
-    drawSaved(false);
-    if (drawing_ && !livePts_.empty()) {
-        const ScribbleTool t = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
-                               : tool_ == Tool::Marker    ? ScribbleTool::Marker
-                                                          : ScribbleTool::Pen;
-        drawStrokePolyline(cr, livePts_, t, activeColor(), activeWidthPx(), color_);
+
+        const Rect clipR{static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
+                         std::max(1, static_cast<int>(std::ceil(cx1 - cx0))),
+                         std::max(1, static_cast<int>(std::ceil(cy1 - cy0)))};
+        auto drawSaved = [&](bool highlighters) {
+            for (const auto& st : pg.strokes) {
+                if ((st.tool == ScribbleTool::Highlighter) != highlighters) continue;
+                if (st.pts.empty()) continue;
+                const double wPx = std::max(1.5, static_cast<double>(st.width) * c.w / 1000.0);
+                const int pad = static_cast<int>(std::ceil(wPx / 2.0)) + 2;
+                int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+                std::vector<Point> pts;
+                pts.reserve(st.pts.size());
+                for (const auto& pt : st.pts) {
+                    const Point px = toPx(pt);
+                    minX = std::min(minX, px.x);
+                    minY = std::min(minY, px.y);
+                    maxX = std::max(maxX, px.x);
+                    maxY = std::max(maxY, px.y);
+                    pts.push_back(px);
+                }
+                if (maxX + pad < clipR.x || minX - pad > clipR.x + clipR.w || maxY + pad < clipR.y ||
+                    minY - pad > clipR.y + clipR.h)
+                    continue;
+                drawStrokePolyline(cr, pts, st.tool, st.color, wPx, color_);
+            }
+        };
+        drawSaved(true);
+        drawSaved(false);
+        if (drawing_ && !livePts_.empty()) {
+            const ScribbleTool t = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
+                                   : tool_ == Tool::Marker    ? ScribbleTool::Marker
+                                                              : ScribbleTool::Pen;
+            drawStrokePolyline(cr, livePts_, t, activeColor(), activeWidthPx(), color_);
+        }
+        cairo_restore(cr);
     }
-    cairo_restore(cr);
 
     // Colour & Thickness popover
     if (colourOpen_) {
@@ -867,21 +905,28 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
     }
 }
 
-void ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
+bool ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     const int deletedPage1Based = page_ + 1;
     deleteModalOpen_ = false;
     pendingSettleRect_ = {};
     pendingSettleColored_ = false;
     doc_.pages.erase(doc_.pages.begin() + page_);
     if (doc_.pages.empty()) {
+        // Deleting the last page removes the entire scratchpad instead of leaving a stuck empty page 1.
         doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), ScribbleGrid::Dots, {}});
         page_ = 0;
-    } else if (page_ >= static_cast<int>(doc_.pages.size())) {
+        dirtySave_ = false;
+        if (cb_.onPageDeleted) cb_.onPageDeleted(deletedPage1Based, adjustPins);
+        if (cb_.onDeletedAll) cb_.onDeletedAll();
+        return true;
+    }
+    if (page_ >= static_cast<int>(doc_.pages.size())) {
         page_ = static_cast<int>(doc_.pages.size()) - 1;
     }
     persist(true);
     if (cb_.onPageDeleted) cb_.onPageDeleted(deletedPage1Based, adjustPins);
     nav.redrawAll(Waveform::Quality);
+    return false;
 }
 
 bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
@@ -929,12 +974,10 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         const bool hasRefs = deleteOnThis_ > 0 || deleteAfter_ > 0;
         if (hasRefs) {
             if (deleteButtonRect(0).contains(g.pos)) {
-                finishDelete(true, nav);
-                return Result::Open;
+                return finishDelete(true, nav) ? Result::Closed : Result::Open;
             }
             if (deleteButtonRect(1).contains(g.pos)) {
-                finishDelete(false, nav);
-                return Result::Open;
+                return finishDelete(false, nav) ? Result::Closed : Result::Open;
             }
             if (deleteButtonRect(2).contains(g.pos) || !deleteModalRect().contains(g.pos)) {
                 deleteModalOpen_ = false;
@@ -943,8 +986,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             }
         } else {
             if (deleteButtonRect(0).contains(g.pos)) {
-                finishDelete(false, nav);
-                return Result::Open;
+                return finishDelete(false, nav) ? Result::Closed : Result::Open;
             }
             if (deleteButtonRect(1).contains(g.pos) || !deleteModalRect().contains(g.pos)) {
                 deleteModalOpen_ = false;

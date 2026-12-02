@@ -475,6 +475,10 @@ void SyncEngine::apply(const json& obj, SyncReport& rep) {
             break;
         }
         case ObjectKind::Attachment: {
+            if (auto pending = lib_.pendingAttachmentTrash(key)) {
+                if (version > pending->version) lib_.updateAttachmentTrashVersion(key, version);
+                break;  // keep hidden locally until our Trash PATCH finishes pushing
+            }
             AttachmentRecord incoming = parseAttachment(obj);
             incoming.lib = libId_;
             if (auto old = lib_.attachment(key)) {
@@ -612,6 +616,7 @@ int SyncEngine::conflictUnsynced(const std::string& attachmentKey, bool refetch)
 }
 
 void SyncEngine::removeKey(const std::string& key, SyncReport& rep) {
+    lib_.clearAttachmentTrash(key);
     if (auto a = lib_.annotation(key)) {
         if (a->deletedHere) {
             lib_.removeObject("annotation", key);  // deleted on both sides
@@ -688,6 +693,8 @@ SyncReport SyncEngine::push() {
         if (!rep.error) pushPluginChanges(rep);
         // Read marks of items a plugin has just created in Zotero.
         if (!rep.error && rep.pluginSent > 0 && !lib_.readMarks(libId_).empty()) pushReadMarks(rep);
+        // User-initiated attachment deletions (moved to Zotero Trash).
+        if (!rep.error) pushAttachmentTrashes(rep);
         // Scribbles.pdf scratchpad notebooks: create attachment if new, then upload vector PDF.
         if (!rep.error) pushScribbles(rep);
         // Reading positions, on their own: a refused one never holds annotations back.
@@ -712,7 +719,8 @@ int SyncEngine::pendingChanges() {
     for (const auto& a : lib_.pendingDeletions(libId_)) n += lib_.annotationEditable(a);  // as pushDeletions sends them
     for (const auto& a : lib_.dirtyAnnotations(libId_)) n += !a.conflict && !a.localOnly && lib_.annotationEditable(a);
     return n + static_cast<int>(sendablePositions().size() + lib_.readMarks(libId_).size() +
-                                lib_.pendingPluginChanges("", libId_).size() + lib_.dirtyScribbles(libId_).size());
+                                lib_.pendingPluginChanges("", libId_).size() + lib_.dirtyScribbles(libId_).size() +
+                                lib_.pendingAttachmentTrashes(libId_).size());
 }
 
 // Each mark adds the read tag to its item or takes it off, sending the item's whole tag list
@@ -1259,6 +1267,67 @@ bool SyncEngine::pushDeletions(SyncReport& rep, bool& preconditionFailed) {
         }
         lib_.setLibraryVersion(libId_, res->libraryVersion);  // our deletion was the only change since (else 412)
         tx.commit();
+    }
+    return true;
+}
+
+bool SyncEngine::pushAttachmentTrashes(SyncReport& rep) {
+    for (PendingAttachmentTrash t : lib_.pendingAttachmentTrashes(libId_)) {
+        if (t.version <= 0) {
+            lib_.clearAttachmentTrash(t.key);
+            continue;
+        }
+        bool done = false;
+        for (int attempt = 0; attempt < 2 && !done; ++attempt) {
+            UserError err;
+            auto res = api_.patchItem(t.key, {{"deleted", 1}}, t.version, &err);
+            if (!res) {
+                rep.error = err;
+                return false;
+            }
+            if (res->gone) {
+                lib_.clearAttachmentTrash(t.key);
+                done = true;
+                break;
+            }
+            if (res->preconditionFailed) {
+                if (attempt > 0) {
+                    rep.error = UserError{ErrorKind::Other, "Zotero kept changing while deleting the attachment.",
+                                          "HTTP 412 twice"};
+                    return false;
+                }
+                UserError fetchErr;
+                auto fetched = api_.fetch("items", {t.key}, &fetchErr);
+                if (!fetched) {
+                    rep.error = fetchErr;
+                    return false;
+                }
+                if (fetched->empty() || trashed((*fetched)[0])) {
+                    lib_.clearAttachmentTrash(t.key);
+                    done = true;
+                    break;
+                }
+                const int64_t freshVer = versionOf((*fetched)[0]);
+                if (freshVer <= 0) {
+                    lib_.clearAttachmentTrash(t.key);
+                    done = true;
+                    break;
+                }
+                t.version = freshVer;
+                lib_.updateAttachmentTrashVersion(t.key, freshVer);
+                continue;
+            }
+            if (!res->failed.empty()) {
+                log(LogLevel::Warn, "sync: trashing attachment %s refused: %s", t.key.c_str(),
+                    res->failed.begin()->second.c_str());
+                lib_.clearAttachmentTrash(t.key);
+                done = true;
+                break;
+            }
+            if (res->libraryVersion > 0) lib_.setLibraryVersion(libId_, res->libraryVersion);
+            lib_.clearAttachmentTrash(t.key);
+            done = true;
+        }
     }
     return true;
 }
