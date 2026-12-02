@@ -87,6 +87,7 @@ struct RenderWorker::Impl {
         // Found with the image (pre-rendered too), so posting a page asks the engine little.
         std::vector<LinkBox> links;
         Rect pageBox;
+        PageView pageView;
     };
 
     Factory make;
@@ -198,6 +199,7 @@ struct RenderWorker::Impl {
         e.highlights = engine->highlights(page, anns);
         e.links = engine->links(page);
         e.pageBox = engine->pageBox(page);
+        e.pageView = engine->pageView(page);
         Entry& kept = cache[page] = std::move(e);
         notePeak();
         return kept;
@@ -274,6 +276,7 @@ struct RenderWorker::Impl {
         ev.bookmarkPlaces = bookmarkPlaces;
         ev.links = e.links;
         ev.pageBox = e.pageBox;
+        ev.pageView = e.pageView;
         return ev;
     }
     void relaid(int page) {

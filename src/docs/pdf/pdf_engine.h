@@ -45,6 +45,7 @@ public:
     std::optional<InkPlacement> areaPosition(int page, Rect r) override;
     std::optional<InkPlacement> notePosition(int page, Point at) override;
     Rect pageBox(int page) override;
+    PageView pageView(int page) override;
     int pageOfAnnotation(const AnnotationRecord&) override;
     std::string zoteroPosition(int page) override;
     int pageOfZoteroPosition(const std::string& json) override;

@@ -308,6 +308,29 @@ int PdfEngine::viewAt(int pdfPage, float x, float y) {
 
 bool PdfEngine::fit(int page, double& scale, double& dx, double& dy) {
     if (!doc_) return false;
+    if (layout_.hasZoom()) {
+        fz_rect r = fz_empty_rect;
+        bool ok = true;
+        fz_page* p = nullptr;
+        fz_var(p);
+        fz_try(ctx_) {
+            p = fz_load_page(ctx_, doc_, src(page));
+            r = fz_bound_page(ctx_, p);
+        }
+        fz_always(ctx_) { fz_drop_page(ctx_, p); }
+        fz_catch(ctx_) { ok = false; }
+        if (!ok || r.x1 <= r.x0 || r.y1 <= r.y0) return false;
+        const float pw = r.x1 - r.x0, ph = r.y1 - r.y0;
+        const float zx0 = r.x0 + std::clamp(layout_.zoomX0, 0.0f, 1.0f) * pw;
+        const float zy0 = r.y0 + std::clamp(layout_.zoomY0, 0.0f, 1.0f) * ph;
+        const float zx1 = r.x0 + std::clamp(layout_.zoomX1, 0.0f, 1.0f) * pw;
+        const float zy1 = r.y0 + std::clamp(layout_.zoomY1, 0.0f, 1.0f) * ph;
+        const double w = std::max(1.0f, zx1 - zx0), h = std::max(1.0f, zy1 - zy0);
+        scale = std::min(layout_.width / w, layout_.height / h);
+        dx = (layout_.width - w * scale) / 2 - zx0 * scale;
+        dy = (layout_.height - h * scale) / 2 - zy0 * scale;
+        return true;
+    }
     if (columnsOn()) {  // the view's area, its width across the page area
         const Area v = viewRect(page);
         scale = layout_.width / static_cast<double>(v.x1 - v.x0);
@@ -1130,6 +1153,27 @@ Rect PdfEngine::pageBox(int page) {
     const int x0 = static_cast<int>(std::ceil(b.x0 * scale + dx)), y0 = static_cast<int>(std::ceil(b.y0 * scale + dy));
     const int x1 = static_cast<int>(std::floor(b.x1 * scale + dx)), y1 = static_cast<int>(std::floor(b.y1 * scale + dy));
     return Rect{x0, y0, x1 - x0, y1 - y0}.intersected({0, 0, layout_.width, layout_.height});
+}
+
+PageView PdfEngine::pageView(int page) {
+    PageView v;
+    if (!doc_ || !fit(page, v.scale, v.dx, v.dy)) return {};
+    fz_rect b = fz_empty_rect;
+    fz_page* p = nullptr;
+    fz_var(p);
+    bool ok = true;
+    fz_try(ctx_) {
+        p = fz_load_page(ctx_, doc_, src(page));
+        b = fz_bound_page(ctx_, p);
+    }
+    fz_always(ctx_) { fz_drop_page(ctx_, p); }
+    fz_catch(ctx_) { ok = false; }
+    if (!ok || b.x1 <= b.x0 || b.y1 <= b.y0) return {};
+    v.x0 = b.x0;
+    v.y0 = b.y0;
+    v.w = b.x1 - b.x0;
+    v.h = b.y1 - b.y0;
+    return v;
 }
 
 // A rectangle in device pixels -> PDF user space, as a Zotero image annotation. The sort index is

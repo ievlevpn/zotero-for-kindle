@@ -47,6 +47,7 @@ void notesIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 void displayIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 void lightIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 void areaIcon(cairo_t* cr, double cx, double cy, uint8_t g);
+void zoomAreaIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 void stickyNoteIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 void saveIcon(cairo_t* cr, double cx, double cy, uint8_t g);
 // The generated covers' painters (widgets.h, drawCover, picks one and its sizes). A book's: `fill`,

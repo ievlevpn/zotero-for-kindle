@@ -113,7 +113,7 @@ TEST_CASE("reader menus: Light sets the frontlight; Sync refreshes the book's an
     const Rect l = ReaderMenus::lightSliderRect();
     rig.reader->onGesture(tapAt({l.x + l.w, l.y + l.h / 2}), rig.nav);
     CHECK(rig.lipc.sets.back() == "com.lab126.powerd flIntensity 24");
-    rig.reader->onGesture(tapAt(ReaderMenus::buttonRect(4).center()), rig.nav);  // Sync
+    rig.reader->onGesture(tapAt(ReaderMenus::syncIconRect().center()), rig.nav);  // Sync
     REQUIRE(rig.nav.syncFake.opened.size() == 1);
     CHECK(rig.nav.syncFake.opened[0] == "IT000003/EP000003");
     rig.reader->onGesture(tapAt(ReaderMenus::backRect().center()), rig.nav);
@@ -177,7 +177,7 @@ TEST_CASE("reader menus fix: Sync's \"Syncing…\" ends when the book's sync fai
     // Audit B8: only AnnotationsReady ended it, and a failed download never sends one.
     Rig rig;
     rig.openMenus();
-    rig.reader->onGesture(tapAt(ReaderMenus::buttonRect(4).center()), rig.nav);  // Sync
+    rig.reader->onGesture(tapAt(ReaderMenus::syncIconRect().center()), rig.nav);  // Sync
     REQUIRE(rig.reader->menus()->syncing());
     SyncEvent failed;
     failed.kind = SyncEvent::Kind::DownloadFinished;
@@ -190,7 +190,7 @@ TEST_CASE("reader menus fix: Sync's \"Syncing…\" ends when the book's sync fai
     CHECK(rig.nav.toasts.back() == "No Wi-Fi.");
 
     // The annotations' pull failing: also said.
-    rig.reader->onGesture(tapAt(ReaderMenus::buttonRect(4).center()), rig.nav);
+    rig.reader->onGesture(tapAt(ReaderMenus::syncIconRect().center()), rig.nav);
     REQUIRE(rig.reader->menus()->syncing());
     SyncEvent ready;
     ready.kind = SyncEvent::Kind::AnnotationsReady;
@@ -201,7 +201,7 @@ TEST_CASE("reader menus fix: Sync's \"Syncing…\" ends when the book's sync fai
     CHECK(rig.nav.toasts.back() == "Zotero can't be reached.");
 
     // Another book's answer leaves it.
-    rig.reader->onGesture(tapAt(ReaderMenus::buttonRect(4).center()), rig.nav);
+    rig.reader->onGesture(tapAt(ReaderMenus::syncIconRect().center()), rig.nav);
     failed.attachmentKey = "EP000004";
     rig.reader->onSyncEvent(failed, rig.nav);
     CHECK(rig.reader->menus()->syncing());
@@ -251,7 +251,7 @@ TEST_CASE("reader menus fix: Sync's \"Syncing…\" ends when Zotero asks to wait
     // RateLimited error on AnnotationsReady (a file still to fetch: on DownloadFinished).
     Rig rig;
     rig.openMenus();
-    rig.reader->onGesture(tapAt(ReaderMenus::buttonRect(4).center()), rig.nav);  // Sync
+    rig.reader->onGesture(tapAt(ReaderMenus::syncIconRect().center()), rig.nav);  // Sync
     REQUIRE(rig.reader->menus()->syncing());
     SyncEvent waiting;  // a rate-limit notice while the file waits: still syncing
     waiting.kind = SyncEvent::Kind::DownloadProgress;
@@ -296,4 +296,89 @@ TEST_CASE("reader menus fix: a corner tap during a re-layout doesn't bookmark wh
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     CHECK(rig.lib.bookmarks("EP000003").empty());
+}
+
+TEST_CASE("reader menus: Zoom area lets user drag a box, pan in 4 directions, and tap Back to full page") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord item;
+    item.key = "PDFITM01";
+    item.itemType = "journalArticle";
+    item.title = "Zoomable Paper";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "PDFATT01";
+    att.parentKey = "PDFITM01";
+    att.contentType = "application/pdf";
+    att.filename = "paper.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    auto row = lib.rowFor("PDFITM01");
+    REQUIRE(row);
+
+    FakeNav nav(lib);
+    auto reader = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 5;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+
+    // Open menus and tap "Zoom area" (replaces Sync in bottom bar; Sync moved to top bar next to Contents).
+    reader->onGesture(tapAt({600, 700}), nav);
+    REQUIRE(reader->menusOpen());
+    CHECK(reader->menus()->buttonCount() == 7);
+    reader->onGesture(tapAt(ReaderMenus::zoomAreaRect().center()), nav);
+    CHECK_FALSE(reader->menusOpen());
+    CHECK(reader->zoomArmed());
+    CHECK(reader->dragsAtOnce());
+
+    // Drag a box across the top-left quadrant -> zooms in.
+    const Point from{100, 100}, to{500, 600};
+    reader->onGesture(Gesture{GestureType::DragStart, from, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragMove, to, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragEnd, to, from}, nav);
+    CHECK_FALSE(reader->zoomArmed());
+    REQUIRE(reader->isZoomed());
+    const Layout z0 = reader->layout();
+    CHECK(z0.zoomX1 - z0.zoomX0 < 0.6f);
+    CHECK(z0.zoomY1 - z0.zoomY0 < 0.6f);
+
+    // Wait for zoomed render to land.
+    for (int i = 0; i < 40; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    CHECK(reader->page() == 0);
+
+    // Swipe Left pans right; Swipe Up pans down; Swipe Right pans left; Swipe Down pans up — stays on page 0!
+    reader->onGesture(Gesture{GestureType::Swipe, {800, 600}, {300, 600}, Direction::Left}, nav);
+    CHECK(reader->layout().zoomX0 > z0.zoomX0);
+    CHECK(reader->page() == 0);
+
+    const float afterLeftX0 = reader->layout().zoomX0;
+    reader->onGesture(Gesture{GestureType::Swipe, {600, 900}, {600, 300}, Direction::Up}, nav);
+    CHECK(reader->layout().zoomY0 > z0.zoomY0);
+    CHECK(reader->layout().zoomX0 == doctest::Approx(afterLeftX0));
+
+    const float afterUpY0 = reader->layout().zoomY0;
+    reader->onGesture(Gesture{GestureType::Swipe, {300, 600}, {800, 600}, Direction::Right}, nav);
+    CHECK(reader->layout().zoomX0 < afterLeftX0);
+
+    reader->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Down}, nav);
+    CHECK(reader->layout().zoomY0 < afterUpY0);
+
+    // Tap "‹ Back to full page" pill -> exits zoom cleanly.
+    reader->onGesture(tapAt(ReaderScreen::zoomResetRect().center()), nav);
+    CHECK_FALSE(reader->isZoomed());
 }

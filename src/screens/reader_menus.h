@@ -34,7 +34,9 @@ public:
     static Rect panelRect();
     static Rect backRect();
     static Rect searchRect();
+    static Rect syncIconRect();
     static Rect contentsIconRect();
+    static Rect zoomAreaRect();  // PDF: "Zoom area", the fifth cell
     static Rect markAreaRect();  // PDF: "Mark area", the sixth cell
     static Rect addNoteRect();   // PDF: "Add note", the seventh
     static Rect sliderRect();
@@ -46,9 +48,9 @@ public:
         return !picker_ && (sliderHitRect().contains(at) || (lightOpen_ && lightSliderRect().contains(at)));
     }
     static constexpr int kDragFrameMs = 100;  // the slider redraws at most ~10 times a second
-    // 0 Contents, 1 Notes, 2 Display, 3 Light, 4 Sync, 5 Mark area, 6 Add note (PDF), 7 Save (Preview), of `count`.
-    static Rect buttonRect(int i, int count = 5);
-    int buttonCount() const;  // 7 on a PDF (Mark area, Add note), else 5; 3 in a preview (4 with Save)
+    // 0 Contents, 1 Notes, 2 Display, 3 Light, 4 Zoom area (PDF), 5 Mark area (PDF), 6 Add note (PDF), 7 Save (Preview).
+    static Rect buttonRect(int i, int count = 4);
+    int buttonCount() const;  // 7 on a PDF (Zoom area, Mark area, Add note), else 4; 3 in a preview (4 with Save)
     // The cells shown, in order, by the numbers above (a preview: Contents, Display, Light[, Save]).
     std::vector<int> buttonKinds() const;
     Rect cell(int kind) const;  // where that one is, empty if not shown

@@ -26,7 +26,7 @@ namespace {
 int W() { return metrics().width; }
 int H() { return metrics().height; }
 constexpr int kTopH = 140, kPanelH = 380, kLightH = 170;
-const char* kButtons[] = {"Contents", "Notes", "Display", "Light", "Sync", "Mark area", "Add note", "Save"};
+const char* kButtons[] = {"Contents", "Notes", "Display", "Light", "Zoom area", "Mark area", "Add note", "Save"};
 constexpr int kMaxLight = 24;  // com.lab126.powerd flIntensity range on the PW5
 constexpr int kDisplayH = 580;
 constexpr int kColorRowH = 110;  // Color, below Orientation, on color panels
@@ -39,8 +39,10 @@ constexpr double kMinSize = 7, kMaxSize = 16, kSizeStep = 0.5;
 Rect ReaderMenus::topBarRect() { return {0, 0, W(), kTopH}; }
 Rect ReaderMenus::panelRect() { return {0, H() - kPanelH, W(), kPanelH}; }
 Rect ReaderMenus::backRect() { return {0, 0, 320, kTopH}; }
-Rect ReaderMenus::searchRect() { return {W() - kMargin - 190, 30, 80, 80}; }
+Rect ReaderMenus::searchRect() { return {W() - kMargin - 280, 30, 80, 80}; }
+Rect ReaderMenus::syncIconRect() { return {W() - kMargin - 185, 30, 80, 80}; }
 Rect ReaderMenus::contentsIconRect() { return {W() - kMargin - 90, 30, 90, 80}; }
+Rect ReaderMenus::zoomAreaRect() { return buttonRect(4, 7); }
 Rect ReaderMenus::markAreaRect() { return buttonRect(5, 7); }
 Rect ReaderMenus::addNoteRect() { return buttonRect(6, 7); }
 Rect ReaderMenus::sliderRect() { return {kMargin, H() - kPanelH + 100, W() - 2 * kMargin, 70}; }
@@ -60,7 +62,7 @@ Rect ReaderMenus::buttonRect(int i, int count) {
 int ReaderMenus::buttonCount() const { return static_cast<int>(buttonKinds().size()); }
 std::vector<int> ReaderMenus::buttonKinds() const {
     if (reader_.preview()) return reader_.previewCanSave() ? std::vector<int>{0, 2, 3, 7} : std::vector<int>{0, 2, 3};
-    return reader_.type() == DocType::Pdf ? std::vector<int>{0, 1, 2, 3, 4, 5, 6} : std::vector<int>{0, 1, 2, 3, 4};
+    return reader_.type() == DocType::Pdf ? std::vector<int>{0, 1, 2, 3, 4, 5, 6} : std::vector<int>{0, 1, 2, 3};
 }
 Rect ReaderMenus::cell(int kind) const {
     const auto kinds = buttonKinds();
@@ -466,6 +468,7 @@ void ReaderMenus::onSyncEvent(const SyncEvent& e, Nav& nav) {
     if (syncing_ && e.error) nav.toast(e.error->message);  // asked for: said why it didn't happen
     syncing_ = false;
     notes_ = nav.library().annotationsFor(reader_.row().attachmentKey).size();
+    nav.damage(topBarRect(), Waveform::Ui);
     nav.damage(panelRect(), Waveform::Ui);
 }
 
@@ -587,9 +590,16 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         nav.push(std::make_unique<BookSearchScreen>(reader_));
         return;
     }
+    if (!reader_.preview() && syncIconRect().contains(g.pos)) {
+        syncing_ = true;
+        nav.sync().openBook(reader_.row().key, reader_.row().attachmentKey);
+        nav.damage(topBarRect(), Waveform::Ui);
+        return;
+    }
     if (contentsIconRect().contains(g.pos) || cell(0).contains(g.pos)) return openContents(nav);
+    if (cell(4).contains(g.pos)) return reader_.zoomArea(nav);  // closes us
     if (cell(5).contains(g.pos)) return reader_.markArea(nav);  // closes us
-    if (cell(6).contains(g.pos)) return reader_.addNote(nav);    // closes us
+    if (cell(6).contains(g.pos)) return reader_.addNote(nav);   // closes us
     if (cell(1).contains(g.pos)) return openNotes(nav);
     // Opening or closing Display or Light moves the frame between their cells: both are redrawn
     // with the panel, or the frame would show only at the next repaint of the row (a Sync tap).
@@ -612,12 +622,6 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         }
         nav.damage(lightPanelRect(), lightOpen_ ? Waveform::Ui : Waveform::Quality);
         frames();
-        return;
-    }
-    if (cell(4).contains(g.pos)) {
-        syncing_ = true;
-        nav.sync().openBook(reader_.row().key, reader_.row().attachmentKey);
-        nav.damage(panelRect(), Waveform::Ui);
         return;
     }
     if (cell(7).contains(g.pos)) {
@@ -662,10 +666,20 @@ void ReaderMenus::draw(Canvas& canvas) {
         fillRect(cr, b, 235);
         centredText(cr, "Preview", badge, {b.x + 18, b.y, b.w - 36, b.h});
     } else {
-        centredText(cr, title, {kSerif, 9, 700}, {320, 30, W() - 320 - 260, 90});
+        centredText(cr, title, {kSerif, 9, 700}, {320, 30, W() - 320 - 350, 90});
     }
     const Rect sr = searchRect();
     searchIcon(cr, sr.x + sr.w / 2.0 - 4, sr.y + sr.h / 2.0 - 4, kInk);
+    if (!reader_.preview()) {
+        const Rect sy = syncIconRect();
+        if (syncing_) {
+            gray(cr, kSecondary);
+            cairo_set_line_width(cr, 2.5);
+            roundedRect(cr, sy.x + 6, sy.y + 6, sy.w - 12, sy.h - 12, 14);
+            cairo_stroke(cr);
+        }
+        syncIcon(cr, sy.x + sy.w / 2.0, sy.y + sy.h / 2.0, syncing_ ? kSecondary : kInk);
+    }
     const Rect ci = contentsIconRect();
     for (int i = 0; i < 3; ++i) fillRect(cr, {ci.x + 18, ci.y + 22 + i * 16, ci.w - 36, 5}, kInk);
 
@@ -699,14 +713,13 @@ void ReaderMenus::draw(Canvas& canvas) {
     cairo_arc(cr, s.x + f * s.w, s.y + s.h / 2.0, 18, 0, 2 * M_PI);
     cairo_fill(cr);
     using Icon = void (*)(cairo_t*, double, double, uint8_t);
-    const Icon icons[] = {contentsIcon, notesIcon, displayIcon, lightIcon, syncIcon, areaIcon, stickyNoteIcon, saveIcon};
+    const Icon icons[] = {contentsIcon, notesIcon, displayIcon, lightIcon, zoomAreaIcon, areaIcon, stickyNoteIcon, saveIcon};
     const auto kinds = buttonKinds();
     const int n = static_cast<int>(kinds.size());
     for (int slot = 0; slot < n; ++slot) {
         const int i = kinds[static_cast<size_t>(slot)];
         std::string label = kButtons[i];
         if (i == 1) label = notesLabel();
-        if (i == 4 && syncing_) label = "Syncing…";
         if (i == 7 && !reader_.previewAnnotations().empty())
             label = "Save (" + std::to_string(reader_.previewAnnotations().size()) + ")";
         const Rect r = buttonRect(slot, n);

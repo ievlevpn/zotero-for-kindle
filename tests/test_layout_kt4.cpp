@@ -168,8 +168,10 @@ TEST_CASE("kt4 layout: Setup's fields and Connect fit") {
 TEST_CASE("kt4 layout: the reader's menus and panels fit") {
     ScopedMetrics s(kKt4);
     CHECK(inside(ReaderMenus::topBarRect(), kKt4.height));
+    CHECK(inside(ReaderMenus::syncIconRect(), kKt4.height));
     CHECK(inside(ReaderMenus::panelRect(), kKt4.height));
-    for (int i = 0; i < 5; ++i) CHECK(inside(ReaderMenus::buttonRect(i), kKt4.height));
+    for (int i = 0; i < 4; ++i) CHECK(inside(ReaderMenus::buttonRect(i), kKt4.height));
+    for (int i = 0; i < 7; ++i) CHECK(inside(ReaderMenus::buttonRect(i, 7), kKt4.height));
     CHECK(inside(ReaderMenus::displayPanelRect(), kKt4.height));
     CHECK(inside(ReaderMenus::lightPanelRect(), kKt4.height));
     CHECK(ReaderMenus::displayPanelRect().y >= ReaderMenus::topBarRect().y + ReaderMenus::topBarRect().h);

@@ -338,6 +338,21 @@ void areaIcon(cairo_t* cr, double cx, double cy, uint8_t g) {
     cairo_restore(cr);
 }
 
+void zoomAreaIcon(cairo_t* cr, double cx, double cy, uint8_t g) {
+    cairo_save(cr);
+    iconPen(cr, g);
+    const double lx = cx - 4, ly = cy - 4, r = 14;
+    cairo_arc(cr, lx, ly, r, 0, 2 * M_PI);
+    cairo_move_to(cr, lx + r * 0.72, ly + r * 0.72);
+    cairo_line_to(cr, cx + kIconR - 1, cy + kIconR - 1);
+    cairo_move_to(cr, lx - 6, ly);
+    cairo_line_to(cr, lx + 6, ly);
+    cairo_move_to(cr, lx, ly - 6);
+    cairo_line_to(cr, lx, ly + 6);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
 void stickyNoteIcon(cairo_t* cr, double cx, double cy, uint8_t g) {
     cairo_save(cr);
     iconPen(cr, g);

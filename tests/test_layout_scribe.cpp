@@ -220,7 +220,8 @@ TEST_CASE("scribe reader: the menus panel and Display panel sit on the bottom ed
     CHECK(ReaderMenus::displayPanelRect().y + ReaderMenus::displayPanelRect().h == ReaderMenus::panelRect().y);
     CHECK(ReaderMenus::lightPanelRect().y + ReaderMenus::lightPanelRect().h == ReaderMenus::panelRect().y);
     CHECK(ReaderMenus::topBarRect().w == 1860);
-    CHECK(ReaderMenus::buttonRect(4).x + ReaderMenus::buttonRect(4).w > 1236);
+    CHECK(ReaderMenus::buttonRect(3).x + ReaderMenus::buttonRect(3).w > 1236);
+    CHECK(ReaderMenus::buttonRect(6, 7).x + ReaderMenus::buttonRect(6, 7).w > 1236);
 }
 
 TEST_CASE("scribe reader: a highlight is tapped where it is drawn; the right edge turns the page") {

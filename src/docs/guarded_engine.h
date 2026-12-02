@@ -76,6 +76,7 @@ public:
         return guard([&] { return e_->inkPosition(page, paths, w); }, std::optional<InkPlacement>{});
     }
     Rect pageBox(int page) override { return guard([&] { return e_->pageBox(page); }, Rect{}); }
+    PageView pageView(int page) override { return guard([&] { return e_->pageView(page); }, PageView{}); }
     std::optional<InkPlacement> areaPosition(int page, Rect r) override {
         return guard([&] { return e_->areaPosition(page, r); }, std::optional<InkPlacement>{});
     }

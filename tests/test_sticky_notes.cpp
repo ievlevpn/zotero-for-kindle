@@ -250,7 +250,7 @@ TEST_CASE("sticky note: not offered in an EPUB") {
     Rig rig(DocType::Epub);
     rig.tap({618, 700});
     REQUIRE(rig.reader->menusOpen());
-    CHECK(rig.reader->menus()->buttonCount() == 5);
+    CHECK(rig.reader->menus()->buttonCount() == 4);
     rig.reader->addNote(rig.nav);
     CHECK_FALSE(rig.reader->noteArmed());
     FakeEngine plain;

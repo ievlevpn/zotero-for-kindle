@@ -76,8 +76,20 @@ struct Layout {
     bool trimMargins = false;  // PDF: crop the page's white border so the text is larger
     bool columnView = false;   // PDF: one column at a time, fitted to the width, in slices
     int pdfContrast = 0;       // PDF: e-ink darkening (0 Off, 1 Light, 2 Medium, 3 Dark; Reader sets from settings)
+    // PDF: ephemeral zoomed viewport in normalized page space [0..1] (inactive when zoomX1 <= zoomX0).
+    float zoomX0 = 0, zoomY0 = 0, zoomX1 = 0, zoomY1 = 0;
+    bool hasZoom() const { return zoomX1 > zoomX0 && zoomY1 > zoomY0; }
+    void clearZoom() { zoomX0 = zoomY0 = zoomX1 = zoomY1 = 0; }
     int columns = 1;        // EPUB: 2 in landscape (pages are then spreads of two)
     bool operator==(const Layout&) const = default;
+};
+
+// How a rendered PDF page maps into pageArea() (screenPx = pdfPt * scale + d), plus full PDF page bounds.
+struct PageView {
+    double scale = 0, dx = 0, dy = 0;
+    float x0 = 0, y0 = 0, w = 0, h = 0;
+    bool valid() const { return scale > 0 && w > 0 && h > 0; }
+    bool operator==(const PageView&) const = default;
 };
 
 // Margins as a share of the page width, so they suit every screen: 40, 60, 100 px on the PW5
@@ -202,6 +214,8 @@ public:
     // Where the page itself is drawn on the page area (a PDF page fitted with white around it);
     // empty: all of it.
     virtual Rect pageBox(int /*page*/) { return {}; }
+    // Current PDF-to-screen transform for `page` (for Zoom to area coordinate conversion).
+    virtual PageView pageView(int /*page*/) { return {}; }
     // A rectangle drawn on `page` (device pixels) as a Zotero image annotation: {pageIndex, rects:
     // [[x1, y1, x2, y2]]} in PDF points, as highlights; nullopt where the format has none (EPUB).
     virtual std::optional<InkPlacement> areaPosition(int /*page*/, Rect /*r*/) { return std::nullopt; }

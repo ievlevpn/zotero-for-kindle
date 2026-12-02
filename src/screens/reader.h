@@ -171,7 +171,12 @@ public:
     std::optional<Rect> drawnArea() const;  // the rectangle under the finger, while drawn
     bool areaArmed() const { return areaArmed_; }  // "Mark an area": waiting for the drag
     void markArea(Nav&);                           // the menus' "Mark an area" (closes them)
-    bool dragsAtOnce() const override { return areaArmed_; }
+    bool zoomArmed() const { return zoomArmed_; }  // "Zoom area": waiting for the drag
+    void zoomArea(Nav&);                           // the menus' "Zoom area" (closes them)
+    bool isZoomed() const { return layout_.hasZoom(); }
+    void resetZoom(Nav&);
+    static Rect zoomResetRect();  // floating "‹ Back to full page" pill while zoomed in
+    bool dragsAtOnce() const override { return areaArmed_ || zoomArmed_; }
     bool dragsAtOnceFrom(Point at) const override;  // also the menus' page slider: dragged, not swiped
     bool fastPartsApart() const override { return areaDrawing_; }
     bool flashesItself() const override { return true; }  // every flashEvery_ turns, as set
@@ -423,12 +428,18 @@ private:
     bool placingAgain_ = false;
     std::optional<PositionQuestion> question_;
     int twoColumnsSetting_ = -1;  // AppSettings::twoColumns
-    // Areas.
-    bool areaArmed_ = false, areaDrawing_ = false;
-    bool areaPen_ = false;  // drawn with the pen (its side button or Mark an area)
+    // Areas & Zoom to area.
+    bool areaArmed_ = false, zoomArmed_ = false, areaDrawing_ = false;
+    bool areaPen_ = false;  // drawn with the pen (its side button, Mark area, or Zoom area)
     Point areaFrom_, areaTo_;
     Point selLast_;
-    Rect pageBox_;  // where the page is drawn (an area stays on it); empty: the whole page area  // the finger's last place while a long press waits to learn if it is on text
+    Rect pageBox_;      // where the page is drawn (an area stays on it); empty: the whole page area
+    PageView pageView_; // current PDF-to-screen transform for Zoom to area
+    bool zoomResetShown() const;
+    void applyZoom(float x0, float y0, float x1, float y1, Nav&);
+    void zoomToScreenRect(Rect r, Nav&);
+    void panZoom(Direction dir, Nav&);
+    void clearZoomForNavigation();
     int64_t areaDownMs_ = 0;
     struct SentArea {
         int page = -1;

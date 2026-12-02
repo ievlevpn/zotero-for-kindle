@@ -44,6 +44,7 @@ struct RenderEvent {
     uint64_t layoutId = 0;  // Page: the setLayout it is laid out in (0: the one open() gave)
     std::vector<LinkBox> links;      // Page: the page's links
     Rect pageBox;                    // Page: where the page itself is drawn (empty: all of it)
+    PageView pageView;               // Page: PDF-to-screen transform for Zoom to area
     std::optional<LinkInfo> link;    // Link: what the asked-for link is (nullopt: nothing to follow)
     std::string zoteroPosition;      // Page: this page in Zotero's terms (lastPageIndex), "" if none
                                      // Placed: page (-1 if it can't be placed), chapter, progress

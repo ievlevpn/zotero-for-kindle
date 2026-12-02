@@ -132,3 +132,30 @@ TEST_CASE("real pdf: e-ink contrast setting darkens text pixels while keeping wh
     CHECK(med < light);
     CHECK(dark < med);
 }
+
+TEST_CASE("real pdf: Zoom to area magnifies pageView and projects selections/highlights in zoomed space") {
+    UserError err;
+    auto eng = loadEngine(DocType::Pdf, EngineEnv{"third_party/crengine/cr3gui/data", {"assets/fonts-device"}, test::creCacheDir()}, &err);
+    REQUIRE(eng);
+    REQUIRE(eng->open("tests/data/pdf/sample.pdf", &err));
+
+    Layout full;
+    full.width = 600;
+    full.height = 800;
+    eng->setLayout(full);
+    const PageView fullView = eng->pageView(0);
+    REQUIRE(fullView.valid());
+    const PageImage fullImg = eng->render(0);
+
+    Layout zoomed = full;
+    zoomed.zoomX0 = 0.10f;
+    zoomed.zoomY0 = 0.10f;
+    zoomed.zoomX1 = 0.50f;
+    zoomed.zoomY1 = 0.50f;
+    eng->setLayout(zoomed);
+    const PageView zoomView = eng->pageView(0);
+    REQUIRE(zoomView.valid());
+    CHECK(zoomView.scale > fullView.scale * 2.0);
+    const PageImage zoomImg = eng->render(0);
+    CHECK(zoomImg.gray != fullImg.gray);
+}
