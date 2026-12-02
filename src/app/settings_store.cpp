@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <vector>
 
 namespace zk {
@@ -31,6 +32,8 @@ AppSettings loadSettings(Library& lib, const DeviceSettings& dev) {
     s.syncIntervalMinutes = intValue(dev, "syncIntervalMinutes", s.syncIntervalMinutes);
     s.flashEvery = intValue(dev, "flashEvery", s.flashEvery);
     s.twoColumns = intValue(dev, "twoColumns", s.twoColumns);
+    s.pdfContrast = std::clamp(intValue(dev, "pdfContrast", s.pdfContrast), 0, 3);
+    s.uiScale = std::clamp(intValue(dev, "uiScale", s.uiScale), 0, 3);
     if (const auto v = dev.get("landscapeReading")) s.landscapeReading = *v == "1";
     if (const auto v = dev.get("colorScreen")) s.colorScreen = *v != "0";
     auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
@@ -45,6 +48,8 @@ void saveSettings(Library& lib, DeviceSettings& dev, const AppSettings& s) {
     dev.set("twoColumns", std::to_string(s.twoColumns));
     // Written once it differs from the default (a gray Kindle's device.json stays as it was).
     if (!s.colorScreen || dev.get("colorScreen")) dev.set("colorScreen", s.colorScreen ? "1" : "0");
+    if (s.pdfContrast != 2 || dev.get("pdfContrast")) dev.set("pdfContrast", std::to_string(std::clamp(s.pdfContrast, 0, 3)));
+    if (s.uiScale != 0 || dev.get("uiScale")) dev.set("uiScale", std::to_string(std::clamp(s.uiScale, 0, 3)));
     // Other keys of the account's JSON (a device key left from before the split included) stay as they are.
     auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
     if (!j.is_object()) j = nlohmann::json::object();

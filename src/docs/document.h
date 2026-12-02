@@ -75,6 +75,7 @@ struct Layout {
     int marginLevel = 1;    // 0 Narrow, 1 Normal, 2 Wide, 3 Extra wide (EPUB)
     bool trimMargins = false;  // PDF: crop the page's white border so the text is larger
     bool columnView = false;   // PDF: one column at a time, fitted to the width, in slices
+    int pdfContrast = 0;       // PDF: e-ink darkening (0 Off, 1 Light, 2 Medium, 3 Dark; Reader sets from settings)
     int columns = 1;        // EPUB: 2 in landscape (pages are then spreads of two)
     bool operator==(const Layout&) const = default;
 };

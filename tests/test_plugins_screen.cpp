@@ -229,14 +229,16 @@ TEST_CASE("plugins: a plugin the app turned off says so; the Settings row counts
     CHECK_FALSE(r.status("tired")->stopped);
     CHECK(pluginsSummary(r.host.get()) == "3 on");
 
-    // The Settings row: the summary, and a tap opens the list.
+    // The Settings row (App tab): the summary, and a tap opens the list.
     SettingsScreen settings(Config{}, [](Nav&) {}, nullptr, nullptr, nullptr, r.fn());
     settings.onShow(r.nav);
+    settings.onGesture(tapAt(settings.tabRect(2).center()), r.nav);
     CHECK(settings.pluginsLine() == "3 on");
     settings.onGesture(tapAt(settings.pluginsRect().center()), r.nav);
     r.pushed<PluginsScreen>(1);
     SettingsScreen none(Config{}, [](Nav&) {});
     none.onShow(r.nav);
+    none.onGesture(tapAt(none.tabRect(2).center()), r.nav);
     CHECK(none.pluginsLine() == "Not available");
     none.onGesture(tapAt(none.pluginsRect().center()), r.nav);
     CHECK(r.nav.pushed.size() == 2);

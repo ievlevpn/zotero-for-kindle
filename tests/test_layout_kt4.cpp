@@ -128,14 +128,17 @@ TEST_CASE("kt4 layout: Settings fits, down to the update button") {
     CHECK(inside(settings.readTagRect(), kKt4.height));
     CHECK(inside(settings.flashMinusRect(), kKt4.height));
     CHECK(inside(settings.flashPlusRect(), kKt4.height));
+    for (int i = 0; i < 4; ++i) CHECK(inside(settings.uiScaleRect(i), kKt4.height));
+    for (int i = 0; i < 4; ++i) CHECK(inside(settings.pdfContrastRect(i), kKt4.height));
     CHECK(inside(settings.updateRect(), kKt4.height));
     CHECK(inside(settings.aboutTextRect(), kKt4.height));
     CHECK(inside(settings.pluginsRect(), kKt4.height));
-    // Rows don't overlap: each ends above the next one's rule.
-    const Rect flash = settings.flashPlusRect(), plugins = settings.pluginsRect();
-    CHECK(settings.removeRect().y + settings.removeRect().h < flash.y);
-    CHECK(flash.y + flash.h < plugins.y);
-    CHECK(plugins.y + plugins.h <= settings.updateRect().y);
+    // Rows within each tab don't overlap.
+    CHECK(settings.intervalRect(0).y + settings.intervalRect(0).h < settings.toggleRect().y);
+    CHECK(settings.toggleRect().y + settings.toggleRect().h < settings.removeRect().y);
+    CHECK(settings.uiScaleRect(0).y + settings.uiScaleRect(0).h < settings.pdfContrastRect(0).y);
+    CHECK(settings.pdfContrastRect(0).y + settings.pdfContrastRect(0).h < settings.flashPlusRect().y);
+    CHECK(settings.pluginsRect().y + settings.pluginsRect().h <= settings.updateRect().y);
 }
 
 TEST_CASE("kt4 layout: the plugins list fits, above its page indicator") {

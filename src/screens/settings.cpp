@@ -5,11 +5,11 @@
 
 #include "app/catalog_service.h"
 #include "app/settings_store.h"
+#include "net/errors.h"
 #include "screens/group_libraries.h"
 #include "screens/plugin_entries.h"
 #include "screens/read_tag.h"
 #include "screens/settings_home.h"
-#include "net/errors.h"
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
@@ -24,24 +24,38 @@ namespace {
 
 int W() { return metrics().width; }
 int H() { return metrics().height; }
-const int kIntervals[] = {0, 5, 10, 30};
-const char* kIntervalLabels[] = {"Off", "5 min", "10 min", "30 min"};
 
-// Section rows, top to bottom; `rule`: the line above a section, this far above it. A window
-// shorter than the PW5's (the KT4's, 1337 at 300 ppi) takes the compact spacing. With the Home
-// row (some plugin has a home screen, or one was chosen), the rows above it close up to make room
-// on the PW5 and the KT4; the Scribe has room below.
-struct Rows {
-    int account, webDav, readTag, interval, highlights, storage, flash, plugins, home, about, rule;
+constexpr int kTabStripH = 84;
+constexpr const char* kTabLabels[3] = {"Sync", "Display", "App"};
+constexpr int kIntervals[4] = {0, 5, 10, 30};
+constexpr const char* kIntervalLabels[4] = {"Off", "5 min", "10 min", "30 min"};
+constexpr const char* kUiScaleLabels[4] = {"Auto", "Standard", "Large", "Larger"};
+constexpr const char* kPdfContrastLabels[4] = {"Off", "Light", "Medium", "Dark"};
+
+struct SyncRows {
+    int account, webDav, readTag, interval, highlights, storage, rule;
 };
-constexpr Rows kRows{170, 320, 470, 620, 790, 1000, 1130, 1260, 0, 1380, 30};
-constexpr Rows kCompactRows{150, 290, 410, 540, 710, 870, 985, 1100, 0, 1185, 20};
-constexpr Rows kTallHomeRows{170, 320, 470, 620, 790, 1000, 1130, 1260, 1380, 1500, 30};
-constexpr Rows kHomeRows{160, 295, 430, 565, 735, 930, 1055, 1175, 1285, 1395, 25};
-constexpr Rows kCompactHomeRows{145, 265, 385, 505, 665, 820, 930, 1045, 1115, 1185, 20};
-const Rows& rows(bool home) {
-    if (!home) return H() < 1500 ? kCompactRows : kRows;
-    return H() < 1500 ? kCompactHomeRows : H() < 2000 ? kHomeRows : kTallHomeRows;
+constexpr SyncRows kSyncRows{256, 406, 556, 706, 886, 1106, 28};
+constexpr SyncRows kSyncCompact{248, 378, 508, 638, 802, 1002, 20};
+const SyncRows& syncRows() { return H() < 1450 ? kSyncCompact : kSyncRows; }
+
+struct DisplayRows {
+    int uiScale, pdfContrast, flash, rule;
+};
+constexpr DisplayRows kDisplayRows{256, 520, 784, 30};
+constexpr DisplayRows kDisplayCompact{248, 504, 760, 26};
+const DisplayRows& displayRows() { return H() < 1450 ? kDisplayCompact : kDisplayRows; }
+
+struct AppRows {
+    int plugins, home, about, rowH, rule;
+};
+constexpr AppRows kAppRows{256, 386, 526, 120, 24};
+constexpr AppRows kAppNoHome{256, 0, 396, 120, 24};
+const AppRows& appRows(bool home) { return home ? kAppRows : kAppNoHome; }
+
+Rect fourButtonRect(int i, int y) {
+    const int w = std::min(259, (W() - 2 * kMargin - 3 * 20) / 4);
+    return {kMargin + i * (w + 20), y, w, 80};
 }
 
 std::string mb(int64_t bytes) {
@@ -58,17 +72,47 @@ SettingsScreen::SettingsScreen(Config c, std::function<void(Nav&)> changeAccount
       openUpdate_(std::move(openUpdate)), pendingUpdate_(std::move(pendingUpdate)), plugins_(std::move(plugins)),
       pluginsOff_(std::move(pluginsOff)) {}
 
-// The band between the rules above and below (no buttons in it: the whole row opens the list).
-Rect SettingsScreen::pluginsRect() const {
-    const Rows& r = rows(homeRow_);
-    return {kMargin, r.plugins - r.rule, W() - 2 * kMargin, (homeRow_ ? r.home : r.about) - r.plugins};
+Rect SettingsScreen::tabRect(int i) const {
+    const int totalW = W() - 2 * kMargin;
+    const int w = totalW / 3;
+    const int x = kMargin + i * w;
+    return {x, kHeaderH, i == 2 ? (kMargin + totalW - x) : w, kTabStripH};
 }
 
+// ---- Sync tab rects ----
+Rect SettingsScreen::accountRect() const { return {W() - kMargin - 240, syncRows().account + 20, 240, 80}; }
+Rect SettingsScreen::groupsRect() const {
+    const SyncRows& r = syncRows();
+    return {kMargin, r.webDav - r.rule, W() - 2 * kMargin, r.readTag - r.webDav};
+}
+Rect SettingsScreen::readTagRect() const { return {W() - kMargin - 240, syncRows().readTag + 20, 240, 80}; }
+Rect SettingsScreen::intervalRect(int i) const { return fourButtonRect(i, syncRows().interval + 60); }
+Rect SettingsScreen::toggleRect() const { return {W() - kMargin - 140, syncRows().highlights, 140, 80}; }
+Rect SettingsScreen::storageTextRect() const {
+    const int w = W() - 2 * kMargin - 460;
+    return confirmRemove_ && keptCount_ > 0 ? Rect{kMargin, syncRows().storage + 2, w, 100}
+                                            : Rect{kMargin, syncRows().storage + 24, w, 50};
+}
+Rect SettingsScreen::removeRect() const { return {W() - kMargin - 420, syncRows().storage + 10, 420, 80}; }
+
+// ---- Display tab rects ----
+Rect SettingsScreen::uiScaleRect(int i) const { return fourButtonRect(i, displayRows().uiScale + 124); }
+Rect SettingsScreen::pdfContrastRect(int i) const { return fourButtonRect(i, displayRows().pdfContrast + 124); }
+Rect SettingsScreen::flashMinusRect() const { return {W() - kMargin - 460, displayRows().flash + 10, 120, 80}; }
+Rect SettingsScreen::flashPlusRect() const { return {W() - kMargin - 120, displayRows().flash + 10, 120, 80}; }
+
+// ---- App tab rects ----
+Rect SettingsScreen::pluginsRect() const {
+    const AppRows& r = appRows(homeRow_);
+    return {kMargin, r.plugins - r.rule, W() - 2 * kMargin, r.rowH};
+}
 Rect SettingsScreen::homeRect() const {
     if (!homeRow_) return {};
-    const Rows& r = rows(homeRow_);
-    return {kMargin, r.home - r.rule, W() - 2 * kMargin, r.about - r.home};
+    const AppRows& r = appRows(homeRow_);
+    return {kMargin, r.home - r.rule, W() - 2 * kMargin, r.rowH};
 }
+Rect SettingsScreen::aboutTextRect() const { return {kMargin, appRows(homeRow_).about + 54, W() - 2 * kMargin - 460, 96}; }
+Rect SettingsScreen::updateRect() const { return {W() - kMargin - 420, appRows(homeRow_).about + 20, 420, 80}; }
 
 std::string SettingsScreen::pluginsLine() const {
     if (!pluginsOff_.reason.empty())
@@ -83,27 +127,11 @@ bool SettingsScreen::hasReadyUpdate() const {
     return p == Phase::Available || p == Phase::NotInstallable || p == Phase::Downloaded;
 }
 
-Rect SettingsScreen::groupsRect() const {
-    return {kMargin, rows(homeRow_).webDav - rows(homeRow_).rule, W() - 2 * kMargin, rows(homeRow_).readTag - rows(homeRow_).webDav};
-}
-
 std::string SettingsScreen::accountLine() const {
     const std::string user = "User ID " + std::to_string(config_.userId);
     if (!groupsRow_) return user;  // WebDAV has its own row
     return user + " · " + (config_.webdavUrl.empty() ? "files from Zotero storage" : "WebDAV: " + hostOf(config_.webdavUrl));
 }
-
-Rect SettingsScreen::accountRect() const { return {W() - kMargin - 240, rows(homeRow_).account + 20, 240, 80}; }
-Rect SettingsScreen::readTagRect() const { return {W() - kMargin - 240, rows(homeRow_).readTag + 20, 240, 80}; }
-Rect SettingsScreen::intervalRect(int i) const {
-    const int w = std::min(259, (W() - 2 * kMargin - 3 * 20) / 4);  // four in a row on a narrow window
-    return {kMargin + i * (w + 20), rows(homeRow_).interval + 60, w, 80};
-}
-Rect SettingsScreen::aboutTextRect() const { return {kMargin, rows(homeRow_).about + 54, W() - 2 * kMargin - 460, 96}; }
-Rect SettingsScreen::toggleRect() const { return {W() - kMargin - 140, rows(homeRow_).highlights, 140, 80}; }
-Rect SettingsScreen::flashMinusRect() const { return {W() - kMargin - 460, rows(homeRow_).flash + 10, 120, 80}; }
-Rect SettingsScreen::flashPlusRect() const { return {W() - kMargin - 120, rows(homeRow_).flash + 10, 120, 80}; }
-Rect SettingsScreen::updateRect() const { return {W() - kMargin - 420, rows(homeRow_).about + 20, 420, 80}; }
 
 std::string SettingsScreen::updateLine() const {
     if (!updateResult_.empty()) return updateResult_;
@@ -123,13 +151,6 @@ TextStyle SettingsScreen::storageStyle(bool confirming) {
     return confirming ? TextStyle{kSans, 7.5, 500} : TextStyle{kSans, 8.5, 500};
 }
 
-Rect SettingsScreen::storageTextRect() const {
-    const int w = W() - 2 * kMargin - 460;
-    return confirmRemove_ && keptCount_ > 0 ? Rect{kMargin, rows(homeRow_).storage + 2, w, 100} : Rect{kMargin, rows(homeRow_).storage + 24, w, 50};
-}
-
-Rect SettingsScreen::removeRect() const { return {W() - kMargin - 420, rows(homeRow_).storage + 10, 420, 80}; }
-
 int SettingsScreen::keptCountFor(Library& lib) {
     int n = 0;
     for (const auto& key : lib.keptCollections()) n += lib.libraryShown(lib.libraryOf(key).value_or(kMyLibrary));
@@ -141,6 +162,9 @@ void SettingsScreen::load(Nav& nav) {
     const AppSettings s = loadSettings(lib, nav.device());
     interval_ = s.syncIntervalMinutes;
     flashEvery_ = s.flashEvery;
+    uiScale_ = s.uiScale;
+    pdfContrast_ = s.pdfContrast;
+    autoUiScale_ = nav.autoUiScale();
     allOffline_ = lib.allAnnotationsOffline();
     readTag_ = lib.readTag();
     keptCount_ = keptCountFor(lib);
@@ -178,63 +202,101 @@ void SettingsScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     fillRect(cr, {0, 0, W(), H()}, 255);
     drawHeader(cr, "Settings", true);
+
+    // Top tab strip: Sync | Display | App
+    const int stripBottom = kHeaderH + kTabStripH;
+    hRule(cr, stripBottom, 0, W());
+    const bool appAttention = pluginsDot_ || hasReadyUpdate() || (pendingUpdate_ && pendingUpdate_().has_value());
+    for (int i = 0; i < 3; ++i) {
+        const Rect tr = tabRect(i);
+        const bool active = static_cast<int>(tab_) == i;
+        const TextStyle ts{kSans, 8.5, active ? 700 : 400, false, active ? kInk : kSecondary};
+        centredText(cr, kTabLabels[i], ts, tr);
+        if (i == 2 && appAttention && !active) {
+            const int tw = measureText(kTabLabels[i], ts, tr.w, 1).width;
+            gray(cr, kInk);
+            cairo_arc(cr, tr.x + (tr.w + tw) / 2.0 + 18, tr.y + tr.h / 2.0 - 12, 7, 0, 2 * 3.14159265);
+            cairo_fill(cr);
+        }
+        if (active) fillRect(cr, {tr.x + 24, stripBottom - 4, tr.w - 48, 4}, kInk);
+    }
+
     const TextStyle label{kSans, 8.5, 500}, value{kSans, 7.5, 400, false, kSecondary};
     const int w = W() - 2 * kMargin;
 
-    drawText(cr, "Accounts", label, {kMargin, rows(homeRow_).account, w, 50}, 1);
-    drawText(cr, accountLine(), value, {kMargin, rows(homeRow_).account + 54, w - 260, 50}, 1);
-    drawButton(cr, accountRect(), "Manage…", false);
-    hRule(cr, rows(homeRow_).webDav - rows(homeRow_).rule, kMargin, W() - kMargin);
+    if (tab_ == Tab::Sync) {
+        const SyncRows& r = syncRows();
+        drawText(cr, "Accounts", label, {kMargin, r.account, w, 50}, 1);
+        drawText(cr, accountLine(), value, {kMargin, r.account + 54, w - 260, 50}, 1);
+        drawButton(cr, accountRect(), "Manage…", false);
+        hRule(cr, r.webDav - r.rule, kMargin, W() - kMargin);
 
-    if (groupsRow_) {  // in WebDAV's place (the account row names it): the whole row opens the list
-        drawText(cr, "Group libraries", label, {kMargin, rows(homeRow_).webDav, w - 50, 50}, 1);
-        drawText(cr, groupsLine_, value, {kMargin, rows(homeRow_).webDav + 54, w - 50, 50}, 1);
-        const Rect band = groupsRect();
-        centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {band.x + band.w - 30, band.y, 30, band.h}, Align::Right);
-    } else {
-        drawText(cr, "WebDAV", label, {kMargin, rows(homeRow_).webDav, w, 50}, 1);
-        drawText(cr, config_.webdavUrl.empty() ? "Not used: files come from Zotero storage" : hostOf(config_.webdavUrl), value,
-                 {kMargin, rows(homeRow_).webDav + 54, w, 50}, 1);
+        if (groupsRow_) {  // in WebDAV's place (the account row names it): the whole row opens the list
+            drawText(cr, "Group libraries", label, {kMargin, r.webDav, w - 50, 50}, 1);
+            drawText(cr, groupsLine_, value, {kMargin, r.webDav + 54, w - 50, 50}, 1);
+            const Rect band = groupsRect();
+            centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {band.x + band.w - 30, band.y, 30, band.h}, Align::Right);
+        } else {
+            drawText(cr, "WebDAV", label, {kMargin, r.webDav, w, 50}, 1);
+            drawText(cr, config_.webdavUrl.empty() ? "Not used: files come from Zotero storage" : hostOf(config_.webdavUrl), value,
+                     {kMargin, r.webDav + 54, w, 50}, 1);
+        }
+        hRule(cr, r.readTag - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Read tag", label, {kMargin, r.readTag, w - 260, 50}, 1);
+        drawText(cr, "Items tagged “" + readTag_ + "” in Zotero show as read", value, {kMargin, r.readTag + 54, w - 260, 50}, 1);
+        drawButton(cr, readTagRect(), "Change…", false);
+        hRule(cr, r.interval - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Sync every", label, {kMargin, r.interval, w, 50}, 1);
+        int active = 2;
+        for (int i = 0; i < 4; ++i)
+            if (kIntervals[i] == interval_) active = i;
+        for (int i = 0; i < 4; ++i) drawButton(cr, intervalRect(i), kIntervalLabels[i], i == active);
+        hRule(cr, r.highlights - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Keep all highlights offline", label, {kMargin, r.highlights + 4, w - 180, 50}, 1);
+        drawText(cr,
+                 allOffline_ ? "Every highlight is downloaded and searchable offline."
+                             : "Off: a book's highlights download when you open it. On: all of them (the first "
+                               "time can take 15 minutes).",
+                 value, {kMargin, r.highlights + 60, w - 180, 120}, 3);
+        drawToggle(cr, toggleRect(), allOffline_);
+        hRule(cr, r.storage - r.rule, kMargin, W() - kMargin);
+
+        const bool confirmingKept = confirmRemove_ && keptCount_ > 0;
+        drawText(cr, storageLine(), storageStyle(confirmingKept), storageTextRect(), confirmingKept ? 2 : 1);
+        drawButton(cr, removeRect(), confirmRemove_ ? "Tap again to remove" : "Remove all", false);
+        return;
     }
-    hRule(cr, rows(homeRow_).readTag - rows(homeRow_).rule, kMargin, W() - kMargin);
 
-    drawText(cr, "Read tag", label, {kMargin, rows(homeRow_).readTag, w - 260, 50}, 1);
-    drawText(cr, "Items tagged “" + readTag_ + "” in Zotero show as read", value,
-             {kMargin, rows(homeRow_).readTag + 54, w - 260, 50}, 1);
-    drawButton(cr, readTagRect(), "Change…", false);
-    hRule(cr, rows(homeRow_).interval - rows(homeRow_).rule, kMargin, W() - kMargin);
+    if (tab_ == Tab::Display) {
+        const DisplayRows& r = displayRows();
+        drawText(cr, "Text & UI size", label, {kMargin, r.uiScale, w, 50}, 1);
+        std::string scaleDesc = "Scales menus and lists crisply. Books keep their own size.";
+        if (uiScale_ == 0)
+            scaleDesc = std::string("Follows Kindle Display Size (") +
+                        (autoUiScale_ > 1.05 ? "Large · 1.2×" : "Standard · 1.0×") + "). Books keep their size.";
+        drawText(cr, scaleDesc, value, {kMargin, r.uiScale + 54, w, 80}, 2);
+        for (int i = 0; i < 4; ++i) drawButton(cr, uiScaleRect(i), kUiScaleLabels[i], i == uiScale_);
+        hRule(cr, r.pdfContrast - r.rule, kMargin, W() - kMargin);
 
-    drawText(cr, "Sync every", label, {kMargin, rows(homeRow_).interval, w, 50}, 1);
-    int active = 2;
-    for (int i = 0; i < 4; ++i)
-        if (kIntervals[i] == interval_) active = i;
-    for (int i = 0; i < 4; ++i) {
-        const Rect r = intervalRect(i);
-        drawButton(cr, r, kIntervalLabels[i], i == active);
+        drawText(cr, "PDF contrast", label, {kMargin, r.pdfContrast, w, 50}, 1);
+        drawText(cr, "Darkens thin PDF text and faint scans for e-ink (Medium recommended).", value,
+                 {kMargin, r.pdfContrast + 54, w, 80}, 2);
+        for (int i = 0; i < 4; ++i) drawButton(cr, pdfContrastRect(i), kPdfContrastLabels[i], i == pdfContrast_);
+        hRule(cr, r.flash - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Full refresh every", label, {kMargin, r.flash + 24, w - 480, 50}, 1);
+        drawButton(cr, flashMinusRect(), "−", false);
+        drawButton(cr, flashPlusRect(), "+", false);
+        centredText(cr, std::to_string(flashEvery_) + (flashEvery_ == 1 ? " page" : " pages"), {kSans, 8, 400},
+                    {flashMinusRect().x + 120, r.flash + 10, flashPlusRect().x - flashMinusRect().x - 120, 80});
+        return;
     }
-    hRule(cr, rows(homeRow_).highlights - rows(homeRow_).rule, kMargin, W() - kMargin);
 
-    drawText(cr, "Keep all highlights offline", label, {kMargin, rows(homeRow_).highlights + 4, w - 180, 50}, 1);
-    drawText(cr,
-             allOffline_ ? "Every highlight is downloaded and searchable offline."
-                         : "Off: a book's highlights download when you open it. On: all of them (the first "
-                           "time can take 15 minutes).",
-             value, {kMargin, rows(homeRow_).highlights + 60, w - 180, 120}, 3);
-    drawToggle(cr, toggleRect(), allOffline_);
-    hRule(cr, rows(homeRow_).storage - rows(homeRow_).rule, kMargin, W() - kMargin);
-
-    const bool confirmingKept = confirmRemove_ && keptCount_ > 0;
-    drawText(cr, storageLine(), storageStyle(confirmingKept), storageTextRect(), confirmingKept ? 2 : 1);
-    drawButton(cr, removeRect(), confirmRemove_ ? "Tap again to remove" : "Remove all", false);
-    hRule(cr, rows(homeRow_).flash - rows(homeRow_).rule, kMargin, W() - kMargin);
-
-    drawText(cr, "Full refresh every", label, {kMargin, rows(homeRow_).flash + 24, w - 420, 50}, 1);
-    drawButton(cr, flashMinusRect(), "−", false);
-    drawButton(cr, flashPlusRect(), "+", false);
-    centredText(cr, std::to_string(flashEvery_) + (flashEvery_ == 1 ? " page" : " pages"), {kSans, 8, 400},
-                {flashMinusRect().x + 120, rows(homeRow_).flash + 10, flashPlusRect().x - flashMinusRect().x - 120, 80});
-    hRule(cr, rows(homeRow_).plugins - rows(homeRow_).rule, kMargin, W() - kMargin);
-
+    // Tab::App
+    const AppRows& r = appRows(homeRow_);
     const Rect band = pluginsRect();
     const bool canOpen = plugins_ && plugins_();
     centredText(cr, "Plugins", label, {band.x, band.y, 300, band.h}, Align::Left);
@@ -246,16 +308,17 @@ void SettingsScreen::draw(Canvas& canvas) {
     }
     centredText(cr, pluginsLine(), value, {band.x + 300, band.y, band.w - 300 - (canOpen ? 50 : 0), band.h}, Align::Right);
     if (canOpen) centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {band.x + band.w - 30, band.y, 30, band.h}, Align::Right);
+
     if (homeRow_) {  // the whole row opens the choice
-        hRule(cr, rows(homeRow_).home - rows(homeRow_).rule, kMargin, W() - kMargin);
+        hRule(cr, r.home - r.rule, kMargin, W() - kMargin);
         const Rect home = homeRect();
         centredText(cr, "Home", label, {home.x, home.y, 300, home.h}, Align::Left);
         centredText(cr, homeLine_, value, {home.x + 300, home.y, home.w - 350, home.h}, Align::Right);
         centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {home.x + home.w - 30, home.y, 30, home.h}, Align::Right);
     }
-    hRule(cr, rows(homeRow_).about - rows(homeRow_).rule, kMargin, W() - kMargin);
+    hRule(cr, r.about - r.rule, kMargin, W() - kMargin);
 
-    drawText(cr, "Zotero for Kindle", label, {kMargin, rows(homeRow_).about, w - 460, 50}, 1);
+    drawText(cr, "Zotero for Kindle", label, {kMargin, r.about, w - 460, 50}, 1);
     drawText(cr, updateLine(), value, aboutTextRect(), 2);
     drawButton(cr, updateRect(), checking_ ? "Checking…" : hasReadyUpdate() ? "View update" : "Check for updates", false);
 }
@@ -265,12 +328,14 @@ void SettingsScreen::onTick(Nav& nav) {
         const bool row = homeRow_;
         const std::string line = homeLine_;
         loadHome(nav);
-        if (row != homeRow_) nav.redrawAll(Waveform::Quality);  // the rows move
-        else if (line != homeLine_) nav.damage(homeRect(), Waveform::Ui);
+        if (tab_ == Tab::App) {
+            if (row != homeRow_) nav.redrawAll(Waveform::Quality);  // the rows move
+            else if (line != homeLine_) nav.damage(homeRect(), Waveform::Ui);
+        }
     }
     if (const bool dot = nav.catalog() && nav.catalog()->updatesWaiting() > 0; dot != pluginsDot_) {
         pluginsDot_ = dot;
-        nav.damage(pluginsRect(), Waveform::Ui);
+        nav.damage(tab_ == Tab::App ? pluginsRect() : tabRect(2), Waveform::Ui);
     }
     if (!checking_ || !updater_) return;
     using Phase = Updater::Status::Phase;
@@ -284,15 +349,123 @@ void SettingsScreen::onTick(Nav& nav) {
     } else if (st.phase != Phase::Idle) {  // a newer release, or an update already under way
         if (openUpdate_) openUpdate_(nav);
     }
-    nav.damage({0, rows(homeRow_).about - 10, W(), 200}, Waveform::Ui);
+    if (tab_ == Tab::App) nav.damage({0, appRows(homeRow_).about - 10, W(), 200}, Waveform::Ui);
+    else nav.damage(tabRect(2), Waveform::Ui);
 }
 
 void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
+    if (g.type == GestureType::Swipe) {
+        const int cur = static_cast<int>(tab_);
+        const int next = g.dir == Direction::Left ? cur + 1 : g.dir == Direction::Right ? cur - 1 : cur;
+        if (next != cur && next >= 0 && next < 3) {
+            tab_ = static_cast<Tab>(next);
+            confirmRemove_ = false;
+            nav.damage({0, kHeaderH, W(), H() - kHeaderH}, Waveform::Quality);
+        }
+        return;
+    }
     if (g.type != GestureType::Tap) return;
     if (headerBackRect().contains(g.pos)) {
         nav.pop();
         return;
     }
+    for (int i = 0; i < 3; ++i) {
+        if (tabRect(i).contains(g.pos)) {
+            const Tab want = static_cast<Tab>(i);
+            if (want != tab_) {
+                tab_ = want;
+                confirmRemove_ = false;
+                nav.damage({0, kHeaderH, W(), H() - kHeaderH}, Waveform::Quality);
+            }
+            return;
+        }
+    }
+
+    if (tab_ == Tab::Sync) {
+        if (accountRect().contains(g.pos)) {
+            if (changeAccount_) changeAccount_(nav);
+            return;
+        }
+        if (readTagRect().contains(g.pos)) {
+            nav.push(std::make_unique<ReadTagScreen>());
+            return;
+        }
+        if (groupsRow_ && groupsRect().contains(g.pos)) {
+            nav.push(std::make_unique<GroupLibrariesScreen>());
+            return;
+        }
+        for (int i = 0; i < 4; ++i)
+            if (intervalRect(i).contains(g.pos)) {
+                AppSettings s = loadSettings(nav.library(), nav.device());
+                s.syncIntervalMinutes = kIntervals[i];
+                saveSettings(nav.library(), nav.device(), s);
+                interval_ = kIntervals[i];
+                nav.sync().setIntervalMinutes(interval_);
+                nav.damage({0, syncRows().interval, W(), 160}, Waveform::Ui);
+                return;
+            }
+        if (toggleRect().contains(g.pos)) {
+            allOffline_ = !allOffline_;
+            nav.sync().setAllHighlightsOffline(allOffline_);
+            nav.damage({0, syncRows().highlights, W(), 200}, Waveform::Ui);
+            return;
+        }
+        if (removeRect().contains(g.pos)) {
+            if (!confirmRemove_) {
+                confirmRemove_ = true;
+            } else {
+                confirmRemove_ = false;
+                // Kept collections would download it all again: they stop being kept (as the line said).
+                for (const auto& key : nav.library().keptCollections()) nav.library().setCollectionKept(key, false);
+                keptCount_ = 0;
+                nav.sync().removeDownloads();
+            }
+            nav.damage({0, syncRows().storage, W(), 200}, Waveform::Ui);
+            return;
+        }
+        if (confirmRemove_) {
+            confirmRemove_ = false;
+            nav.damage({0, syncRows().storage, W(), 200}, Waveform::Ui);
+        }
+        return;
+    }
+
+    if (tab_ == Tab::Display) {
+        for (int i = 0; i < 4; ++i) {
+            if (uiScaleRect(i).contains(g.pos)) {
+                if (i == uiScale_) return;
+                AppSettings s = loadSettings(nav.library(), nav.device());
+                s.uiScale = i;
+                saveSettings(nav.library(), nav.device(), s);
+                uiScale_ = i;
+                nav.setUiScale(uiScaleFactor(uiScale_, autoUiScale_));
+                nav.damage({0, displayRows().uiScale, W(), 220}, Waveform::Ui);
+                return;
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (pdfContrastRect(i).contains(g.pos)) {
+                if (i == pdfContrast_) return;
+                AppSettings s = loadSettings(nav.library(), nav.device());
+                s.pdfContrast = i;
+                saveSettings(nav.library(), nav.device(), s);
+                pdfContrast_ = i;
+                nav.damage({0, displayRows().pdfContrast, W(), 220}, Waveform::Ui);
+                return;
+            }
+        }
+        if (flashMinusRect().contains(g.pos) || flashPlusRect().contains(g.pos)) {
+            AppSettings st = loadSettings(nav.library(), nav.device());
+            st.flashEvery = std::clamp(st.flashEvery + (flashPlusRect().contains(g.pos) ? 1 : -1), 1, 12);
+            saveSettings(nav.library(), nav.device(), st);
+            flashEvery_ = st.flashEvery;
+            nav.damage({0, displayRows().flash, W(), 120}, Waveform::Ui);
+            return;
+        }
+        return;
+    }
+
+    // Tab::App
     if (updateRect().contains(g.pos)) {
         if (!updater_ || checking_) return;
         if (hasReadyUpdate()) {
@@ -303,19 +476,7 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
         updater_->reset();
         updater_->check();
         checking_ = true;
-        nav.damage({0, rows(homeRow_).about - 10, W(), 200}, Waveform::Ui);
-        return;
-    }
-    if (accountRect().contains(g.pos)) {
-        if (changeAccount_) changeAccount_(nav);
-        return;
-    }
-    if (readTagRect().contains(g.pos)) {
-        nav.push(std::make_unique<ReadTagScreen>());
-        return;
-    }
-    if (groupsRow_ && groupsRect().contains(g.pos)) {
-        nav.push(std::make_unique<GroupLibrariesScreen>());
+        nav.damage({0, appRows(homeRow_).about - 10, W(), 200}, Waveform::Ui);
         return;
     }
     if (homeRow_ && homeRect().contains(g.pos)) {
@@ -326,47 +487,6 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
         if (plugins_ && plugins_()) nav.push(std::make_unique<PluginsScreen>(plugins_, pluginsOff_));
         return;
     }
-    for (int i = 0; i < 4; ++i)
-        if (intervalRect(i).contains(g.pos)) {
-            AppSettings s = loadSettings(nav.library(), nav.device());
-            s.syncIntervalMinutes = kIntervals[i];
-            saveSettings(nav.library(), nav.device(), s);
-            interval_ = kIntervals[i];
-            nav.sync().setIntervalMinutes(interval_);
-            nav.damage({0, rows(homeRow_).interval, W(), 160}, Waveform::Ui);
-            return;
-        }
-    if (flashMinusRect().contains(g.pos) || flashPlusRect().contains(g.pos)) {
-        AppSettings st = loadSettings(nav.library(), nav.device());
-        st.flashEvery = std::clamp(st.flashEvery + (flashPlusRect().contains(g.pos) ? 1 : -1), 1, 12);
-        saveSettings(nav.library(), nav.device(), st);
-        flashEvery_ = st.flashEvery;
-        nav.damage({0, rows(homeRow_).flash, W(), 120}, Waveform::Ui);
-        return;
-    }
-    if (toggleRect().contains(g.pos)) {
-        allOffline_ = !allOffline_;
-        nav.sync().setAllHighlightsOffline(allOffline_);
-        nav.damage({0, rows(homeRow_).highlights, W(), 200}, Waveform::Ui);
-        return;
-    }
-    if (removeRect().contains(g.pos)) {
-        if (!confirmRemove_) {
-            confirmRemove_ = true;
-        } else {
-            confirmRemove_ = false;
-            // Kept collections would download it all again: they stop being kept (as the line said).
-            for (const auto& key : nav.library().keptCollections()) nav.library().setCollectionKept(key, false);
-            keptCount_ = 0;
-            nav.sync().removeDownloads();
-        }
-        nav.damage({0, rows(homeRow_).storage, W(), 200}, Waveform::Ui);
-        return;
-    }
-    if (confirmRemove_) {
-        confirmRemove_ = false;
-        nav.damage({0, rows(homeRow_).storage, W(), 200}, Waveform::Ui);
-    }
 }
 
 void SettingsScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
@@ -374,9 +494,12 @@ void SettingsScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
     const bool groups = groupsRow_;
     const std::string line = groupsLine_;
     load(nav);
-    nav.damage({0, rows(homeRow_).storage, W(), 200}, Waveform::Quality);
-    if (groups != groupsRow_) nav.damage({0, rows(homeRow_).account, W(), rows(homeRow_).readTag - rows(homeRow_).account}, Waveform::Quality);
-    else if (line != groupsLine_) nav.damage(groupsRect(), Waveform::Ui);
+    if (tab_ != Tab::Sync) return;
+    nav.damage({0, syncRows().storage, W(), 200}, Waveform::Quality);
+    if (groups != groupsRow_)
+        nav.damage({0, syncRows().account, W(), syncRows().readTag - syncRows().account}, Waveform::Quality);
+    else if (line != groupsLine_)
+        nav.damage(groupsRect(), Waveform::Ui);
 }
 
 }  // namespace zk

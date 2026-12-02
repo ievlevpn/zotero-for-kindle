@@ -305,6 +305,7 @@ TEST_CASE("settings: Check for updates opens the update screen or says it's up t
     int opened = 0;
     SettingsScreen settings(Config{}, [](Nav&) {}, rig.updater.get(), [&](Nav&) { ++opened; });
     settings.onShow(rig.nav);
+    settings.onGesture(tapAt(settings.tabRect(2).center()), rig.nav);
     settings.onGesture(tapAt(settings.updateRect().center()), rig.nav);
     rig.tickUntil(settings, [&] { return opened > 0; });
     CHECK(opened == 1);
@@ -328,6 +329,7 @@ TEST_CASE("settings: an up-to-date check says so on the row") {
     Updater updater(c);
     SettingsScreen settings(Config{}, [](Nav&) {}, &updater, [](Nav&) {});
     settings.onShow(rig.nav);
+    settings.onGesture(tapAt(settings.tabRect(2).center()), rig.nav);
     settings.onGesture(tapAt(settings.updateRect().center()), rig.nav);
     updater.wait();
     settings.onTick(rig.nav);
@@ -431,6 +433,7 @@ TEST_CASE("settings fix: a check that can't run doesn't claim the latest version
     int opened = 0;
     SettingsScreen settings(Config{}, [](Nav&) {}, rig.updater.get(), [&](Nav&) { ++opened; });
     settings.onShow(rig.nav);
+    settings.onGesture(tapAt(settings.tabRect(2).center()), rig.nav);
     settings.onGesture(tapAt(settings.updateRect().center()), rig.nav);
     settings.onTick(rig.nav);
     CHECK(settings.updateLine() != "You have the latest version.");

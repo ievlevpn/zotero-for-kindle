@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 
 #include "app/session.h"
 #include "core/log.h"
@@ -25,7 +26,7 @@ const std::vector<std::string> kTabNames = {"Home", "Library", "Collections", "N
 
 App::App(Display& display, Library& lib, SyncControl& sync, Keyboard& keyboard, std::function<int64_t()> clock)
     : display_(display), lib_(lib), sync_(&sync), keyboard_(keyboard), clock_(clock ? std::move(clock) : steadyMs),
-      canvas_(display.width(), display.height()) {}
+      canvas_(display.width(), display.height()), baseScale_(metrics().scale) {}
 
 App::~App() { closeAll(); }
 
@@ -83,14 +84,14 @@ void App::lock(std::unique_ptr<Screen> s) {
         shownSince_ = -1;
     }
     showTop();
-    pending_.push_back({{0, 0, canvas_.width(), canvas_.height()}, Waveform::Full});
+    pending_.push_back({{0, 0, logicalW(), logicalH()}, Waveform::Full});
 }
 
 void App::unlock() {
     if (!lock_) return;
     retire(std::move(lock_));
     showTop();
-    pending_.push_back({{0, 0, canvas_.width(), canvas_.height()}, Waveform::Full});
+    pending_.push_back({{0, 0, logicalW(), logicalH()}, Waveform::Full});
 }
 
 namespace {
@@ -174,14 +175,77 @@ bool App::questionTakes(const Gesture& g) {
     return true;
 }
 
-Rect App::toastRect() const { return {kMargin, canvas_.height() - kTabBarH - 130, canvas_.width() - 2 * kMargin, 100}; }
+Rect App::toastRect() const { return {kMargin, logicalH() - kTabBarH - 130, logicalW() - 2 * kMargin, 100}; }
 
-Rect App::tabBar() const { return {0, canvas_.height() - kTabBarH, canvas_.width(), kTabBarH}; }
+Rect App::tabBar() const { return {0, logicalH() - kTabBarH, logicalW(), kTabBarH}; }
+
+double App::clampedUiScale() const {
+    if (uiScale_ <= 1.001) return 1.0;
+    const double maxW = canvas_.width() / 1000.0;
+    const double maxH = canvas_.height() / 1240.0;
+    const double cap = std::max(1.0, std::min(maxW, maxH));
+    return std::clamp(uiScale_, 1.0, cap);
+}
+
+int App::logicalW() const {
+    return activeScale_ == 1.0 ? canvas_.width() : static_cast<int>(std::lround(canvas_.width() / activeScale_));
+}
+
+int App::logicalH() const {
+    return activeScale_ == 1.0 ? canvas_.height() : static_cast<int>(std::lround(canvas_.height() / activeScale_));
+}
+
+Rect App::toDeviceRect(Rect r) const {
+    const Rect devAll{0, 0, canvas_.width(), canvas_.height()};
+    if (r.empty()) return {};
+    if (activeScale_ == 1.0) return r.intersected(devAll);
+    const int x0 = static_cast<int>(std::floor(r.x * activeScale_));
+    const int y0 = static_cast<int>(std::floor(r.y * activeScale_));
+    const int x1 = static_cast<int>(std::ceil((r.x + r.w) * activeScale_));
+    const int y1 = static_cast<int>(std::ceil((r.y + r.h) * activeScale_));
+    return Rect{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)}.intersected(devAll);
+}
+
+Point App::toLogical(Point p) const {
+    if (activeScale_ == 1.0) return p;
+    return {static_cast<int>(std::lround(p.x / activeScale_)), static_cast<int>(std::lround(p.y / activeScale_))};
+}
+
+void App::applyScreenMetrics(const Screen* s) {
+    const double next = (s && s->usesNativeScale()) ? 1.0 : clampedUiScale();
+    const bool changed = std::abs(next - activeScale_) > 1e-4;
+    activeScale_ = next;
+    if (!changed && metrics().width == logicalW() && metrics().height == logicalH()) return;
+    Metrics m = metrics();
+    m.width = logicalW();
+    m.height = logicalH();
+    m.scale = baseScale_ * activeScale_;
+    setMetrics(m);
+}
+
+void App::setUiScale(double scale) {
+    const double next = std::clamp(scale > 0.5 ? scale : 1.0, 1.0, 1.5);
+    if (std::abs(next - uiScale_) < 1e-4) return;
+    uiScale_ = next;
+    Screen* s = visibleTop();
+    const int prevW = logicalW(), prevH = logicalH();
+    applyScreenMetrics(s);
+    if (s) {
+        screenSizes_[s->serial()] = {logicalW(), logicalH()};
+        if (logicalW() != prevW || logicalH() != prevH) {
+            pending_.clear();
+            caller_ = s;
+            guard([&] { s->onResize(*this); });
+            caller_ = nullptr;
+            redrawAll(Waveform::Full);
+        }
+    }
+}
 
 void App::start() {
     showTop();
     pending_.clear();
-    pending_.push_back({{0, 0, canvas_.width(), canvas_.height()}, Waveform::Full});
+    pending_.push_back({{0, 0, logicalW(), logicalH()}, Waveform::Full});
     flush();
     log(LogLevel::Info, "first screen presented");
 }
@@ -196,15 +260,23 @@ void App::showTop() {
     }
     lastVisible_ = visibleTop();
     Screen* s = visibleTop();
+    applyScreenMetrics(s);
     if (const bool reading = s && s->isReading(); reading != reading_) {
         reading_ = reading;
         if (readingHook_) readingHook_(reading);
     }
     if (!s) return;
+    const std::pair<int, int> sz{logicalW(), logicalH()};
+    const auto prev = screenSizes_.find(s->serial());
+    const bool sizeChanged = prev != screenSizes_.end() && prev->second != sz;
+    screenSizes_[s->serial()] = sz;
     if (s->wantsKeyboard()) keyboard().show(s->keyboardMode());
     else keyboard().hide();
     caller_ = s;
-    guard([&] { s->onShow(*this); });
+    guard([&] {
+        if (sizeChanged) s->onResize(*this);
+        else s->onShow(*this);
+    });
     caller_ = nullptr;
     deliverHeld(s);
     redrawAll(Waveform::Quality);
@@ -223,15 +295,19 @@ void App::applyOrientation() {
 
 void App::resized() {
     if (display_.width() == canvas_.width() && display_.height() == canvas_.height()) return;
+    canvas_.resize(display_.width(), display_.height());
+    Screen* s = visibleTop();
+    activeScale_ = (s && s->usesNativeScale()) ? 1.0 : clampedUiScale();
     Metrics m = metrics();
-    m.width = display_.width();
-    m.height = display_.height();
+    m.width = logicalW();
+    m.height = logicalH();
     m.origin = display_.origin();
+    m.scale = baseScale_ * activeScale_;
     setMetrics(m);
     log(LogLevel::Info, "window now %dx%d at (%d,%d)", m.width, m.height, m.origin.x, m.origin.y);
-    canvas_.resize(m.width, m.height);
     pending_.clear();
-    if (Screen* s = visibleTop()) {
+    if (s) {
+        screenSizes_[s->serial()] = {m.width, m.height};
         caller_ = s;
         guard([&] { s->onResize(*this); });
         caller_ = nullptr;
@@ -289,7 +365,7 @@ void App::clearTo(std::unique_ptr<Screen> s) {
     stacks_[0].push_back(std::move(s));
     tab_ = 0;
     showTop();
-    pending_.push_back({{0, 0, canvas_.width(), canvas_.height()}, Waveform::Full});
+    pending_.push_back({{0, 0, logicalW(), logicalH()}, Waveform::Full});
 }
 
 void App::push(std::unique_ptr<Screen> s) {
@@ -352,37 +428,40 @@ void App::damage(Rect r, Waveform w) {
 
 void App::redrawAll(Waveform w) {
     if (caller_ && caller_ != visibleTop()) return;  // hidden screens repaint when shown
-    pending_.push_back({{0, 0, canvas_.width(), canvas_.height()}, w});
+    pending_.push_back({{0, 0, logicalW(), logicalH()}, w});
 }
 
 void App::paintNow(Rect r, Waveform w, const std::function<void(cairo_t*)>& paint) {
     if (caller_ && caller_ != visibleTop()) return;
     display_.setKeyboardShown(!keyboard_.bounds().empty());
-    r = r.intersected({0, 0, canvas_.width(), canvas_.height()});
+    r = r.intersected({0, 0, logicalW(), logicalH()});
     if (r.empty()) return;
+    const Rect devR = toDeviceRect(r);
+    if (devR.empty()) return;
     cairo_t* cr = canvas_.cr();
     cairo_save(cr);
-    cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+    cairo_rectangle(cr, devR.x, devR.y, devR.w, devR.h);
     cairo_clip(cr);
+    if (activeScale_ != 1.0) cairo_scale(cr, activeScale_, activeScale_);
     paint(cr);
     cairo_restore(cr);
     if (w == Waveform::Ink) {
         if (display_.hasFastStylusMode() && !inkDirty_.empty()) {
-            const Rect u = inkDirty_.united(r);
+            const Rect u = inkDirty_.united(devR);
             // Keep hardware stylus rects under MTK's 6000 px MDP bypass threshold.
             if (static_cast<int64_t>(u.w) * u.h > 4000) {
                 display_.present(canvas_, inkDirty_, Waveform::Ink);
                 inkDirty_ = {};
             }
         }
-        inkDirty_ = inkDirty_.united(r);
+        inkDirty_ = inkDirty_.united(devR);
         return;
     }
     if (w == Waveform::Highlight) {
-        hlDirty_ = hlDirty_.united(r);
+        hlDirty_ = hlDirty_.united(devR);
         return;
     }
-    display_.present(canvas_, r, w);
+    display_.present(canvas_, devR, w);
 }
 
 void App::setColorScreen(bool on) {
@@ -569,8 +648,16 @@ void App::handle(const Gesture& g) {
             Rect r = tabRect(tabBar(), i, kTabs);
             if (!r.contains(g.pos)) continue;
             // Instant feedback on the tab bar (fast waveform), then the new screen.
-            drawTabBar(canvas_.cr(), tabBar(), kTabNames, i);
-            display_.present(canvas_, tabBar(), Waveform::Ui);
+            const Rect tb = tabBar();
+            const Rect devTb = toDeviceRect(tb);
+            cairo_t* cr = canvas_.cr();
+            cairo_save(cr);
+            cairo_rectangle(cr, devTb.x, devTb.y, devTb.w, devTb.h);
+            cairo_clip(cr);
+            if (activeScale_ != 1.0) cairo_scale(cr, activeScale_, activeScale_);
+            drawTabBar(cr, tb, kTabNames, i);
+            cairo_restore(cr);
+            display_.present(canvas_, devTb, Waveform::Ui);
             switchTab(i);
         }
         return;
@@ -652,12 +739,14 @@ void App::step(int timeout_ms) {
     for (const InputEvent& e : events) {
         switch (e.kind) {
             case InputEvent::Kind::Touch: {
-                if (palmBlocked(e.touch)) break;
-                if (e.touch.type == TouchEvent::Type::Down) {
+                TouchEvent te = e.touch;
+                te.pos = toLogical(te.pos);
+                if (palmBlocked(te)) break;
+                if (te.type == TouchEvent::Type::Down) {
                     const Screen* top = visibleTop();
-                    gestures_.setDragAtOnce(top && top->dragsAtOnceFrom(e.touch.pos));
+                    gestures_.setDragAtOnce(top && top->dragsAtOnceFrom(te.pos));
                 }
-                auto g = gestures_.feed(e.touch);
+                auto g = gestures_.feed(te);
                 gestures.insert(gestures.end(), g.begin(), g.end());
                 break;
             }
@@ -687,10 +776,13 @@ void App::step(int timeout_ms) {
             case InputEvent::Kind::Resize:
                 resized();
                 break;
-            case InputEvent::Kind::Pen:
-                if (!background_) handlePen(e.pen, gestures);
-                else if (e.pen.type == PenEvent::Type::Leave) penNear_ = penDown_ = penOwned_ = false;
+            case InputEvent::Kind::Pen: {
+                PenEvent pe = e.pen;
+                pe.pos = toLogical(pe.pos);
+                if (!background_) handlePen(pe, gestures);
+                else if (pe.type == PenEvent::Type::Leave) penNear_ = penDown_ = penOwned_ = false;
                 break;
+            }
             case InputEvent::Kind::Foreground:
                 log(LogLevel::Info, "foreground");
                 background_ = false;
@@ -779,7 +871,7 @@ void App::step(int timeout_ms) {
 void App::flush() {
     display_.setKeyboardShown(!keyboard_.bounds().empty());  // before anything is shown under it
     if (pending_.empty() || !visibleTop()) return;
-    const Rect all{0, 0, canvas_.width(), canvas_.height()};
+    const Rect all{0, 0, logicalW(), logicalH()};
     Rect fast, ui, quality, full;
     // Fast regions are merged, unless the screen draws a moving frame (an area being dragged):
     // then its thin edges stay apart, while few, not refreshed as the whole box they enclose.
@@ -804,10 +896,12 @@ void App::flush() {
     // re-blit) the whole screen. Outside it the canvas keeps what was drawn there last.
     const Rect shown = full.united(quality).united(ui).united(fast);
     if (shown.empty()) return;  // nothing on the screen (an empty paint region would mean all of it)
+    const Rect devShown = toDeviceRect(shown);
     cairo_t* cr = canvas_.cr();
     cairo_save(cr);
-    cairo_rectangle(cr, shown.x, shown.y, shown.w, shown.h);
+    cairo_rectangle(cr, devShown.x, devShown.y, devShown.w, devShown.h);
     cairo_clip(cr);
+    if (activeScale_ != 1.0) cairo_scale(cr, activeScale_, activeScale_);
     canvas_.setPaintRegion(shown);
     guard([&] { visibleTop()->draw(canvas_); });
     if (visibleTop()->showsTabBar()) drawTabBar(cr, tabBar(), kTabNames, tab_);
@@ -821,18 +915,19 @@ void App::flush() {
     cairo_restore(cr);
     cairo_reset_clip(cr);  // even if a screen's draw threw between its own save and restore
     if (!full.empty()) {
-        display_.present(canvas_, shown, Waveform::Full);
-        if (shown.united(inkDirty_) == shown) inkDirty_ = {};  // already on screen, in full quality
-        if (shown.united(hlDirty_) == shown) hlDirty_ = {};
+        display_.present(canvas_, devShown, Waveform::Full);
+        if (devShown.united(inkDirty_) == devShown) inkDirty_ = {};  // already on screen, in full quality
+        if (devShown.united(hlDirty_) == devShown) hlDirty_ = {};
     } else {
-        if (!quality.empty() && quality.united(inkDirty_) == quality) inkDirty_ = {};
-        if (!quality.empty() && quality.united(hlDirty_) == quality) hlDirty_ = {};
+        const Rect devQuality = toDeviceRect(quality);
+        if (!devQuality.empty() && devQuality.united(inkDirty_) == devQuality) inkDirty_ = {};
+        if (!devQuality.empty() && devQuality.united(hlDirty_) == devQuality) hlDirty_ = {};
         if (fastApart)
-            for (const Rect& r : fastParts) display_.present(canvas_, r, Waveform::Fast);
+            for (const Rect& r : fastParts) display_.present(canvas_, toDeviceRect(r), Waveform::Fast);
         else if (!fast.empty())
-            display_.present(canvas_, fast, Waveform::Fast);
-        if (!ui.empty()) display_.present(canvas_, ui, Waveform::Ui);
-        if (!quality.empty()) display_.present(canvas_, quality, Waveform::Quality);
+            display_.present(canvas_, toDeviceRect(fast), Waveform::Fast);
+        if (!ui.empty()) display_.present(canvas_, toDeviceRect(ui), Waveform::Ui);
+        if (!devQuality.empty()) display_.present(canvas_, devQuality, Waveform::Quality);
     }
     if (question && shownSince_ < 0) shownSince_ = clock_();  // its tap guard counts from now
 }

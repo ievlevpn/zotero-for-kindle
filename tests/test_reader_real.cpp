@@ -90,9 +90,45 @@ TEST_CASE("settings: the full-refresh interval is adjustable and remembered") {
     FakeNav nav(lib);
     SettingsScreen s(Config{}, [](Nav&) {});
     s.onShow(nav);
+    s.onGesture(tapAt(s.tabRect(1).center()), nav);  // Display tab
     CHECK(loadSettings(lib, nav.device()).flashEvery == 6);
     s.onGesture(tapAt(s.flashPlusRect().center()), nav);
     CHECK(loadSettings(lib, nav.device()).flashEvery == 7);
     for (int i = 0; i < 20; ++i) s.onGesture(tapAt(s.flashMinusRect().center()), nav);
     CHECK(loadSettings(lib, nav.device()).flashEvery == 1);
+}
+
+TEST_CASE("real pdf: e-ink contrast setting darkens text pixels while keeping white paper clean") {
+    UserError err;
+    auto eng = loadEngine(DocType::Pdf, EngineEnv{"third_party/crengine/cr3gui/data", {"assets/fonts-device"}, test::creCacheDir()}, &err);
+    REQUIRE(eng);
+    REQUIRE(eng->open("tests/data/pdf/sample.pdf", &err));
+    auto avgNonWhite = [&](int contrast) {
+        Layout l;
+        l.width = 600;
+        l.height = 800;
+        l.pdfContrast = contrast;
+        eng->setLayout(l);
+        PageImage img = eng->render(0);
+        REQUIRE_FALSE(img.gray.empty());
+        int whites = 0;
+        int64_t sum = 0, darkCount = 0;
+        for (uint8_t px : img.gray) {
+            if (px == 255) ++whites;
+            else {
+                sum += px;
+                ++darkCount;
+            }
+        }
+        CHECK(whites > static_cast<int>(img.gray.size()) / 2);
+        REQUIRE(darkCount > 0);
+        return static_cast<double>(sum) / static_cast<double>(darkCount);
+    };
+    const double off = avgNonWhite(0);
+    const double light = avgNonWhite(1);
+    const double med = avgNonWhite(2);
+    const double dark = avgNonWhite(3);
+    CHECK(light < off);
+    CHECK(med < light);
+    CHECK(dark < med);
 }

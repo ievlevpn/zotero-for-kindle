@@ -48,6 +48,7 @@ public:
     }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }
+    bool usesNativeScale() const override { return true; }
     void onResize(Nav&) override;  // turned: the book is laid out for the new page area
     bool landscape() const { return pageArea().w > pageArea().h; }
     bool twoColumns() const { return layout_.columns == 2; }

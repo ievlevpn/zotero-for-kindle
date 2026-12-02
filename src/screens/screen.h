@@ -72,6 +72,10 @@ public:
     // Color setting turned on or off (the app shows everything again).
     virtual ColorCaps colorCaps() const { return {}; }
     virtual void setColorScreen(bool /*on*/) {}
+    // Vector UI scale (Settings → Display → Text & UI size): 1.0 Standard, 1.2 Large, 1.35 Larger.
+    // Applied via cairo_scale on UI screens while keeping Reader page bitmaps & pen ink 1:1 native.
+    virtual void setUiScale(double /*scale*/) {}
+    virtual double autoUiScale() const { return 1.0; }
 };
 
 // What a list row shows instead of its byline (download progress or an error), by attachment key.
@@ -105,6 +109,9 @@ public:
     virtual void onClose(Nav&) {}
     // Part of reading (the reader and its panels): turns to landscape when the user chose it.
     virtual bool isReading() const { return false; }
+    // Renders at 1:1 native display pixels even when vector UI scaling is active (the reader's
+    // PDF/EPUB page bitmaps and pen ink).
+    virtual bool usesNativeScale() const { return false; }
     // A page turn is under way (the reader): the app's own pop-ups wait until it has landed.
     virtual bool midTurn() const { return false; }
     // The window changed size (turned): lay out again. Most screens just do what showing does.

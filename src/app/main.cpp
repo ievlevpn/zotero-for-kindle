@@ -13,6 +13,7 @@
 //                                                  reader:<attachment>[:page][:menus|:annotation:<key>]
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <cstdlib>
@@ -365,6 +366,33 @@ int screenshot(std::string screen, const std::string& out, const std::string& db
     return cairo_surface_write_to_png(c.surface(), out.c_str()) == CAIRO_STATUS_SUCCESS ? 0 : 1;
 }
 
+// Detects Kindle's global Display Size (Standard vs Large) for Settings → Display → Text & UI size: Auto.
+double detectSystemUiScale(Lipc& lipc) {
+    if (const char* env = std::getenv("ZK_UI_SCALE"); env && *env) {
+        std::string v(env);
+        for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (v == "large") return 1.2;
+        if (v == "larger") return 1.35;
+        if (v == "standard") return 1.0;
+        try {
+            const double d = std::stod(v);
+            if (d >= 1.0 && d <= 1.5) return d;
+        } catch (...) {
+        }
+    }
+    if (const std::string m = lipc.get("com.lab126.winmgr", "largeMode"); m == "1" || m == "true" || m == "TRUE") return 1.2;
+    std::ifstream prefs("/var/local/java/prefs/com.amazon.ebook.framework.prefs");
+    std::string line;
+    while (std::getline(prefs, line)) {
+        std::string low = line;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (low.find("large_mode=true") != std::string::npos || low.find("largemode=true") != std::string::npos ||
+            low.find("displaysize=large") != std::string::npos || low.find("layout.size=large") != std::string::npos)
+            return 1.2;
+    }
+    return 1.0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -492,6 +520,15 @@ int main(int argc, char** argv) {
     NullSync nullSync;
     App app(*display, noAccountLib, nullSync, *keyboard);
     app.setDeviceSettings(device);
+    {
+        const double autoScale = detectSystemUiScale(*lipc);
+        app.setAutoUiScale(autoScale);
+        const int savedUi = loadSettings(noAccountLib, device).uiScale;
+        const double eff = uiScaleFactor(savedUi, autoScale);
+        app.setUiScale(eff);
+        if (eff != 1.0 || autoScale != 1.0)
+            log(LogLevel::Info, "UI scale: setting %d, auto %.2fx -> %.2fx", savedUi, autoScale, eff);
+    }
     // The open account (spec: multiple accounts, The account session): opened, left and closed only
     // by the switcher — at startup, on a switch, at exit. App reaches it through setSession.
     SwitcherDeps switcherDeps;

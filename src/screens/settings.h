@@ -20,6 +20,8 @@ namespace zk {
 
 class SettingsScreen final : public Screen {
 public:
+    enum class Tab { Sync = 0, Display = 1, App = 2 };
+
     // Collections kept downloaded that still download: a hidden group's (switched off, gone,
     // unreadable) aren't counted.
     static int keptCountFor(Library&);
@@ -40,26 +42,31 @@ public:
     void onTick(Nav&) override;
     bool showsTabBar() const override { return false; }
 
-    Rect intervalRect(int i) const;  // Off, 5, 10, 30 min
-    Rect toggleRect() const;
-    Rect removeRect() const;
-    Rect accountRect() const;
-    Rect readTagRect() const;  // Change… opens ReadTagScreen
-    Rect flashMinusRect() const;  // "Full refresh every N pages" (reader), 1–12
+    Tab activeTab() const { return tab_; }
+    void setTab(Tab t) { tab_ = t; }
+    Rect tabRect(int i) const;          // 0 Sync, 1 Display, 2 App
+    Rect intervalRect(int i) const;     // Sync: Off, 5, 10, 30 min
+    Rect toggleRect() const;            // Sync: Keep all highlights offline
+    Rect removeRect() const;            // Sync: Remove all downloads
+    Rect accountRect() const;           // Sync: Manage…
+    Rect readTagRect() const;           // Sync: Change… opens ReadTagScreen
+    Rect uiScaleRect(int i) const;      // Display: Auto, Standard, Large, Larger
+    Rect pdfContrastRect(int i) const;  // Display: Off, Light, Medium, Dark
+    Rect flashMinusRect() const;        // Display: "Full refresh every N pages" (reader), 1–12
     Rect flashPlusRect() const;
-    Rect updateRect() const;
-    Rect pluginsRect() const;  // the whole Plugins row: opens the list
+    Rect updateRect() const;            // App: Check for updates / View update
+    Rect pluginsRect() const;           // App: the whole Plugins row: opens the list
     bool homeRow() const { return homeRow_; }
-    Rect homeRect() const;  // the whole Home row (empty without it): opens Settings → Home
+    Rect homeRect() const;              // App: the whole Home row (empty without it): opens Settings → Home
     std::string homeLine() const { return homeLine_; }  // "Built-in", "Reading Desk — Desk", "Desk — not available"
     bool groupsRow() const { return groupsRow_; }
-    Rect groupsRect() const;  // the whole Group libraries row (in WebDAV's place): opens the list
+    Rect groupsRect() const;            // Sync: the whole Group libraries row (in WebDAV's place): opens the list
     std::string groupsLine() const { return groupsLine_; }  // "2 on · 1 no longer available"
-    std::string accountLine() const;  // the account row's second line
-    std::string pluginsLine() const;  // "3 on · 1 needs attention"
+    std::string accountLine() const;    // the account row's second line
+    std::string pluginsLine() const;    // "3 on · 1 needs attention"
     bool pluginsDot() const { return pluginsDot_; }  // plugin updates are waiting (Nav::catalog)
-    Rect aboutTextRect() const;  // the About row's second line (two lines at most)
-    std::string updateLine() const;  // the About row's second line: version, or the last check's result
+    Rect aboutTextRect() const;         // App: the About row's second line (two lines at most)
+    std::string updateLine() const;     // App: the About row's second line: version, or the last check's result
     // The Downloaded files row's text: the size, or while Remove all waits for its second tap, what
     // it will do (with kept collections: that it stops keeping them, so nothing comes back unasked).
     std::string storageLine() const;
@@ -70,6 +77,7 @@ private:
     void load(Nav&);
     void loadHome(Nav&);
     bool hasReadyUpdate() const;
+    Tab tab_ = Tab::Sync;
     Config config_;
     std::function<Config()> configFn_;
     std::function<void(Nav&)> changeAccount_;
@@ -83,6 +91,9 @@ private:
     std::string updateResult_;
     int interval_ = 10;
     int flashEvery_ = 6;
+    int uiScale_ = 0;
+    int pdfContrast_ = 2;
+    double autoUiScale_ = 1.0;
     bool allOffline_ = false;
     std::string readTag_;
     bool confirmRemove_ = false;

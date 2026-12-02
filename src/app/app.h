@@ -58,6 +58,10 @@ public:
     void setSystemInkRect(Rect r) override { display_.setSystemInkRect(r); }
     ColorCaps colorCaps() const override { return display_.colorCaps(); }
     void setColorScreen(bool on) override;
+    void setUiScale(double scale) override;
+    void setAutoUiScale(double scale) { autoUiScale_ = scale > 0.5 ? scale : 1.0; }
+    double autoUiScale() const override { return autoUiScale_; }
+    double activeUiScale() const { return activeScale_; }
     // Palm rejection: touches are ignored while the pen is in range and this long after it left.
     static constexpr int64_t kPalmMs = 700;
     // No pen event this long: not near any more (a Leave may have been lost). A pen held still
@@ -157,6 +161,12 @@ private:
     void guard(const std::function<void()>&);  // runs screen code; DbError -> a toast
     void flush();
     Rect tabBar() const;
+    double clampedUiScale() const;
+    void applyScreenMetrics(const Screen* s);
+    int logicalW() const;
+    int logicalH() const;
+    Rect toDeviceRect(Rect r) const;
+    Point toLogical(Point p) const;
 
     Display& display_;
     Library& lib_;
@@ -202,6 +212,11 @@ private:
     std::function<void(const char*)> heartbeat_;
     std::function<bool()> readingLandscape_;
     Orientation orientation_ = Orientation::Portrait;
+    double baseScale_ = 1.0;    // initial metrics().scale (ScaledDisplay on low-DPI devices)
+    double uiScale_ = 1.0;      // user-selected UI scale (1.0 / 1.2 / 1.35)
+    double autoUiScale_ = 1.0;  // detected Kindle Display Size (1.0 Standard / 1.2 Large)
+    double activeScale_ = 1.0;  // currently active cairo_scale (1.0 on ReaderScreen)
+    std::map<uint64_t, std::pair<int, int>> screenSizes_;  // last logical size seen per screen serial
     void applyOrientation();  // the visible screen and the setting decide
     void resized();           // the display turned: new metrics, canvas, layout
     // Events that make a screen reload (a finished sync, …) wait while it is hidden: reloading

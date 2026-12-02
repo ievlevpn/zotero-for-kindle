@@ -478,14 +478,20 @@ bool ReaderScreen::refuseReadOnly(Nav& nav, bool always) {
 void ReaderScreen::onShow(Nav& nav) {
     notePicking_ = false;
     readLibrary(nav);
+    const AppSettings appSet = loadSettings(nav.library(), nav.device());
     if (worker_) {  // back from a pushed panel: the book stays open (its notes may have changed)
+        if (type_ == DocType::Pdf && layout_.pdfContrast != appSet.pdfContrast) {
+            layout_.pdfContrast = appSet.pdfContrast;
+            applyLayout(layout_, nav);
+        }
         refreshScribbleMeta(nav);
         sendAnnotations(nav, true);  // unchanged: the app's redraw is the only repaint
         if (scribble_) syncScribbleSystemInk(nav);
         return;
     }
-    twoColumnsSetting_ = loadSettings(nav.library(), nav.device()).twoColumns;
+    twoColumnsSetting_ = appSet.twoColumns;
     layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_);
+    if (type_ == DocType::Pdf) layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
     penWrites_ = nav.device().get(kPenModeKey).value_or("") != "tap";
     penButtonHighlights_ = nav.device().get(kPenButtonKey).value_or("") == "highlight";
@@ -1375,7 +1381,7 @@ bool ReaderScreen::scribbleControls() const {
     return type_ == DocType::Pdf && !readOnly_ && !web_ && !preview_ && image_ && !error_ &&
            (penOnKindle_ || scribblePageCount_ > 0 || metrics().width >= 1800);
 }
-Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 166, H() - kFooterH, 166, kFooterH}; }
+Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 176, H() - kFooterH, 176, kFooterH}; }
 Rect ReaderScreen::colourChipRect() const {
     const int pageLeft = scribbleControls() ? scratchRect().x - 20 - 180 : W() - kMargin - 260;
     return {pageLeft - 100, H() - kFooterH, 90, kFooterH};
@@ -1999,14 +2005,41 @@ void ReaderScreen::draw(Canvas& canvas) {
             drawText(cr, footerLeft(), {kSans, 6.5, 400, false, kTertiary}, {kMargin, f.y + 12, leftW, 40}, 1);
         if (scribbleControls()) {
             const Rect sr = scratchRect();
-            const std::string lbl = scribblePageCount_ > 0 ? "Scratch (" + std::to_string(scribblePageCount_) + ")" : "Scratch";
-            roundedRect(cr, sr.x + 4, sr.y + 9, sr.w - 8, sr.h - 18, 12);
-            gray(cr, 255);
-            cairo_fill_preserve(cr);
-            gray(cr, kInk);
+            // Quiet borderless footer entry: hairline divider + muted pencil glyph + label + faint count.
+            cairo_save(cr);
+            gray(cr, kRule);
             cairo_set_line_width(cr, 2);
+            cairo_move_to(cr, sr.x + 1, sr.y + 18);
+            cairo_line_to(cr, sr.x + 1, sr.y + sr.h - 18);
             cairo_stroke(cr);
-            centredText(cr, lbl, {kSans, 6.5, 600, false, kInk}, sr);
+
+            const double ix = sr.x + 18;
+            const double iy = sr.y + (sr.h - 22) / 2.0;
+            const double s = 22.0 / 24.0;
+            gray(cr, 100);
+            cairo_set_line_width(cr, 2.2);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+            cairo_move_to(cr, ix + 16.5 * s, iy + 3.5 * s);
+            cairo_line_to(cr, ix + 20.0 * s, iy + 7.0 * s);
+            cairo_line_to(cr, ix + 7.5 * s, iy + 19.5 * s);
+            cairo_line_to(cr, ix + 3.0 * s, iy + 20.5 * s);
+            cairo_line_to(cr, ix + 4.0 * s, iy + 16.0 * s);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            cairo_move_to(cr, ix + 13.5 * s, iy + 20.5 * s);
+            cairo_line_to(cr, ix + 20.5 * s, iy + 20.5 * s);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+
+            const TextStyle lblStyle{kSans, 6.5, 500, false, kSecondary};
+            const int textX = sr.x + 48;
+            const TextResult res = drawText(cr, "Scratch", lblStyle, {textX, f.y + 12, sr.x + sr.w - textX, 40}, 1);
+            if (scribblePageCount_ > 0) {
+                const int cntX = textX + res.width + 8;
+                drawText(cr, std::to_string(scribblePageCount_), {kSans, 6.5, 400, false, kTertiary},
+                         {cntX, f.y + 12, std::max(0, sr.x + sr.w - cntX), 40}, 1);
+            }
         }
         if (penControls()) {
             auto dot = [&](double cx, double cy, double r, const std::string& colour) {

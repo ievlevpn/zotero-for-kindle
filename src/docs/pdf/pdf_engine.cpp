@@ -403,7 +403,46 @@ PageImage PdfEngine::render(int page) {
     }
     fz_catch(ctx_) { ok = false; }
     fz_drop_pixmap(ctx_, pix);  // the samples are the image's: not freed with it
-    if (!ok) std::fill(out.begin(), out.end(), 255);  // half-drawn: a blank page, as before
+    if (!ok) {
+        std::fill(out.begin(), out.end(), 255);  // half-drawn: a blank page, as before
+        return img;
+    }
+    // E-ink contrast/gamma darkening: thin LaTeX/serif stems anti-alias to pale gray on reflective
+    // 16-level e-ink; pulling mid-tones down keeps pure white (255) clean while making text crisp.
+    const int level = std::clamp(layout_.pdfContrast, 0, 3);
+    if (level > 0) {
+        static constexpr double kGammas[4] = {1.0, 1.35, 1.75, 2.30};
+        const double gamma = kGammas[level];
+        uint8_t lut[256];
+        lut[0] = 0;
+        lut[255] = 255;
+        for (int i = 1; i < 255; ++i)
+            lut[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * std::pow(i / 255.0, gamma)), 0L, 255L));
+        if (!color_) {
+            for (uint8_t& px : out) px = lut[px];
+        } else {
+            // Preserve hue on color screens (ColorSoft): apply full gamma to neutral/gray text and
+            // faint scans, tapering smoothly for saturated figures so colors stay true.
+            for (size_t i = 0; i + 2 < out.size(); i += 3) {
+                const int r = out[i], g = out[i + 1], b = out[i + 2];
+                const int hi = std::max({r, g, b});
+                const int lo = std::min({r, g, b});
+                const int chroma = hi - lo;
+                if (chroma == 0) {
+                    const uint8_t v = lut[r];
+                    out[i] = out[i + 1] = out[i + 2] = v;
+                } else {
+                    const int y = (77 * r + 150 * g + 29 * b) >> 8;
+                    if (y > 0) {
+                        const int targetY = (lut[y] * (255 - chroma) + y * chroma) / 255;
+                        out[i] = static_cast<uint8_t>(std::min(255, (r * targetY + y / 2) / y));
+                        out[i + 1] = static_cast<uint8_t>(std::min(255, (g * targetY + y / 2) / y));
+                        out[i + 2] = static_cast<uint8_t>(std::min(255, (b * targetY + y / 2) / y));
+                    }
+                }
+            }
+        }
+    }
     return img;
 }
 

@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include "app/app.h"
 #include "app/settings_store.h"
 #include "app/startup.h"
+#include "fake_display.h"
 #include "fake_http.h"
 #include "fake_nav.h"
 #include "fake_plugins.h"
@@ -251,6 +253,9 @@ TEST_CASE("setup, setup error and settings match the reviewed goldens") {
     settings.onShow(nav);
     settings.draw(c);
     test::checkGolden(c, "tests/golden/settings.png");
+    settings.setTab(SettingsScreen::Tab::Display);
+    settings.draw(c);
+    test::checkGolden(c, "tests/golden/settings-display.png");
 }
 
 TEST_CASE("settings: the Home choice is kept with the other settings") {
@@ -284,15 +289,16 @@ TEST_CASE("settings: the Home row shows with a home screen to pick; Settings →
 
     entries.home = {{"desk", "Desk", "home", "Reading Desk", ""}, {"riffle", "Feed Riffle", "today", "Today", ""}};
     ++entries.v;
+    plain.onGesture(tapAt(plain.tabRect(2).center()), nav);  // App tab
     nav.damages.clear();
-    plain.onTick(nav);  // a plugin loaded meanwhile: the row comes, the rows move
+    plain.onTick(nav);  // a plugin loaded meanwhile: the row comes
     CHECK(plain.homeRow());
     REQUIRE_FALSE(nav.damages.empty());
     CHECK(nav.damages.back().rect == Rect{0, 0, 1236, 1547});
     CHECK(plain.homeLine() == "Built-in");
     CHECK(plain.pluginsRect().y + plain.pluginsRect().h <= plain.homeRect().y);
     CHECK(plain.homeRect().y + plain.homeRect().h <= plain.updateRect().y);
-    CHECK(plain.pluginsRect().y < pluginsBefore.y);  // closed up to make room
+    CHECK(plain.pluginsRect().y == pluginsBefore.y);  // App tab has plenty of room without shifting Plugins
 
     plain.onGesture(tapAt(plain.homeRect().center()), nav);
     REQUIRE(nav.pushed.size() == 1);
@@ -374,13 +380,14 @@ TEST_CASE("settings: Settings and Settings → Home with the Home row match thei
         settings.onShow(nav);
         REQUIRE(settings.homeRow());
         for (const Rect& r : {settings.accountRect(), settings.readTagRect(), settings.intervalRect(3), settings.toggleRect(),
-                              settings.removeRect(), settings.flashPlusRect(), settings.pluginsRect(), settings.homeRect(),
-                              settings.updateRect(), settings.aboutTextRect()})
+                              settings.removeRect(), settings.uiScaleRect(3), settings.pdfContrastRect(3), settings.flashPlusRect(),
+                              settings.pluginsRect(), settings.homeRect(), settings.updateRect(), settings.aboutTextRect()})
             CHECK(inside(r));
-        // Rows don't overlap: each ends above the next one's rule.
+        // Rows within each tab don't overlap.
         CHECK(settings.intervalRect(0).y + settings.intervalRect(0).h <= settings.toggleRect().y);
-        CHECK(settings.removeRect().y + settings.removeRect().h < settings.flashPlusRect().y);
-        CHECK(settings.flashPlusRect().y + settings.flashPlusRect().h < settings.pluginsRect().y);
+        CHECK(settings.toggleRect().y + settings.toggleRect().h < settings.removeRect().y);
+        CHECK(settings.uiScaleRect(0).y + settings.uiScaleRect(0).h < settings.pdfContrastRect(0).y);
+        CHECK(settings.pdfContrastRect(0).y + settings.pdfContrastRect(0).h < settings.flashPlusRect().y);
         CHECK(settings.pluginsRect().y + settings.pluginsRect().h <= settings.homeRect().y);
         CHECK(settings.homeRect().y + settings.homeRect().h <= settings.updateRect().y);
         HomeSettingScreen home([&] { return &host; });
@@ -390,9 +397,68 @@ TEST_CASE("settings: Settings and Settings → Home with the Home row match thei
         CHECK(inside(home.noteRect()));
         if (m != &kPw5) continue;
         Canvas c(m->width, m->height);
+        settings.setTab(SettingsScreen::Tab::App);
         settings.draw(c);
         checkGolden(c, "tests/golden/settings-home-row.png");
         home.draw(c);
         checkGolden(c, "tests/golden/settings-home.png");
     }
+}
+
+TEST_CASE("settings: Display tab switches UI scale and PDF contrast and saves them") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ScopedMetrics scribe(kScribe);
+    FakeDisplay display;
+    display.w = kScribe.width;
+    display.h = kScribe.height;
+    FakeSync sync;
+    FakeKeyboard kb;
+    DeviceSettings dev("");
+    App app(display, lib, sync, kb);
+    app.setDeviceSettings(dev);
+    app.setAutoUiScale(1.2);
+
+    auto s = std::make_unique<SettingsScreen>(good(), [](Nav&) {});
+    auto* sp = s.get();
+    app.setRoot(0, std::move(s));
+    app.start();
+    CHECK(sp->activeTab() == SettingsScreen::Tab::Sync);
+
+    // Swipe left to Display tab.
+    sp->onGesture(Gesture{GestureType::Swipe, {900, 800}, {400, 800}, Direction::Left}, app);
+    CHECK(sp->activeTab() == SettingsScreen::Tab::Display);
+
+    // Select Large (index 2 -> 1.2x) and Dark PDF contrast (index 3).
+    sp->onGesture(tapAt(sp->uiScaleRect(2).center()), app);
+    CHECK(loadSettings(lib, dev).uiScale == 2);
+    CHECK(metrics().width == static_cast<int>(std::lround(kScribe.width / 1.2)));
+    CHECK(metrics().height == static_cast<int>(std::lround(kScribe.height / 1.2)));
+
+    sp->onGesture(tapAt(sp->pdfContrastRect(3).center()), app);
+    CHECK(loadSettings(lib, dev).pdfContrast == 3);
+
+    // A screen declaring usesNativeScale() (like ReaderScreen) always receives 1:1 native metrics.
+    struct NativeScreen final : Screen {
+        int seenW = 0, seenH = 0;
+        bool usesNativeScale() const override { return true; }
+        bool showsTabBar() const override { return false; }
+        void onShow(Nav&) override {
+            seenW = metrics().width;
+            seenH = metrics().height;
+        }
+        void draw(Canvas&) override {}
+        void onGesture(const Gesture&, Nav&) override {}
+    };
+    auto ns = std::make_unique<NativeScreen>();
+    auto* nsp = ns.get();
+    app.push(std::move(ns));
+    CHECK(nsp->seenW == kScribe.width);
+    CHECK(nsp->seenH == kScribe.height);
+    CHECK(app.activeUiScale() == doctest::Approx(1.0));
+
+    // Popping back restores the 1.2x logical UI metrics cleanly.
+    app.pop();
+    CHECK(metrics().width == static_cast<int>(std::lround(kScribe.width / 1.2)));
+    CHECK(app.activeUiScale() == doctest::Approx(1.2));
 }
