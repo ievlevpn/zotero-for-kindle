@@ -10,7 +10,9 @@
 #include <fbink.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <linux/fb.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <unistd.h>
@@ -57,6 +59,11 @@ void writeWake() {
 // SIGWINCH, from the launcher when Zotero is started again while it runs (assets/launcher/Zotero.sh):
 // come to the front. The handler only notes it and wakes the loop (both async-signal-safe).
 volatile sig_atomic_t gRaiseRequested = 0;
+
+// Active MTK /dev/fb0 fd while hardware stylus mode is on, for async-signal-safe emergency exit.
+volatile sig_atomic_t gStylusFb = -1;
+constexpr unsigned long kMxcfbSetStylusMode = 0x4004464cu;  // _IOW('F', 0x4C, uint32_t)
+constexpr const char* kStylusMark = "/tmp/zk-stylus-mode";
 
 void onRaiseSignal(int) {
     gRaiseRequested = 1;
@@ -161,6 +168,8 @@ public:
             deviceName_ = state.device_name;
             ppi_ = state.screen_dpi;
             panelFound_ = state.has_color_panel;
+            isMtk_ = state.is_mtk;
+            fbInverted_ = state.inverted_grayscale;
             reagl_ = pageReagl(state.is_mtk, std::getenv("ZK_REAGL"));
             log(LogLevel::Info,
                 "FBInk: %s (%s, id %#x), view %ux%u, %u bpp, pixel format %u, rotation %u, color panel %s, MTK %s",
@@ -196,19 +205,25 @@ public:
 
         {
             // The panel is portrait in its native orientation; the root window shows how it's turned now.
+            // Prefer the raw kernel Wacom digitizer on Scribe devices (lower latency, sub-pixel
+            // resolution vs Amazon's virtual stylus-custom device); ZK_RAW_PEN=0 forces stylus-custom.
+            const char* rawEnv = std::getenv("ZK_RAW_PEN");
+            rawPen_ = wet_ != nullptr ||
+                      (deviceName_.find("Scribe") != std::string::npos && !(rawEnv && std::strcmp(rawEnv, "0") == 0));
             const int rw = DisplayWidth(dpy_, scr), rh = DisplayHeight(dpy_, scr);
-            pen_ = std::make_unique<EvdevPen>(std::min(rw, rh), std::max(rw, rh), wet_ != nullptr);
+            pen_ = std::make_unique<EvdevPen>(std::min(rw, rh), std::max(rw, rh), rawPen_);
             updatePenView();
             if (wet_ && !wet_->connect(win_, std::min(rw, rh), std::max(rw, rh))) {
-                // No wet ink after all: the status bar back, and the pen as the system re-sends it.
+                // No wet ink after all: the status bar back, keep raw pen on Scribe.
                 wet_.reset();
                 title_.replace(title_.find("PC:N"), 4, "PC:T");
                 XStoreName(dpy_, win_, title_.c_str());
                 XFlush(dpy_);
-                pen_ = std::make_unique<EvdevPen>(std::min(rw, rh), std::max(rw, rh));
+                pen_ = std::make_unique<EvdevPen>(std::min(rw, rh), std::max(rw, rh), rawPen_);
                 updatePenView();
             }
         }
+        initStylusMode();
         if (gWakePipe[0] < 0 && ::pipe(gWakePipe) == 0) {
             for (int fd : gWakePipe) {
                 ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -232,7 +247,7 @@ public:
     void updatePenView() {
         if (!pen_) return;
         int turns = 0;
-        if (wet_) {
+        if (rawPen_) {
             if (FILE* f = std::fopen("/sys/class/graphics/fb0/rotate", "r")) {
                 int r = 3;
                 if (std::fscanf(f, "%d", &r) == 1) turns = ((3 - r) % 4 + 4) % 4;
@@ -250,6 +265,8 @@ public:
 
     ~X11Display() override {
         setUiWaker(nullptr);
+        endStylusMode();
+        if (stylusSupported_) ::unlink(kStylusMark);
         wet_.reset();  // leaves the handler off before our window goes
         shm_.release();  // while the display is still open
         if (image_) {
@@ -284,6 +301,7 @@ public:
     }
     // The device test: the gray path as color off shows it, or a color path, with this waveform.
     bool presentWith(const Canvas& canvas, Rect r, ColorPath path, ColorWfm wfm) override {
+        endStylusMode();
         r = r.intersected({0, 0, w_, h_});
         if (r.empty() || !dpy_) return false;
         if ((path == ColorPath::X && !x32_) || (path == ColorPath::Fb && !fbWritable())) return false;
@@ -326,12 +344,31 @@ public:
     void present(const Canvas& canvas, Rect r, Waveform w) override {
         r = r.intersected({0, 0, w_, h_});
         if (r.empty() || !dpy_) return;
+        // MTK hardware stylus mode: write pixels straight to mmap(/dev/fb0) and trigger a
+        // non-colliding DU refresh with zero X11 round-trip (matches Amazon's WetInkHandler).
+        if (w == Waveform::Ink && stylusSupported_ && stylusStrokeWanted_) {
+            if (!stylusModeActive_) beginStylusMode();
+            if (stylusModeActive_ && canDirectFb(r)) {
+                if (path_ == ColorPath::Gray && !x32_) canvas.toGray(pix8_, w_, r);
+                else convert(canvas, r);
+                blitDirectFb(canvas, r);
+                stylusXDirty_ = stylusXDirty_.united(r);
+                cfg_.wfm_mode = WFM_DU;
+                cfg_.is_flashing = false;
+                fbink_refresh(fb_, r.y + originY_, r.x + originX_, r.w, r.h, &cfg_);
+                return;
+            }
+        } else if (stylusModeActive_ || !stylusXDirty_.empty()) {
+            endStylusMode();
+        }
         const int64_t t0 = nowMs();
         if (path_ == ColorPath::Gray && !x32_) {  // color off on an 8-bit X: as it always was
             canvas.toGray(pix8_, w_, r);
             putAndRefresh(r, w);
         } else {
-            waitIfColoredBefore();
+            // Never stall fast live Ink, Highlight, or Fast updates on fbink_wait_for_complete
+            // (eliminates first-stroke delay on Colorsoft).
+            if (w != Waveform::Ink && w != Waveform::Highlight && w != Waveform::Fast) waitIfColoredBefore();
             putAndRefresh(r, w, convert(canvas, r));
         }
         if (static_cast<int64_t>(r.w) * r.h * 2 >= static_cast<int64_t>(w_) * h_)  // a page, not a button
@@ -341,6 +378,12 @@ public:
     }
 
     bool repaintsOnForeground() const override { return true; }  // Expose: from the backing store
+    bool hasFastStylusMode() const override { return stylusSupported_; }
+    void setStylusStroke(bool active) override {
+        if (!stylusSupported_) return;
+        stylusStrokeWanted_ = active;
+        if (!active && (stylusModeActive_ || !stylusXDirty_.empty())) endStylusMode();
+    }
     bool systemInk() const override { return wet_ && (wet_->connected() || wetSuspended_ || wetReconnectPending_); }
     // The handler's 3.5 (its notebook's default pen) draws about the app's 7 px line.
     void setSystemInkWidth(int px) override {
@@ -432,7 +475,7 @@ public:
         }
         // The pen first: its strokes are what must not wait (palm touches queued behind it are
         // then dropped by the app while the pen is near).
-        if (pen_ && wet_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
+        if (pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
             lastTurnCheckMs_ = nowMs();
             updatePenView();
         }
@@ -479,6 +522,7 @@ public:
                     // Repaint the exposed area from the backing store: flash only after wake.
                     exposed_ = exposed_.united({ev.xexpose.x, ev.xexpose.y, ev.xexpose.width, ev.xexpose.height});
                     if (ev.xexpose.count == 0) {
+                        endStylusMode();
                         const Rect shown = exposed_.intersected({0, 0, w_, h_});
                         const Waveform w = expose_.onExpose();
                         if (!shown.empty()) {
@@ -537,6 +581,7 @@ private:
     }
 
     void setBackground(bool background, std::vector<InputEvent>& out) {
+        if (background) endStylusMode();
         if (background == background_) return;
         background_ = background;
         recolorDue_ |= gate(gate_.setForeground(!background), background ? "in the background" : "in front");
@@ -569,11 +614,18 @@ private:
     // The window turned (or the window manager settled its size): new backing store, FBInk state
     // for the rotated framebuffer, and a Resize for the app.
     void resize(int w, int h, std::vector<InputEvent>& out) {
+        endStylusMode();
         w_ = w;
         h_ = h;
         Window child;
         XTranslateCoordinates(dpy_, win_, DefaultRootWindow(dpy_), 0, 0, &originX_, &originY_, &child);
         if (fb_ >= 0 && fbink_reinit(fb_, &cfg_) < 0) log(LogLevel::Warn, "FBInk reinit after a turn failed");
+        if (fb_ >= 0) {
+            FBInkState state{};
+            fbink_get_state(&cfg_, &state);
+            fbInverted_ = state.inverted_grayscale;
+        }
+        initDirectFb();
         decideColor();  // the framebuffer may not turn with the window
         makeImage();
         updatePenView();
@@ -588,14 +640,15 @@ private:
 
     // The gray path (color off): the image to X, then the refresh with the waveform's mode.
     void putAndRefresh(Rect r, Waveform w) {
+        if (w != Waveform::Ink && (stylusModeActive_ || !stylusXDirty_.empty())) endStylusMode();
         putImage(r);
         XSync(dpy_, False);
         if (fb_ < 0) return;
         if (w == Waveform::Quality && reagl_ && refreshReagl(r)) return;
-        cfg_.wfm_mode = w == Waveform::Ink    ? WFM_A2
-                   : w == Waveform::Fast ? WFM_DU
-                   : w == Waveform::Ui   ? WFM_GL16
-                                         : WFM_GC16;
+        cfg_.wfm_mode = w == Waveform::Ink                       ? (isMtk_ ? WFM_DU : WFM_A2)
+                   : w == Waveform::Fast                      ? WFM_DU
+                   : w == Waveform::Ui || w == Waveform::Highlight ? WFM_GL16
+                                                              : WFM_GC16;
         cfg_.is_flashing = w == Waveform::Full;
         fbink_refresh(fb_, r.y + originY_, r.x + originX_, r.w, r.h, &cfg_);
     }
@@ -617,6 +670,7 @@ private:
     // A color path (or gray on a 32-bit X): the image to X, the RGB to the framebuffer on that
     // path, then the refresh with the color panel's waveform for `w`.
     void putAndRefresh(Rect r, Waveform w, bool colored) {
+        if (w != Waveform::Ink && (stylusModeActive_ || !stylusXDirty_.empty())) endStylusMode();
         put(r);
         if (fb_ < 0) return;
         // Only a colored region goes to the framebuffer, and only while nothing can be over the
@@ -653,16 +707,22 @@ private:
             case ColorWfm::Gcc16: cfg_.wfm_mode = WFM_GCC16; break;
             case ColorWfm::Auto: cfg_.wfm_mode = WFM_AUTO; break;
             case ColorWfm::Keep:
-                cfg_.wfm_mode = w == Waveform::Ink ? WFM_A2 : w == Waveform::Fast ? WFM_DU : w == Waveform::Ui ? WFM_GL16 : WFM_GC16;
+                cfg_.wfm_mode = w == Waveform::Ink                            ? (isMtk_ ? WFM_DU : WFM_A2)
+                              : w == Waveform::Fast                           ? WFM_DU
+                              : w == Waveform::Ui || w == Waveform::Highlight ? WFM_GL16
+                                                                              : WFM_GC16;
                 break;
         }
         cfg_.is_flashing = w == Waveform::Full;
         const int rc = fbink_refresh(fb_, r.y + originY_, r.x + originX_, r.w, r.h, &cfg_);
         log(rc < 0 ? LogLevel::Warn : LogLevel::Debug, "refresh %d,%d %dx%d path %s %s%s%s: %d", r.x, r.y, r.w, r.h,
             colorPathName(path_), colorWfmName(cw), cfg_.is_flashing ? " flashing" : "", colored ? " colored" : "", rc);
-        // The driver works asynchronously: the next update waits until a colored one has finished
-        // (KOReader does the same on these panels), so nothing lands over it half-way.
-        if (colored && cw != ColorWfm::Keep) waitBeforeNext_ = true;
+        // The driver works asynchronously: the next non-live update waits until a recent colored
+        // one has finished (KOReader does the same on these panels), so nothing lands over it half-way.
+        if (colored && cw != ColorWfm::Keep) {
+            waitBeforeNext_ = true;
+            lastColorRefreshMs_ = nowMs();
+        }
         return rc >= 0;
     }
 
@@ -678,6 +738,7 @@ private:
     // The framebuffer path may write again: the whole window once in color from rgb_ (what was
     // shown meanwhile, under the keyboard or a dialog, went out gray). A gray window: X has it.
     void recolor() {
+        endStylusMode();
         if (path_ != ColorPath::Fb || !gate_.allowed() || fb_ < 0 || rgb_.size() != (size_t)w_ * h_) return;
         const Rect all{0, 0, w_, h_};
         const bool colored = isColored(rgb_.data(), w_ * 4, all);
@@ -693,6 +754,7 @@ private:
     void waitIfColoredBefore() {
         if (!waitBeforeNext_ || fb_ < 0) return;
         waitBeforeNext_ = false;
+        if (lastColorRefreshMs_ > 0 && nowMs() - lastColorRefreshMs_ >= 450) return;
         const int rc = fbink_wait_for_complete(fb_, LAST_MARKER);
         if (rc < 0) log(LogLevel::Debug, "waiting for the colored refresh: %d", rc);
     }
@@ -887,6 +949,7 @@ private:
     bool fbRawOk_ = true;          // FBInk can write pixels (built with image support)
     bool wfmAuto_ = false;         // ZK_COLOR_WFM=auto
     bool waitBeforeNext_ = false;  // a colored refresh is on its way
+    int64_t lastColorRefreshMs_ = 0;
     bool reagl_ = false;           // page content with REAGL (pageReagl)
     // The framebuffer path writes only while nothing can be over the window (platform/color.h).
     FbColorGate gate_;
@@ -908,6 +971,138 @@ private:
     int ppi_ = 0;
     std::unique_ptr<EvdevPen> pen_;
     std::string title_ = kWindowTitle;
+    // Direct /dev/fb0 mapping for MTK hardware stylus mode (bypasses X11 round-trip during ink).
+    void initDirectFb() {
+        fbPtr_ = nullptr;
+        fbSize_ = 0;
+        fbLineLen_ = 0;
+        fbBpp_ = 0;
+        fbXres_ = fbYres_ = 0;
+        fbRShift_ = 16;
+        fbGShift_ = 8;
+        fbBShift_ = 0;
+        fbAlphaMask_ = 0;
+        if (fb_ < 0 || !isMtk_ || wet_) return;
+        size_t sz = 0;
+        unsigned char* p = fbink_get_fb_pointer(fb_, &sz);
+        if (!p || sz == 0) return;
+        struct fb_var_screeninfo vinfo {};
+        struct fb_fix_screeninfo finfo {};
+        fbink_get_fb_info(&vinfo, &finfo);
+        if ((vinfo.bits_per_pixel != 32 && vinfo.bits_per_pixel != 8) || finfo.line_length == 0) return;
+        if (vinfo.bits_per_pixel == 8 && fbInverted_) return;  // night mode: let X11 invert cleanly
+        const size_t panOff =
+            static_cast<size_t>(vinfo.yoffset) * finfo.line_length + static_cast<size_t>(vinfo.xoffset) * (vinfo.bits_per_pixel / 8);
+        const size_t needed = panOff + static_cast<size_t>(finfo.line_length) * vinfo.yres;
+        if (needed > sz) return;
+        fbPtr_ = p + panOff;
+        fbSize_ = sz - panOff;
+        fbLineLen_ = static_cast<int>(finfo.line_length);
+        fbBpp_ = static_cast<int>(vinfo.bits_per_pixel);
+        fbXres_ = static_cast<int>(vinfo.xres);
+        fbYres_ = static_cast<int>(vinfo.yres);
+        fbRShift_ = vinfo.red.offset;
+        fbGShift_ = vinfo.green.offset;
+        fbBShift_ = vinfo.blue.offset;
+        fbAlphaMask_ =
+            vinfo.transp.length ? (((1u << vinfo.transp.length) - 1u) << vinfo.transp.offset) : 0u;
+        log(LogLevel::Info, "pen: direct fb0 ready (%dx%d, %d bpp, stride %d, rgb %u/%u/%u)", fbXres_, fbYres_, fbBpp_,
+            fbLineLen_, fbRShift_, fbGShift_, fbBShift_);
+    }
+
+    void initStylusMode() {
+        stylusSupported_ = false;
+        if (fb_ < 0 || !isMtk_ || wet_) return;
+        if (const char* off = std::getenv("ZK_NO_STYLUS_MODE"); off && *off && std::strcmp(off, "0") != 0) return;
+        const bool tryStylus = deviceName_.find("Scribe") != std::string::npos || envIs("ZK_STYLUS_MODE", "1");
+        if (!tryStylus) return;
+        initDirectFb();
+        const int rc = fbink_mtk_toggle_pen_mode(fb_, true);
+        if (rc >= 0) {
+            fbink_mtk_toggle_pen_mode(fb_, false);
+            stylusSupported_ = true;
+            if (const int fd = ::open(kStylusMark, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644); fd >= 0) ::close(fd);
+            log(LogLevel::Info, "pen: MTK hardware stylus mode enabled%s", fbPtr_ ? " (direct fb0)" : " (X11)");
+        } else {
+            log(LogLevel::Info, "pen: MTK hardware stylus mode unsupported (%d)", rc);
+        }
+    }
+
+    void beginStylusMode() {
+        if (stylusModeActive_ || !stylusSupported_ || fb_ < 0) return;
+        if (fbink_mtk_toggle_pen_mode(fb_, true) >= 0) {
+            stylusModeActive_ = true;
+            gStylusFb = fb_;
+        } else {
+            stylusSupported_ = false;
+        }
+    }
+
+    void endStylusMode() {
+        if (stylusModeActive_) {
+            gStylusFb = -1;
+            if (fb_ >= 0) fbink_mtk_toggle_pen_mode(fb_, false);
+            stylusModeActive_ = false;
+        }
+        if (!stylusXDirty_.empty() && dpy_) {
+            putImage(stylusXDirty_);
+            XSync(dpy_, False);
+            stylusXDirty_ = {};
+        }
+    }
+
+    bool canDirectFb(Rect r) const {
+        if (!fbPtr_ || !gate_.allowed()) return false;
+        if ((w_ > h_) != (fbXres_ > fbYres_)) return false;
+        return originX_ + r.x >= 0 && originY_ + r.y >= 0 && originX_ + r.x + r.w <= fbXres_ &&
+               originY_ + r.y + r.h <= fbYres_;
+    }
+
+    void blitDirectFb(const Canvas& canvas, Rect r) {
+        cairo_surface_flush(canvas.surface());
+        const uint8_t* srcBase = cairo_image_surface_get_data(canvas.surface());
+        const int srcStride = cairo_image_surface_get_stride(canvas.surface());
+        const int dstX0 = r.x + originX_;
+        const int dstY0 = r.y + originY_;
+        if (fbBpp_ == 32) {
+            const bool mono = path_ == ColorPath::Gray;
+            const uint32_t aMask = fbAlphaMask_;
+            const bool sameOrder = !mono && fbRShift_ == 16 && fbGShift_ == 8 && fbBShift_ == 0 && aMask == 0;
+            for (int row = 0; row < r.h; ++row) {
+                const uint32_t* src =
+                    reinterpret_cast<const uint32_t*>(srcBase + static_cast<size_t>(r.y + row) * srcStride) + r.x;
+                uint32_t* dst =
+                    reinterpret_cast<uint32_t*>(fbPtr_ + static_cast<size_t>(dstY0 + row) * fbLineLen_) + dstX0;
+                if (sameOrder) {
+                    std::memcpy(dst, src, static_cast<size_t>(r.w) * 4);
+                } else if (mono) {
+                    for (int x = 0; x < r.w; ++x) {
+                        const uint32_t p = src[x];
+                        const uint32_t g = (((p >> 16) & 0xff) * 77 + ((p >> 8) & 0xff) * 150 + (p & 0xff) * 29) >> 8;
+                        dst[x] = (g << fbRShift_) | (g << fbGShift_) | (g << fbBShift_) | aMask;
+                    }
+                } else {
+                    for (int x = 0; x < r.w; ++x) {
+                        const uint32_t p = src[x];
+                        const uint32_t rv = (p >> 16) & 0xff, gv = (p >> 8) & 0xff, bv = p & 0xff;
+                        dst[x] = (rv << fbRShift_) | (gv << fbGShift_) | (bv << fbBShift_) | aMask;
+                    }
+                }
+            }
+        } else if (fbBpp_ == 8) {
+            for (int row = 0; row < r.h; ++row) {
+                const uint32_t* src =
+                    reinterpret_cast<const uint32_t*>(srcBase + static_cast<size_t>(r.y + row) * srcStride) + r.x;
+                uint8_t* dst = fbPtr_ + static_cast<size_t>(dstY0 + row) * fbLineLen_ + dstX0;
+                for (int x = 0; x < r.w; ++x) {
+                    const uint32_t p = src[x];
+                    const uint32_t rv = (p >> 16) & 0xff, gv = (p >> 8) & 0xff, bv = p & 0xff;
+                    dst[x] = static_cast<uint8_t>((rv * 77 + gv * 150 + bv * 29) >> 8);
+                }
+            }
+        }
+    }
+
     bool reconnectWetInk() {
         if (!wet_ || !wet_->connect(win_, originX_ + w_, originY_ + h_)) return false;
         if (!wetRect_.empty()) wet_->setCanvasRect(originX_ + wetRect_.x, originY_ + wetRect_.y, wetRect_.w, wetRect_.h);
@@ -919,6 +1114,20 @@ private:
     bool wetSuspended_ = false;
     bool wetReconnectPending_ = false;
     int wetReconnectTries_ = 0;
+    bool isMtk_ = false;
+    bool fbInverted_ = false;
+    bool stylusSupported_ = false;
+    bool stylusStrokeWanted_ = false;
+    bool stylusModeActive_ = false;
+    Rect stylusXDirty_{};
+    unsigned char* fbPtr_ = nullptr;
+    size_t fbSize_ = 0;
+    int fbLineLen_ = 0;
+    int fbBpp_ = 0;
+    int fbXres_ = 0, fbYres_ = 0;
+    unsigned int fbRShift_ = 16, fbGShift_ = 8, fbBShift_ = 0;
+    uint32_t fbAlphaMask_ = 0;
+    bool rawPen_ = false;
     int penTurns_ = -1;
     int64_t lastTurnCheckMs_ = 0;
 };
@@ -927,8 +1136,28 @@ private:
 
 std::unique_ptr<Display> makeDisplay() { return std::make_unique<X11Display>(); }
 
-void displayEmergencyExit() { WetInk::emergencyOff(); }
-void displayResetSystemInk() { WetInk::forceOff(); }
+void displayEmergencyExit() {
+    const int fb = gStylusFb;
+    if (fb >= 0) {
+        gStylusFb = -1;
+        uint32_t mode = 0;  // EPDC_STYLUS_MODE_DISABLED
+        ::ioctl(fb, kMxcfbSetStylusMode, &mode);
+    }
+    ::unlink(kStylusMark);
+    WetInk::emergencyOff();
+}
+void displayResetSystemInk() {
+    if (::access(kStylusMark, F_OK) == 0) {
+        if (const int fd = ::open("/dev/fb0", O_RDWR | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
+            uint32_t mode = 0;  // EPDC_STYLUS_MODE_DISABLED
+            ::ioctl(fd, kMxcfbSetStylusMode, &mode);
+            ::close(fd);
+        }
+        ::unlink(kStylusMark);
+        log(LogLevel::Info, "pen: MTK hardware stylus mode turned off after an unclean exit");
+    }
+    WetInk::forceOff();
+}
 
 const char* fontDir() { return "/usr/java/lib/fonts"; }
 

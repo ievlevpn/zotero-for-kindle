@@ -66,7 +66,7 @@ public:
     static constexpr int64_t kPenDownStaleMs = 30'000;
     // Ink reaches the screen at most once per frame, as one update for everything drawn since:
     // an e-ink update per pen sample queues hundreds of them and the line lags in pieces.
-    static constexpr int64_t kInkFrameMs = 25;
+    static constexpr int64_t kInkFrameMs = 18;
     SyncControl& sync() override;
     void setSync(SyncControl& s) { sync_ = &s; }
     // Replace a tab's root and show it (e.g. Home after Setup).
@@ -252,6 +252,7 @@ private:
     int64_t wakeAt_ = -1;        // the earliest wakeAt since the last wait (-1: none)
     bool background_ = false;  // a system dialog or the screensaver is over the app
     Rect inkDirty_;
+    Rect hlDirty_;
     int64_t lastInkPresentMs_ = -1'000'000;
     std::function<void()> pollHook_;
     PluginSink* pluginSink_ = &nullPluginSink();

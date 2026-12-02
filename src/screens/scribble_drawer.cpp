@@ -1,6 +1,7 @@
 #include "screens/scribble_drawer.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 
@@ -89,7 +90,7 @@ std::vector<Point> simplifyPts(const std::vector<Point>& pts) {
     if (pts.size() <= 2) return pts;
     std::vector<bool> keep(pts.size(), false);
     keep.front() = keep.back() = true;
-    dpSimplify(pts, 0, pts.size() - 1, 1.5 * 1.5, keep);
+    dpSimplify(pts, 0, pts.size() - 1, 0.8 * 0.8, keep);
     std::vector<Point> out;
     out.reserve(pts.size());
     for (size_t i = 0; i < pts.size(); ++i)
@@ -104,14 +105,44 @@ void drawActivePill(cairo_t* cr, Rect r, bool active) {
     cairo_fill(cr);
 }
 
+void setHighlighterTint(cairo_t* cr, const std::string& hex, bool color) {
+    if (!color) {
+        constexpr double g = 216.0 / 255.0;
+        cairo_set_source_rgb(cr, g, g, g);
+        return;
+    }
+    const uint32_t c = zoteroRgb(hex);
+    unsigned int rv = (c >> 16) & 0xff, gv = (c >> 8) & 0xff, bv = c & 0xff;
+    if (hex.size() == 7 && hex[0] == '#') {
+        unsigned int raw = 0;
+        if (std::sscanf(hex.c_str() + 1, "%06x", &raw) == 1) {
+            rv = (raw >> 16) & 0xff;
+            gv = (raw >> 8) & 0xff;
+            bv = raw & 0xff;
+        }
+    }
+    // Mix 38% highlight hue with 62% white so CAIRO_OPERATOR_DARKEN is 100% idempotent
+    // across overlapping live segments while keeping black ink underneath crisp black.
+    constexpr double mix = 0.38;
+    const double r = (rv * mix + 255.0 * (1.0 - mix)) / 255.0;
+    const double g = (gv * mix + 255.0 * (1.0 - mix)) / 255.0;
+    const double b = (bv * mix + 255.0 * (1.0 - mix)) / 255.0;
+    cairo_set_source_rgb(cr, r, g, b);
+}
+
 void drawStrokePolyline(cairo_t* cr, const std::vector<Point>& pts, ScribbleTool tool, const std::string& hex,
                         double widthPx, bool color) {
     if (pts.empty()) return;
     cairo_save(cr);
     const bool hl = tool == ScribbleTool::Highlighter;
-    setHexColor(cr, hex, color, hl ? 0.34 : 1.0);
+    if (hl) {
+        cairo_set_operator(cr, CAIRO_OPERATOR_DARKEN);
+        setHighlighterTint(cr, hex, color);
+    } else {
+        setHexColor(cr, hex, color, 1.0);
+    }
     cairo_set_line_width(cr, std::max(1.5, widthPx));
-    cairo_set_line_cap(cr, hl ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     cairo_move_to(cr, pts[0].x, pts[0].y);
     if (pts.size() == 1) {
@@ -217,15 +248,19 @@ void drawUndoIcon(cairo_t* cr, Rect r, uint8_t shade) {
     const double cx = r.x + r.w / 2.0, cy = r.y + r.h / 2.0;
     cairo_save(cr);
     gray(cr, shade);
-    cairo_set_line_width(cr, 3.4);
+    cairo_set_line_width(cr, 3.2);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_arc(cr, cx + 2, cy + 2, 13, -0.75 * kPi, 0.72 * kPi);
+    // Clean U-turn curved arrow pointing left at top-left.
+    cairo_move_to(cr, cx - 12, cy - 5);
+    cairo_line_to(cr, cx + 3, cy - 5);
+    cairo_arc(cr, cx + 3, cy + 4, 9, -0.5 * kPi, 0.5 * kPi);
+    cairo_line_to(cr, cx - 7, cy + 13);
     cairo_stroke(cr);
-    // Arrowhead top-left
-    cairo_move_to(cr, cx - 14, cy - 13);
-    cairo_line_to(cr, cx - 14, cy - 4);
-    cairo_line_to(cr, cx - 5, cy - 4);
+    // Arrowhead meeting the exact tip (cx - 12, cy - 5).
+    cairo_move_to(cr, cx - 5, cy - 12);
+    cairo_line_to(cr, cx - 13, cy - 5);
+    cairo_line_to(cr, cx - 5, cy + 2);
     cairo_stroke(cr);
     cairo_restore(cr);
 }
@@ -276,8 +311,8 @@ void drawExpandIcon(cairo_t* cr, Rect r, uint8_t shade) {
 
 }  // namespace
 
-ScribbleDrawer::ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color)
-    : doc_(std::move(doc)), cb_(std::move(cb)), color_(color) {
+ScribbleDrawer::ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw)
+    : doc_(std::move(doc)), cb_(std::move(cb)), color_(color), allowFingerDraw_(allowFingerDraw) {
     if (doc_.pages.empty()) doc_.pages.push_back({"sc-1", ScribbleGrid::Dots, {}});
 }
 
@@ -394,6 +429,9 @@ Rect ScribbleDrawer::deleteButtonRect(int index) const {
 
 bool ScribbleDrawer::goToPage(int page1Based) {
     if (page1Based < 1 || page1Based > static_cast<int>(doc_.pages.size())) return false;
+    flushPersist();
+    pendingSettleRect_ = {};
+    pendingSettleColored_ = false;
     page_ = page1Based - 1;
     closePopovers();
     return true;
@@ -406,7 +444,7 @@ bool ScribbleDrawer::wantsSystemInk() const {
 int ScribbleDrawer::systemInkWidthPx() const { return activeWidthPx(); }
 
 bool ScribbleDrawer::dragsAtOnceFrom(Point p) const {
-    return !pinArmed_ && !hasModal() && canvasRect().contains(p);
+    return allowFingerDraw_ && !pinArmed_ && !hasModal() && canvasRect().contains(p);
 }
 
 ScribblePoint ScribbleDrawer::toNorm(Point p) const {
@@ -419,6 +457,21 @@ ScribblePoint ScribbleDrawer::toNorm(Point p) const {
 Point ScribbleDrawer::toPx(ScribblePoint pt) const {
     const Rect c = canvasRect();
     return {c.x + static_cast<int>(std::lround(pt.x * c.w)), c.y + static_cast<int>(std::lround(pt.y * c.h))};
+}
+
+Rect ScribbleDrawer::strokeBounds(const ScribbleStroke& st) const {
+    if (st.pts.empty()) return {};
+    const Rect c = canvasRect();
+    int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+    for (const auto& pt : st.pts) {
+        const Point px = toPx(pt);
+        minX = std::min(minX, px.x);
+        minY = std::min(minY, px.y);
+        maxX = std::max(maxX, px.x);
+        maxY = std::max(maxY, px.y);
+    }
+    const int pad = std::max(6, static_cast<int>(std::ceil(static_cast<double>(st.width) * c.w / 1000.0))) + 8;
+    return Rect{minX - pad, minY - pad, (maxX - minX) + 2 * pad + 1, (maxY - minY) + 2 * pad + 1}.intersected(c);
 }
 
 std::string ScribbleDrawer::activeColor() const { return tool_ == Tool::Highlighter ? hlColor_ : inkColor_; }
@@ -439,7 +492,34 @@ void ScribbleDrawer::closePopovers() {
 }
 
 void ScribbleDrawer::persist(bool dirty) {
+    dirtySave_ = false;
     if (cb_.save) cb_.save(doc_, dirty);
+}
+
+void ScribbleDrawer::flushPersist() {
+    if (!dirtySave_) return;
+    persist(true);
+}
+
+void ScribbleDrawer::onTick(Nav& nav) {
+    if (drawing_) return;
+    const int64_t now = nav.nowMs();
+    if (!pendingSettleRect_.empty()) {
+        if (now - lastStrokeEndMs_ >= kColorSettleMs) {
+            nav.damage(pendingSettleRect_, pendingSettleColored_ ? Waveform::Quality : Waveform::Ui);
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
+        } else {
+            nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+        }
+    }
+    if (dirtySave_) {
+        if (now - lastStrokeEndMs_ >= kSaveDebounceMs) {
+            flushPersist();
+        } else {
+            nav.wakeAt(lastStrokeEndMs_ + kSaveDebounceMs);
+        }
+    }
 }
 
 void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string& pinSummary) const {
@@ -663,13 +743,16 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
 void ScribbleDrawer::beginStroke(Point p, Nav& nav) {
     drawing_ = true;
     livePts_ = {p};
+    const int w = activeWidthPx();
+    const int pad = (w + 1) / 2 + 2;
+    const Rect dirty = Rect{p.x - pad, p.y - pad, 2 * pad + 1, 2 * pad + 1}.intersected(canvasRect());
+    activeStrokeDirty_ = dirty;
     if (!nav.systemInk() || tool_ == Tool::Highlighter) {
-        const int w = activeWidthPx();
-        const Rect dirty{p.x - w, p.y - w, 2 * w + 2, 2 * w + 2};
         const ScribbleTool t = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
                                : tool_ == Tool::Marker    ? ScribbleTool::Marker
                                                           : ScribbleTool::Pen;
-        nav.paintNow(dirty.intersected(canvasRect()), Waveform::Ink,
+        const Waveform wf = tool_ == Tool::Highlighter ? Waveform::Highlight : Waveform::Ink;
+        nav.paintNow(dirty, wf,
                      [&](cairo_t* cr) { drawStrokePolyline(cr, {p}, t, activeColor(), w, color_); });
     }
 }
@@ -677,17 +760,22 @@ void ScribbleDrawer::beginStroke(Point p, Nav& nav) {
 void ScribbleDrawer::extendStroke(Point p, Nav& nav) {
     if (!drawing_ || livePts_.empty()) return;
     const Point prev = livePts_.back();
-    if (std::abs(p.x - prev.x) + std::abs(p.y - prev.y) < 3) return;
+    if (p == prev) return;
     livePts_.push_back(p);
+    const int w = activeWidthPx();
+    const int pad = (w + 1) / 2 + 2;
+    const Rect dirty = Rect{std::min(prev.x, p.x) - pad, std::min(prev.y, p.y) - pad,
+                            std::abs(p.x - prev.x) + 2 * pad + 1, std::abs(p.y - prev.y) + 2 * pad + 1}
+                           .intersected(canvasRect());
+    activeStrokeDirty_ = activeStrokeDirty_.united(dirty);
     if (!nav.systemInk() || tool_ == Tool::Highlighter) {
-        const int w = activeWidthPx() + 2;
-        const Rect dirty{std::min(prev.x, p.x) - w, std::min(prev.y, p.y) - w, std::abs(p.x - prev.x) + 2 * w + 1,
-                         std::abs(p.y - prev.y) + 2 * w + 1};
         const ScribbleTool t = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
                                : tool_ == Tool::Marker    ? ScribbleTool::Marker
                                                           : ScribbleTool::Pen;
-        nav.paintNow(dirty.intersected(canvasRect()), Waveform::Ink,
-                     [&](cairo_t* cr) { drawStrokePolyline(cr, {prev, p}, t, activeColor(), activeWidthPx(), color_); });
+        const Waveform wf = tool_ == Tool::Highlighter ? Waveform::Highlight : Waveform::Ink;
+        nav.paintNow(dirty, wf, [&](cairo_t* cr) {
+            drawStrokePolyline(cr, {prev, p}, t, activeColor(), w, color_);
+        });
     }
 }
 
@@ -695,6 +783,7 @@ void ScribbleDrawer::endStroke(Nav& nav) {
     if (!drawing_) return;
     drawing_ = false;
     if (!livePts_.empty()) {
+        const bool wasEmpty = currentPage().strokes.empty();
         const auto simp = simplifyPts(livePts_);
         ScribbleStroke st;
         st.tool = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
@@ -704,12 +793,32 @@ void ScribbleDrawer::endStroke(Nav& nav) {
         st.width = activeLogicalWidth();
         st.pts.reserve(simp.size());
         for (const Point& pt : simp) st.pts.push_back(toNorm(pt));
+        const bool coloredSettle = st.tool == ScribbleTool::Highlighter ||
+                                   (st.color != "#000000" && (color_ || nav.systemInk()));
+        const bool anySettle = coloredSettle || !nav.systemInk();
         currentPage().strokes.push_back(std::move(st));
         livePts_.clear();
-        persist(true);
-        // Repaint the bar (Undo lights up) and the canvas cleanly (dry ink replaces wet ink / highlighter composites cleanly).
-        nav.damage(barRect(), Waveform::Ui);
-        nav.damage(canvasRect(), tool_ == Tool::Highlighter ? Waveform::Quality : Waveform::Ui);
+
+        // Debounce disk/SQLite persistence so rapid strokes never stall on pen lift.
+        dirtySave_ = true;
+        lastStrokeEndMs_ = nav.nowMs();
+        nav.wakeAt(lastStrokeEndMs_ + kSaveDebounceMs);
+
+        // Only light up the B&W Undo icon on the very first stroke (never repaint the whole
+        // barRect/swatch dot or canvasRect on every pen lift!).
+        if (wasEmpty) nav.damage(undoRect(), Waveform::Ui);
+
+        // Defer a single non-flashing settle of ONLY the stroke bounding box until 600 ms after
+        // the user pauses writing: clears any WFM_A2 dot-grid/edge artefacts for black ink (GL16)
+        // and brings out full Kaleido 3 color for colored ink & highlighters (GCC16).
+        if (anySettle && !activeStrokeDirty_.empty()) {
+            const Rect padded{activeStrokeDirty_.x - 6, activeStrokeDirty_.y - 6, activeStrokeDirty_.w + 12,
+                              activeStrokeDirty_.h + 12};
+            pendingSettleRect_ = pendingSettleRect_.united(padded.intersected(canvasRect()));
+            pendingSettleColored_ = pendingSettleColored_ || coloredSettle;
+            nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+        }
+        activeStrokeDirty_ = {};
     }
 }
 
@@ -717,29 +826,52 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
     auto& strokes = currentPage().strokes;
     if (strokes.empty()) return;
     constexpr double kHitRadiusSq = 28.0 * 28.0;
+    Rect erasedDirty;
+    bool erasedColored = false;
     const size_t before = strokes.size();
     strokes.erase(std::remove_if(strokes.begin(), strokes.end(),
                                  [&](const ScribbleStroke& st) {
                                      if (st.pts.empty()) return true;
+                                     bool hit = false;
                                      if (st.pts.size() == 1) {
                                          const Point a = toPx(st.pts[0]);
-                                         return pointSegDistSq(p, a, a) <= kHitRadiusSq;
+                                         hit = pointSegDistSq(p, a, a) <= kHitRadiusSq;
+                                     } else {
+                                         for (size_t i = 0; i + 1 < st.pts.size(); ++i) {
+                                             if (pointSegDistSq(p, toPx(st.pts[i]), toPx(st.pts[i + 1])) <= kHitRadiusSq) {
+                                                 hit = true;
+                                                 break;
+                                             }
+                                         }
                                      }
-                                     for (size_t i = 0; i + 1 < st.pts.size(); ++i) {
-                                         if (pointSegDistSq(p, toPx(st.pts[i]), toPx(st.pts[i + 1])) <= kHitRadiusSq) return true;
+                                     if (hit) {
+                                         erasedDirty = erasedDirty.united(strokeBounds(st));
+                                         if (st.tool == ScribbleTool::Highlighter || (color_ && st.color != "#000000"))
+                                             erasedColored = true;
                                      }
-                                     return false;
+                                     return hit;
                                  }),
                   strokes.end());
     if (strokes.size() != before) {
-        persist(true);
-        nav.damage(rect(), Waveform::Quality);
+        dirtySave_ = true;
+        lastStrokeEndMs_ = nav.nowMs();
+        nav.wakeAt(lastStrokeEndMs_ + kSaveDebounceMs);
+        if (!erasedDirty.empty()) {
+            nav.damage(erasedDirty, erasedColored ? Waveform::Quality : Waveform::Ui);
+        }
+        if (strokes.empty()) {
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
+            nav.damage(undoRect(), Waveform::Ui);
+        }
     }
 }
 
 void ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     const int deletedPage1Based = page_ + 1;
     deleteModalOpen_ = false;
+    pendingSettleRect_ = {};
+    pendingSettleColored_ = false;
     doc_.pages.erase(doc_.pages.begin() + page_);
     if (doc_.pages.empty()) {
         doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), ScribbleGrid::Dots, {}});
@@ -823,8 +955,8 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         return Result::Open;
     }
 
-    // Finger drawing inside canvasRect().
-    if (!hasModal() && !pinArmed_) {
+    // Finger drawing inside canvasRect() (disabled on pen-enabled Kindles so hands/fingers never draw).
+    if (allowFingerDraw_ && !hasModal() && !pinArmed_) {
         if (g.type == GestureType::DragStart && canvasRect().contains(g.start)) {
             fingerDrawing_ = true;
             if (tool_ == Tool::Eraser) {
@@ -888,6 +1020,8 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         const Rect m = overflowMenuRect();
         if (m.contains(g.pos)) {
             if (overflowRowRect(0).contains(g.pos)) {
+                pendingSettleRect_ = {};
+                pendingSettleColored_ = false;
                 auto& gr = currentPage().grid;
                 gr = gr == ScribbleGrid::Dots ? ScribbleGrid::Ruled : gr == ScribbleGrid::Ruled ? ScribbleGrid::Blank : ScribbleGrid::Dots;
                 persist(true);
@@ -896,6 +1030,8 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             }
             if (overflowRowRect(1).contains(g.pos)) {
                 menuOpen_ = false;
+                pendingSettleRect_ = {};
+                pendingSettleColored_ = false;
                 if (!currentPage().strokes.empty()) {
                     currentPage().strokes.clear();
                     persist(true);
@@ -925,27 +1061,40 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
     // Toolbar buttons
     if (barRect().contains(g.pos)) {
         if (closeRect().contains(g.pos)) {
+            flushPersist();
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
             pinArmed_ = false;
             return Result::Closed;
         }
         if (expandRect().contains(g.pos)) {
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
             expanded_ = !expanded_;
             nav.redrawAll(Waveform::Quality);
             return Result::Open;
         }
         if (prevRect().contains(g.pos) && page_ > 0) {
+            flushPersist();
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
             --page_;
             pinArmed_ = false;
             nav.damage(rect(), Waveform::Quality);
             return Result::Open;
         }
         if (nextRect().contains(g.pos) && page_ + 1 < static_cast<int>(doc_.pages.size())) {
+            flushPersist();
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
             ++page_;
             pinArmed_ = false;
             nav.damage(rect(), Waveform::Quality);
             return Result::Open;
         }
         if (addPageRect().contains(g.pos)) {
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
             doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), currentPage().grid, {}});
             page_ = static_cast<int>(doc_.pages.size()) - 1;
             pinArmed_ = false;
@@ -979,9 +1128,17 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             return Result::Open;
         }
         if (undoRect().contains(g.pos) && canUndo()) {
+            const ScribbleStroke removed = currentPage().strokes.back();
+            const Rect dirty = strokeBounds(removed);
+            const bool colored = removed.tool == ScribbleTool::Highlighter || (color_ && removed.color != "#000000");
             currentPage().strokes.pop_back();
             persist(true);
-            nav.damage(rect(), Waveform::Quality);
+            if (!dirty.empty()) nav.damage(dirty, colored ? Waveform::Quality : Waveform::Ui);
+            if (currentPage().strokes.empty()) {
+                pendingSettleRect_ = {};
+                pendingSettleColored_ = false;
+                nav.damage(undoRect(), Waveform::Ui);
+            }
             return Result::Open;
         }
         if (pinRect().contains(g.pos)) {
@@ -996,8 +1153,8 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         }
     }
 
-    // Tap inside canvas with Eraser erases a single stroke; with Pen/Marker draws a dot.
-    if (canvasRect().contains(g.pos) && !pinArmed_) {
+    // Tap inside canvas with Eraser erases a single stroke; with Pen/Marker draws a dot (finger-only devices).
+    if (allowFingerDraw_ && canvasRect().contains(g.pos) && !pinArmed_) {
         if (tool_ == Tool::Eraser) {
             eraseAt(g.pos, nav);
         } else {

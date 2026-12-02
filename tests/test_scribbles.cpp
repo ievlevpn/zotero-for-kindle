@@ -244,7 +244,7 @@ TEST_CASE("scribble drawer: lean toolbox, drawing, eraser, pages, and delete-wit
     CHECK(drawer.currentPage1Based() == 1);
     CHECK(drawer.wantsSystemInk());
 
-    // Pen stroke on canvas.
+    // Pen stroke on canvas (save is debounced so pen lift never stalls).
     const Rect cv = drawer.canvasRect();
     const Point a{cv.x + 120, cv.y + 120}, b{cv.x + 360, cv.y + 200};
     CHECK(drawer.onPen(penEv(PenEvent::Type::Down, a), nav));
@@ -252,7 +252,10 @@ TEST_CASE("scribble drawer: lean toolbox, drawing, eraser, pages, and delete-wit
     drawer.onPen(penEv(PenEvent::Type::Up, b), nav);
     CHECK(drawer.doc().pages[0].strokes.size() == 1);
     CHECK(drawer.canUndo());
-    CHECK(saves >= 1);
+    CHECK(saves == 0);
+    nav.now += ScribbleDrawer::kSaveDebounceMs;
+    drawer.onTick(nav);
+    CHECK(saves == 1);
 
     // Physical flip-eraser removes the stroke.
     CHECK(drawer.onPen(penEv(PenEvent::Type::Down, a, true), nav));
@@ -949,4 +952,203 @@ TEST_CASE("library migration: schema 12 database upgrades in place to 13 without
     // And scribble_docs + attachments.relationKey are ready to use!
     const std::string scrKey = lib.ensureScribbleAttachmentKey("ITEM1234", kMyLibrary);
     CHECK(scrKey.size() == 8);
+}
+
+TEST_CASE("scribble drawer: smooth ink avoids full-canvas refresh on lift and defers color/highlighter settle") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+    nav.now = 1000;
+
+    ScribbleDoc doc;
+    doc.pages.push_back(ScribblePage{"p1", ScribbleGrid::Dots, {}});
+    int saves = 0;
+    ScribbleDrawer::Callbacks cb;
+    cb.save = [&](const ScribbleDoc&, bool) { ++saves; };
+
+    ScribbleDrawer drawer(doc, std::move(cb), true);
+    const Rect cv = drawer.canvasRect();
+    const Point a{cv.x + 120, cv.y + 120}, b{cv.x + 260, cv.y + 160};
+
+    // 1st black stroke: live ink via Waveform::Ink; lift only lights up undoRect (never canvasRect!).
+    nav.damages.clear();
+    nav.painted.clear();
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Down, a), nav));
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Move, b), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, b), nav);
+    REQUIRE_FALSE(nav.painted.empty());
+    for (const auto& p : nav.painted) CHECK(p.waveform == Waveform::Ink);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].rect == drawer.undoRect());
+
+    // 2nd black stroke: ZERO damage on lift; after 600 ms idle, tight Waveform::Ui (GL16) settle clears A2 artefacts.
+    nav.damages.clear();
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Down, {a.x, a.y + 80}), nav));
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Move, {b.x, b.y + 80}), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, {b.x, b.y + 80}), nav);
+    CHECK(nav.damages.empty());
+    nav.now += ScribbleDrawer::kColorSettleMs + 50;
+    drawer.onTick(nav);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].waveform == Waveform::Ui);
+    CHECK(nav.damages[0].rect.w < cv.w / 2);
+    CHECK(nav.damages[0].rect.h < cv.h / 2);
+
+    // Highlighter uses Waveform::Highlight (WFM_GL16, never 1-bit WFM_A2) and defers tight Quality settle 600 ms.
+    drawer.onGesture(tapAt(drawer.highlighterRect().center()), nav);
+    nav.damages.clear();
+    nav.painted.clear();
+    const Point h0{cv.x + 300, cv.y + 200}, h1{cv.x + 520, cv.y + 220};
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Down, h0), nav));
+    CHECK(drawer.onPen(penEv(PenEvent::Type::Move, h1), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, h1), nav);
+    REQUIRE_FALSE(nav.painted.empty());
+    for (const auto& p : nav.painted) CHECK(p.waveform == Waveform::Highlight);
+    CHECK(nav.damages.empty());
+
+    // Before 600 ms: no settle yet.
+    nav.now += ScribbleDrawer::kColorSettleMs - 50;
+    drawer.onTick(nav);
+    CHECK(nav.damages.empty());
+
+    // At >= 600 ms idle: settles ONLY the tight bounding box (much smaller than full canvasRect) in Quality.
+    nav.now += 60;
+    drawer.onTick(nav);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].waveform == Waveform::Quality);
+    CHECK(nav.damages[0].rect.w < cv.w / 2);
+    CHECK(nav.damages[0].rect.h < cv.h / 2);
+    CHECK(nav.damages[0].rect.contains(h0));
+    CHECK(nav.damages[0].rect.contains(h1));
+}
+
+TEST_CASE("reader integration: right-aligned Scratch pill, scroll PDF under drawer, tap outside closes") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+
+    ItemRecord item;
+    item.key = "PAPER777";
+    item.itemType = "journalArticle";
+    item.title = "PDE Notes";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "PDF77777";
+    att.parentKey = "PAPER777";
+    att.filename = "pde.pdf";
+    att.contentType = "application/pdf";
+    att.linkMode = "imported_file";
+    att.state = AttachmentRecord::State::Local;
+    att.localPath = "/tmp/pde.pdf";
+    lib.upsertAttachment(att);
+
+    ItemRow row;
+    row.key = "PAPER777";
+    row.attachmentKey = "PDF77777";
+    row.title = item.title;
+
+    auto reader = std::make_unique<ReaderScreen>(
+        row, att.localPath, DocType::Pdf,
+        [] {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 4;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+
+    // Scratch pill is anchored flush-right in the footer (right of colour dots).
+    CHECK(reader->scratchRect().x + reader->scratchRect().w == kScribe.width - 60);
+    CHECK(reader->scratchRect().x > reader->colourChipRect().x);
+
+    // Open scratchpad and verify PDF above it steps in discrete column-style slices on swipe.
+    reader->onGesture(tapAt(reader->scratchRect().center()), nav);
+    REQUIRE(reader->scribbleOpen());
+    REQUIRE(reader->scribbleSlices() >= 2);
+    CHECK(reader->scribbleSlice() == 0);
+    CHECK(reader->scribblePanY() == 0);
+
+    // Swipe Up advances through remaining slices and turns to the next PDF page at the end.
+    const int totalSlices = reader->scribbleSlices();
+    for (int s = 1; s < totalSlices; ++s) {
+        reader->onGesture(Gesture{GestureType::Swipe, {500, 300}, {500, 600}, Direction::Up}, nav);
+        CHECK(reader->scribbleSlice() == s);
+        CHECK(reader->scribblePanY() > 0);
+    }
+    reader->onGesture(Gesture{GestureType::Swipe, {500, 300}, {500, 600}, Direction::Up}, nav);
+    for (int i = 0; i < 40 && reader->page() != 1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    CHECK(reader->page() == 1);
+    CHECK(reader->scribbleSlice() == 0);
+
+    // Swipe Down at the beginning of page 1 returns to page 0 (landing on its bottom slice).
+    reader->onGesture(Gesture{GestureType::Swipe, {500, 600}, {500, 300}, Direction::Down}, nav);
+    for (int i = 0; i < 40 && reader->page() != 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    CHECK(reader->page() == 0);
+    CHECK(reader->scribbleSlice() == reader->scribbleSlices() - 1);
+
+    // Render smoke test on bottom slice.
+    Canvas canvas(kScribe.width, kScribe.height);
+    canvas.setPaintRegion({0, 0, kScribe.width, kScribe.height});
+    reader->draw(canvas);
+
+    // Tap outside the drawer closes it and resets slice offset.
+    reader->onGesture(tapAt({500, 300}), nav);
+    CHECK_FALSE(reader->scribbleOpen());
+    CHECK(reader->scribbleSlice() == 0);
+    CHECK(reader->scribblePanY() == 0);
+}
+
+TEST_CASE("scribble drawer: erase damages only erased stroke bounds and pen Kindles ignore finger drawing") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+    nav.now = 1000;
+
+    ScribbleDoc doc;
+    doc.pages.push_back(ScribblePage{"p1", ScribbleGrid::Dots, {}});
+    ScribbleDrawer drawer(doc, {}, true, /*allowFingerDraw=*/false);
+    const Rect cv = drawer.canvasRect();
+    const Point a{cv.x + 120, cv.y + 120}, b{cv.x + 260, cv.y + 160};
+
+    // Finger drag and tap on canvas draw nothing when allowFingerDraw == false (Scribe / pen Kindle).
+    CHECK_FALSE(drawer.dragsAtOnceFrom(a));
+    drawer.onGesture(Gesture{GestureType::DragStart, a, a}, nav);
+    drawer.onGesture(Gesture{GestureType::DragMove, b, a}, nav);
+    drawer.onGesture(Gesture{GestureType::DragEnd, b, a}, nav);
+    drawer.onGesture(tapAt(a), nav);
+    CHECK(drawer.doc().pages[0].strokes.empty());
+
+    // Draw two strokes with the stylus, then erase one: only the erased stroke's tight bbox is damaged (not barRect/rect!).
+    drawer.onPen(penEv(PenEvent::Type::Down, a), nav);
+    drawer.onPen(penEv(PenEvent::Type::Move, b), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, b), nav);
+    drawer.onPen(penEv(PenEvent::Type::Down, {a.x + 500, a.y + 200}), nav);
+    drawer.onPen(penEv(PenEvent::Type::Move, {b.x + 500, b.y + 200}), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, {b.x + 500, b.y + 200}), nav);
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 2);
+
+    nav.damages.clear();
+    drawer.onPen(penEv(PenEvent::Type::Down, a, /*eraser=*/true), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, a, /*eraser=*/true), nav);
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 1);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].rect.w < cv.w / 2);
+    CHECK(nav.damages[0].rect.h < cv.h / 2);
+    CHECK(nav.damages[0].rect.y >= cv.y);  // strictly inside canvas, toolbar untouched!
 }

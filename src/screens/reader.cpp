@@ -77,9 +77,10 @@ void saveLayout(Library& lib, const std::string& itemKey, const Layout& l) {
                                              .dump());
 }
 
-// The page's pixels into the canvas, inside its paint region only.
-void blit(Canvas& c, const PageImage& img, int y0) {
-    const Rect r = Rect{0, y0, img.width, img.height}.intersected(c.paintRegion());
+// The page's pixels into the canvas, inside its paint region (and optional clip) only.
+void blit(Canvas& c, const PageImage& img, int y0, Rect clip = {}) {
+    Rect r = Rect{0, y0, img.width, img.height}.intersected(c.paintRegion());
+    if (!clip.empty()) r = r.intersected(clip);
     if (r.empty()) return;
     cairo_surface_flush(c.surface());
     unsigned char* data = cairo_image_surface_get_data(c.surface());
@@ -183,13 +184,16 @@ uint32_t areaTint(const std::string& colour) {
 // multiplied by the colour's tint instead (highlightTint), and underlines, areas' frames, notes'
 // icons and ink in the colour itself.
 void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool color,
-                    const std::map<std::string, int>& scribblePins, int activeScribblePage) {
+                    const std::map<std::string, int>& scribblePins, int activeScribblePage, int panY = 0,
+                    Rect clip = {}) {
     if (boxes.empty()) return;
+    const Rect viewClip = clip.empty() ? ReaderScreen::pageArea() : clip;
     cairo_surface_flush(c.surface());
     unsigned char* data = cairo_image_surface_get_data(c.surface());
     const int stride = cairo_image_surface_get_stride(c.surface());
     for (const auto& b : boxes) {
-        const Rect r = b.rect.intersected(ReaderScreen::pageArea()).intersected(c.paintRegion());
+        const Rect shifted{b.rect.x, b.rect.y - panY, b.rect.w, b.rect.h};
+        const Rect r = shifted.intersected(viewClip).intersected(c.paintRegion());
         if (!r.empty() && b.kind == HighlightBox::Kind::Image && color) {
             multiply(data, stride, r, areaTint(b.color));
             continue;
@@ -210,8 +214,8 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
             const uint32_t bar = color ? 0xff000000u | zoteroRgb(b.color) : 0xff3c3c3cu;
             // At the bottom of the box itself (r may be cut by the paint region), inside r's rows
             // and the region's.
-            const Rect box = b.rect.intersected(ReaderScreen::pageArea());
-            const Rect region = c.paintRegion();
+            const Rect box = shifted.intersected(viewClip);
+            const Rect region = c.paintRegion().intersected(viewClip);
             const int bottom = box.y + box.h;
             for (int y = std::max({r.y, bottom - 5, region.y}); y < bottom + 1 && y < region.y + region.h && y < c.height(); ++y) {
                 auto* row = reinterpret_cast<uint32_t*>(data + y * stride);
@@ -236,9 +240,9 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
     // Text boxes, sticky notes, image areas and ink (PDF).
     cairo_t* cr = c.cr();
     cairo_save(cr);
-    const Rect page = ReaderScreen::pageArea();
-    cairo_rectangle(cr, page.x, page.y, page.w, page.h);
+    cairo_rectangle(cr, viewClip.x, viewClip.y, viewClip.w, viewClip.h);
     cairo_clip(cr);
+    if (panY != 0) cairo_translate(cr, 0, -panY);
     for (const auto& b : boxes) {
         switch (b.kind) {
             case HighlightBox::Kind::Highlight:
@@ -433,6 +437,7 @@ ReaderScreen::~ReaderScreen() = default;
 void ReaderScreen::onClose(Nav& nav) {
     if (result_) result_->stop();
     if (scribble_) {
+        scribble_->flushPersist();
         scribble_.reset();
         scribblePinArmed_ = false;
         nav.setSystemInkRect({});
@@ -523,8 +528,12 @@ void ReaderScreen::onTick(Nav& nav) {
     } else if (palmTap_) {
         nav.wakeAt(palmTap_->dueMs);
     }
-    if (scribble_) syncScribbleSystemInk(nav);
-    else if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
+    if (scribble_) {
+        scribble_->onTick(nav);
+        syncScribbleSystemInk(nav);
+    } else if (nav.systemInk()) {
+        nav.setSystemInk(wantsSystemInk());
+    }
     if (const bool undo = penControls() && canUndoInk(); undo != undoShown_) {  // Undo comes or goes
         undoShown_ = undo;
         if (!menus_) nav.damage(footerArea(), Waveform::Ui);
@@ -793,6 +802,7 @@ void ReaderScreen::turn(int delta, Nav& nav) {
         nav.damage(endPromptRect(), Waveform::Ui);
     }
     if (target < 0 || (pageCount_ > 0 && target >= pageCount_)) return;
+    scribbleSlice_ = (scribble_ && delta < 0) ? std::max(0, scribbleSlices() - 1) : 0;
     if (!back_.empty() && ++turnsSinceJump_ >= kBackTurns) back_.clear();  // read on: no way back
     // Reading on answers Zotero's position: the Kindle's place it is.
     // (Also while Zotero's position is still being placed, or can't be.)
@@ -928,7 +938,8 @@ void ReaderScreen::openMenus(Nav& nav) {
 }
 
 bool ReaderScreen::dragsAtOnceFrom(Point at) const {
-    return areaArmed_ || (menus_ && menus_->dragsFrom(at)) || (scribble_ && !scribblePinArmed_ && scribble_->dragsAtOnceFrom(at));
+    return areaArmed_ || (menus_ && menus_->dragsFrom(at)) ||
+           (scribble_ && !scribblePinArmed_ && scribble_->dragsAtOnceFrom(at));
 }
 
 void ReaderScreen::closeMenus(Nav& nav) {
@@ -1037,11 +1048,14 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         nav.damage(areaBannerRect(), Waveform::Quality);
     }
     if (scribble_) {
-        const bool isDrag = g.type == GestureType::DragStart || g.type == GestureType::DragMove || g.type == GestureType::DragEnd;
+        const Rect vis{0, 0, W(), scribble_->rect().y};
+        const bool isDrag = g.type == GestureType::DragStart || g.type == GestureType::DragMove ||
+                            g.type == GestureType::DragEnd || g.type == GestureType::LongPressUp;
         const bool inDrawer = scribble_->hasModal() || scribble_->rect().contains(g.pos) ||
                               (isDrag && scribble_->rect().contains(g.start));
         if (inDrawer) {
             const int pageBefore = scribble_->currentPage1Based();
+            const bool expandedBefore = scribble_->expanded();
             const ScribbleDrawer::Result res = scribble_->onGesture(g, nav);
             if (res == ScribbleDrawer::Result::Closed) {
                 closeScribble(nav);
@@ -1051,28 +1065,53 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
                 scribblePinArmed_ = scribble_->pinArmed();
                 nav.damage(areaBannerRect(), scribblePinArmed_ ? Waveform::Ui : Waveform::Quality);
             }
+            if (scribble_->expanded() != expandedBefore) {
+                scribbleSlice_ = std::clamp(scribbleSlice_, 0, scribbleSlices() - 1);
+            }
             if (scribble_->currentPage1Based() != pageBefore)
-                nav.damage(Rect{0, 0, W(), scribble_->rect().y}, Waveform::Quality);
+                nav.damage(vis, Waveform::Quality);
             syncScribbleSystemInk(nav);
             return;
         }
-        // Paper visible above the drawer: allow tapping/long-pressing scribble pins and turning pages.
+        // Paper visible above the drawer: discrete column-view style slices on swipe (Up/Down or
+        // Left/Right), tap a scribble pin to jump, or tap anywhere else to close the drawer.
+        const Point pagePos{g.pos.x, g.pos.y + scribblePanY()};
         if (g.type == GestureType::LongPress && ready()) {
-            if (const HighlightBox* bn = noteNear(g.pos); bn && scribblePinPages_.count(bn->annotationKey)) {
+            if (const HighlightBox* bn = noteNear(pagePos); bn && scribblePinPages_.count(bn->annotationKey)) {
                 closeScribble(nav);
-                openNoteAt(g.pos, nav, true);
+                openNoteAt(pagePos, nav, true);
                 return;
             }
         }
-        if (g.type == GestureType::Swipe) {
-            const int delta = g.dir == Direction::Left ? +1 : g.dir == Direction::Right ? -1 : 0;
-            if (delta != 0) turn(delta, nav);
+        if (g.type == GestureType::Swipe && ready()) {
+            const int n = scribbleSlices();
+            const bool forward = (g.dir == Direction::Up || g.dir == Direction::Left);
+            const bool backward = (g.dir == Direction::Down || g.dir == Direction::Right);
+            if (forward) {
+                if (scribbleSlice_ + 1 < n) {
+                    ++scribbleSlice_;
+                    nav.damage(vis, Waveform::Quality);
+                } else {
+                    turn(+1, nav);
+                }
+            } else if (backward) {
+                if (scribbleSlice_ > 0) {
+                    --scribbleSlice_;
+                    nav.damage(vis, Waveform::Quality);
+                } else {
+                    turn(-1, nav);
+                }
+            }
             return;
         }
-        if (g.type == GestureType::Tap && ready()) {
-            if (openNoteAt(g.pos, nav)) return;
-            const int delta = g.pos.x > W() * 7 / 10 ? +1 : g.pos.x < W() * 3 / 10 ? -1 : 0;
-            if (delta != 0) turn(delta, nav);
+        if (g.type == GestureType::Tap) {
+            if (ready()) {
+                if (const HighlightBox* bn = noteNear(pagePos); bn && scribblePinPages_.count(bn->annotationKey)) {
+                    openNoteAt(pagePos, nav);
+                    return;
+                }
+            }
+            closeScribble(nav);
         }
         return;
     }
@@ -1115,7 +1154,9 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     const bool guarded = palmGuarded(g);
     const bool justWrote = guarded && lastPenMs_ >= 0 && nav.nowMs() - lastPenMs_ < kAfterPenMs;
     if (g.type == GestureType::Tap && !editor_ && !note_ && !selecting_ && !selection_ && ready()) {
-        const int backLimitX = scribbleControls() ? scratchRect().x : penControls() ? undoRect().x : W();
+        const int backLimitX = penControls()       ? (undoShown_ ? undoRect().x : colourChipRect().x)
+                               : scribbleControls() ? scratchRect().x - 200
+                                                    : W();
         const bool onBack = backLabel() && backRect().contains(g.pos) && g.pos.x < backLimitX;
         const bool onBookmark = !preview_ && bookmarkRect().contains(g.pos) && !(question_ && positionBannerRect().contains(g.pos));
         const bool onLink = !onBack && !onBookmark && !(question_ && positionBannerRect().contains(g.pos)) && linkNear(g.pos);
@@ -1334,11 +1375,30 @@ bool ReaderScreen::scribbleControls() const {
     return type_ == DocType::Pdf && !readOnly_ && !web_ && !preview_ && image_ && !error_ &&
            (penOnKindle_ || scribblePageCount_ > 0 || metrics().width >= 1800);
 }
-Rect ReaderScreen::colourChipRect() { return {W() - kMargin - 260 - 100, H() - kFooterH, 90, kFooterH}; }
-Rect ReaderScreen::undoRect() { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
-Rect ReaderScreen::scratchRect() const {
-    const int rightEdge = penControls() ? undoRect().x - 10 : W() - kMargin - 260 - 14;
-    return {rightEdge - 166, H() - kFooterH, 166, kFooterH};
+Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 166, H() - kFooterH, 166, kFooterH}; }
+Rect ReaderScreen::colourChipRect() const {
+    const int pageLeft = scribbleControls() ? scratchRect().x - 20 - 180 : W() - kMargin - 260;
+    return {pageLeft - 100, H() - kFooterH, 90, kFooterH};
+}
+Rect ReaderScreen::undoRect() const { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
+int ReaderScreen::maxScribblePanY() const {
+    if (!scribble_ || !image_) return 0;
+    const int contentH = std::min(pageArea().h, image_->height);
+    return std::max(0, contentH - scribble_->rect().y);
+}
+int ReaderScreen::scribbleSlices() const {
+    if (!scribble_ || !image_) return 1;
+    const int visH = scribble_->rect().y;
+    const int maxPan = maxScribblePanY();
+    if (visH <= 0 || maxPan <= 0) return 1;
+    const int stride = std::max(1, visH * 4 / 5);
+    return 1 + (maxPan + stride - 1) / stride;
+}
+int ReaderScreen::scribblePanY() const {
+    const int n = scribbleSlices();
+    if (n <= 1) return 0;
+    const int i = std::clamp(scribbleSlice_, 0, n - 1);
+    return (maxScribblePanY() * i) / (n - 1);
 }
 Rect ReaderScreen::paletteRect() {
     const int w = std::min(W() - 2 * kMargin, 1090);
@@ -1857,9 +1917,11 @@ std::string ReaderScreen::footerRight() const {
 
 void ReaderScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
+    const int panY = scribblePanY();
     if (image_ && !error_) {  // white only beside and below the page: the page covers the rest
+        const int imgBottom = std::max(0, image_->height - panY);
         fillRect(cr, {image_->width, 0, std::max(0, W() - image_->width), H()}, 255);
-        fillRect(cr, {0, image_->height, W(), std::max(0, H() - image_->height)}, 255);
+        fillRect(cr, {0, imgBottom, W(), std::max(0, H() - imgBottom)}, 255);
     } else {
         fillRect(cr, {0, 0, W(), H()}, 255);
     }
@@ -1872,13 +1934,15 @@ void ReaderScreen::draw(Canvas& canvas) {
         drawText(cr, "Opening…", {kSerif, 11, 400, false, kSecondary}, {kMargin, 650, W() - 2 * kMargin, 80}, 1, Align::Center);
         return;
     }
-    blit(canvas, *image_, 0);
-    drawHighlights(canvas, highlights_, colorOn_, scribblePinPages_, scribble_ ? scribble_->currentPage1Based() : 0);
+    const Rect pdfClip = scribble_ ? Rect{0, 0, W(), scribble_->rect().y} : pageArea();
+    blit(canvas, *image_, -panY, pdfClip);
+    drawHighlights(canvas, highlights_, colorOn_, scribblePinPages_, scribble_ ? scribble_->currentPage1Based() : 0, panY,
+                   pdfClip);
     {
         cairo_save(cr);
-        const Rect pa = pageArea();
-        cairo_rectangle(cr, pa.x, pa.y, pa.w, pa.h);
+        cairo_rectangle(cr, pdfClip.x, pdfClip.y, pdfClip.w, pdfClip.h);
         cairo_clip(cr);
+        if (panY != 0) cairo_translate(cr, 0, -panY);
         for (const auto& s : inkSaved_)
             if (s.page == page_) strokePaths(cr, s.paths, s.widthPx, inkRgb(s.colour));
         for (const auto& [id, s] : inkSent_)
@@ -1890,9 +1954,9 @@ void ReaderScreen::draw(Canvas& canvas) {
     if (selection_) drawSelection(canvas, selection_->rects);
     {  // areas: being drawn (ink), being saved, saved but not yet back with the page
         cairo_save(cr);
-        const Rect pa = pageArea();
-        cairo_rectangle(cr, pa.x, pa.y, pa.w, pa.h);
+        cairo_rectangle(cr, pdfClip.x, pdfClip.y, pdfClip.w, pdfClip.h);
         cairo_clip(cr);
+        if (panY != 0) cairo_translate(cr, 0, -panY);
         auto frame = [&](Rect r, const std::string& colour) {
             strokeFrame(cr, r, areaFrameShade(shadeOf(colour)), 3, colorOn_ ? std::optional(zoteroRgb(colour)) : std::nullopt);
         };
@@ -1906,11 +1970,28 @@ void ReaderScreen::draw(Canvas& canvas) {
                 if (b.kind == HighlightBox::Kind::Image && b.annotationKey == editor_->key()) strokeFrame(cr, b.rect, kInk, 3);
         cairo_restore(cr);
     }
+    // Subtle slice indicator along the right edge when the PDF has multiple slices above the Scratchpad.
+    if (scribble_ && maxScribblePanY() > 0 && pdfClip.h > 80) {
+        const int maxPan = maxScribblePanY();
+        const int contentH = pdfClip.h + maxPan;
+        const int trackY = 24;
+        const int trackH = pdfClip.h - 48;
+        const int thumbH = std::max(44, trackH * pdfClip.h / std::max(1, contentH));
+        const int thumbY = trackY + (trackH - thumbH) * panY / std::max(1, maxPan);
+        roundedRect(cr, W() - 14, trackY, 6, trackH, 3);
+        gray(cr, 232);
+        cairo_fill(cr);
+        roundedRect(cr, W() - 14, thumbY, 6, thumbH, 3);
+        gray(cr, 110);
+        cairo_fill(cr);
+    }
     if (!scribble_) {
         const Rect f = footerArea();
-        const int rightReserve = scribbleControls() ? W() - kMargin - scratchRect().x
-                                 : penControls()    ? W() - kMargin - undoRect().x
-                                                    : 260;
+        const int pageW = scribbleControls() ? 180 : 260;
+        const int pageX = scribbleControls() ? scratchRect().x - 20 - pageW : W() - kMargin - pageW;
+        const int rightReserve = penControls() ? (undoShown_ ? W() - kMargin - undoRect().x : W() - kMargin - colourChipRect().x)
+                                 : scribbleControls() ? W() - kMargin - pageX
+                                                      : 260;
         const int leftW = std::max(0, W() - 2 * kMargin - rightReserve);
         if (auto b = backLabel())  // after a jump: the way back, where the chapter line was
             drawText(cr, *b, {kSans, 7, 700}, {kMargin, f.y + 10, leftW, 44}, 1);
@@ -1943,7 +2024,7 @@ void ReaderScreen::draw(Canvas& canvas) {
             dot(c.x + 64, c.y + c.h / 2.0, 17, inkColour_);
             if (undoShown_) centredText(cr, "Undo", {kSans, 7, 700}, undoRect());
         }
-        drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {W() - kMargin - 260, f.y + 12, 260, 40}, 1, Align::Right);
+        drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {pageX, f.y + 12, pageW, 40}, 1, Align::Right);
     }
     if (bookmarked()) {  // a ribbon hanging from the top-right corner
         const double x = W() - 110, w = 54, h = 110;
@@ -2630,6 +2711,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
     }
     if (scribble_) {
+        scribble_->setAllowFingerDraw(false);
         if (scribblePinArmed_) return false;  // pen tap places the sticky-note pin
         const bool taken = scribble_->onPen(p, nav);
         syncScribbleSystemInk(nav);
@@ -3086,18 +3168,28 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
         }
     };
 
-    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_);
+    // On pen-enabled Kindles (and all Scribe models >= 1800 px), only the stylus draws so resting
+    // hands or fingers never leave stray lines on the scratchpad.
+    const bool allowFingerDraw = !penOnKindle_ && W() < 1800;
+    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw);
     if (page1Based > 0) scribble_->goToPage(page1Based);
     scribblePinArmed_ = false;
+    scribbleSlice_ = 0;
     scribblePageCount_ = scribble_->pageCount();
     syncScribbleSystemInk(nav);
     nav.damage(Rect{0, 0, W(), H()}, Waveform::Quality);
     return true;
 }
 
+void ReaderScreen::flushScribble() {
+    if (scribble_) scribble_->flushPersist();
+}
+
 void ReaderScreen::closeScribble(Nav& nav) {
     if (!scribble_) return;
+    scribble_->flushPersist();
     scribblePinArmed_ = false;
+    scribbleSlice_ = 0;
     scribblePageCount_ = scribble_->pageCount();
     scribble_.reset();
     syncScribbleSystemInk(nav);
@@ -3118,7 +3210,8 @@ void ReaderScreen::placeScribblePin(Point at, Nav& nav) {
         scribblePageCount_ = scribble_->pageCount();
     }
     const int p = scribble_ ? scribble_->currentPage1Based() : 1;
-    noteSent_[worker_->note(page_, at)] = SentNote{scribblePinComment(scribbleAttKey_, p), colour_};
+    const Point pageAt{at.x, at.y + scribblePanY()};
+    noteSent_[worker_->note(page_, pageAt)] = SentNote{scribblePinComment(scribbleAttKey_, p), colour_};
     nav.toast("Pinned to Scribbles p. " + std::to_string(p));
     syncScribbleSystemInk(nav);
     if (scribble_) nav.damage(scribble_->barRect(), Waveform::Ui);

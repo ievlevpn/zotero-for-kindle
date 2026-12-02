@@ -99,7 +99,8 @@ ColorWfm colorWaveform(Waveform w, bool colored) {
         case Waveform::Quality:
         case Waveform::Full: return colored ? ColorWfm::Gcc16 : ColorWfm::Gc16;
         case Waveform::Fast:
-        case Waveform::Ink: break;
+        case Waveform::Ink:
+        case Waveform::Highlight: break;
     }
     return ColorWfm::Keep;
 }

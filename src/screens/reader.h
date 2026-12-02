@@ -216,8 +216,8 @@ public:
     // highlight colour and the ink colour; tapped, a palette of both) and Undo (the last stroke
     // on this page, while there is one written here).
     bool penControls() const;
-    static Rect colourChipRect();
-    static Rect undoRect();
+    Rect colourChipRect() const;
+    Rect undoRect() const;
     static Rect paletteRect();
     static Rect paletteDot(int row, int i);  // row 0: highlight, 8 colours; row 1: ink, black then the 8
     bool paletteOpen() const { return paletteOpen_; }
@@ -234,8 +234,13 @@ public:
     bool scribbleOpen() const { return scribble_ != nullptr; }
     ScribbleDrawer* scribbleDrawer() { return scribble_.get(); }
     bool scribblePinArmed() const { return scribblePinArmed_; }
+    int scribblePanY() const;
+    int maxScribblePanY() const;
+    int scribbleSlices() const;
+    int scribbleSlice() const { return scribbleSlice_; }
     bool openScribble(Nav&, int page1Based = 0);
     void closeScribble(Nav&);
+    void flushScribble();
     static Rect noteCancelRect(Rect box);
     static Rect noteSaveRect(Rect box);
     void commitInk();
@@ -252,7 +257,10 @@ public:
         palmTap_.reset();
         penSelecting_ = false;
         scribblePinArmed_ = false;
-        if (scribble_) nav.setSystemInkRect({});
+        if (scribble_) {
+            flushScribble();
+            nav.setSystemInkRect({});
+        }
         commitInk();
         dropArea(notePicking_);  // also Add note, and a note's pop-up unless its own + Tag picker covers it
     }
@@ -260,7 +268,10 @@ public:
         palmTap_.reset();     // a tap just before the power button doesn't turn on the way back
         penSelecting_ = false;  // its lift may never come
         scribblePinArmed_ = false;
-        if (scribble_) nav.setSystemInkRect({});
+        if (scribble_) {
+            flushScribble();
+            nav.setSystemInkRect({});
+        }
         commitInk();
         dropArea();
         if (worker_) worker_->trimCaches();  // MuPDF's store is refilled when we're back
@@ -522,6 +533,7 @@ private:
     // On-demand math scratchpad drawer (Scribbles.pdf).
     std::unique_ptr<ScribbleDrawer> scribble_;
     bool scribblePinArmed_ = false;
+    int scribbleSlice_ = 0;  // discrete vertical slice (like columnView) while drawer covers bottom of page
     std::string scribbleAttKey_;
     int scribblePageCount_ = 0;
     std::map<std::string, int> scribblePinPages_;  // annotationKey -> 1-based scribble page

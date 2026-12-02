@@ -366,12 +366,23 @@ void App::paintNow(Rect r, Waveform w, const std::function<void(cairo_t*)>& pain
     cairo_clip(cr);
     paint(cr);
     cairo_restore(cr);
-    if (w != Waveform::Ink) {
-        display_.present(canvas_, r, w);
+    if (w == Waveform::Ink) {
+        if (display_.hasFastStylusMode() && !inkDirty_.empty()) {
+            const Rect u = inkDirty_.united(r);
+            // Keep hardware stylus rects under MTK's 6000 px MDP bypass threshold.
+            if (static_cast<int64_t>(u.w) * u.h > 4000) {
+                display_.present(canvas_, inkDirty_, Waveform::Ink);
+                inkDirty_ = {};
+            }
+        }
+        inkDirty_ = inkDirty_.united(r);
         return;
     }
-    inkDirty_ = inkDirty_.united(r);
-    presentInk(false);
+    if (w == Waveform::Highlight) {
+        hlDirty_ = hlDirty_.united(r);
+        return;
+    }
+    display_.present(canvas_, r, w);
 }
 
 void App::setColorScreen(bool on) {
@@ -415,17 +426,25 @@ void App::hideKeyboard() {
 }
 
 void App::presentInk(bool force) {
-    if (inkDirty_.empty()) return;
+    if (inkDirty_.empty() && hlDirty_.empty()) return;
     const int64_t now = clock_();
-    if (!force && now - lastInkPresentMs_ < kInkFrameMs) return;
-    display_.present(canvas_, inkDirty_, Waveform::Ink);
-    inkDirty_ = {};
-    lastInkPresentMs_ = now;
+    const bool fastInk = display_.hasFastStylusMode();
+    if (!inkDirty_.empty() && (force || fastInk || now - lastInkPresentMs_ >= kInkFrameMs)) {
+        display_.present(canvas_, inkDirty_, Waveform::Ink);
+        inkDirty_ = {};
+        lastInkPresentMs_ = now;
+    }
+    if (!hlDirty_.empty() && (force || now - lastInkPresentMs_ >= kInkFrameMs)) {
+        display_.present(canvas_, hlDirty_, Waveform::Highlight);
+        hlDirty_ = {};
+        lastInkPresentMs_ = now;
+    }
 }
 
 // Forget what the pen was doing (its Leave or Up may never come): no palm blocking, and a pen
 // stroke used as a finger is lifted.
 void App::penReset(std::vector<Gesture>& gestures) {
+    display_.setStylusStroke(false);
     penNear_ = false;
     penDown_ = false;
     penOwned_ = false;  // the screen had onBackground; no lift for it later
@@ -465,10 +484,14 @@ void App::handlePen(const PenEvent& p, std::vector<Gesture>& gestures) {
         }
         return;
     }
+    if (p.type == PenEvent::Type::Down) display_.setStylusStroke(true);
     bool took = false;
     caller_ = s;
     guard([&] { took = s->onPen(p, *this); });
     caller_ = nullptr;
+    if (p.type == PenEvent::Type::Down || p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave) presentInk(true);
+    if (p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave || (p.type == PenEvent::Type::Down && !took))
+        display_.setStylusStroke(false);
     if (p.type == PenEvent::Type::Down) penOwned_ = took;
     if (p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave) penOwned_ = false;
     penAt_ = p.pos;
@@ -555,6 +578,7 @@ void App::handle(const Gesture& g) {
     caller_ = s;
     guard([&] { s->onGesture(g, *this); });
     caller_ = nullptr;
+    if (g.type == GestureType::DragEnd || g.type == GestureType::LongPressUp || g.type == GestureType::Tap) presentInk(true);
 }
 
 void App::beat(const char* doing) {
@@ -582,7 +606,7 @@ int App::nextTimeoutMs() const {
     };
     at(wakeAt_);
     at(gestures_.nextDueMs());
-    if (!inkDirty_.empty()) at(lastInkPresentMs_ + kInkFrameMs);
+    if (!inkDirty_.empty() || !hlDirty_.empty()) at(lastInkPresentMs_ + kInkFrameMs);
     if (toastShown_) at(toastUntil_);
     // A question waiting for a page turn to land or the pen to lift: looked at every step.
     if (!questions_.empty() && !questionShown_ && !background_) at(now + kBusyMs);
@@ -605,7 +629,8 @@ void App::step(int timeout_ms) {
         if (background_ || !top || !top->wantsSystemInk()) setSystemInk(false);
     }
     std::vector<InputEvent> events;
-    if (!inkDirty_.empty()) timeout_ms = timeout_ms < 0 ? static_cast<int>(kInkFrameMs) : std::min<int>(timeout_ms, static_cast<int>(kInkFrameMs));
+    if (!inkDirty_.empty() || !hlDirty_.empty())
+        timeout_ms = timeout_ms < 0 ? static_cast<int>(kInkFrameMs) : std::min<int>(timeout_ms, static_cast<int>(kInkFrameMs));
     beat("idle");  // waiting: the stall watchdog sleeps too
     if (!display_.pollEvents(events, timeout_ms)) {
         closed_ = true;
@@ -681,6 +706,7 @@ void App::step(int timeout_ms) {
                 break;
         }
     }
+    if (display_.hasFastStylusMode() && !inkDirty_.empty()) presentInk(true);
     auto ticked = gestures_.tick(clock_());
     gestures.insert(gestures.end(), ticked.begin(), ticked.end());
     for (const Gesture& g : gestures) {
@@ -759,7 +785,10 @@ void App::flush() {
     // then its thin edges stay apart, while few, not refreshed as the whole box they enclose.
     std::vector<Rect> fastParts;
     for (const auto& [r, w] : pending_) {
-        Rect& u = w == Waveform::Fast || w == Waveform::Ink ? fast : w == Waveform::Ui ? ui : w == Waveform::Quality ? quality : full;
+        Rect& u = w == Waveform::Fast || w == Waveform::Ink         ? fast
+                : w == Waveform::Ui || w == Waveform::Highlight     ? ui
+                : w == Waveform::Quality                            ? quality
+                                                                    : full;
         u = u.united(r.intersected(all));
         if (w == Waveform::Fast && !r.intersected(all).empty()) fastParts.push_back(r.intersected(all));
     }
@@ -794,8 +823,10 @@ void App::flush() {
     if (!full.empty()) {
         display_.present(canvas_, shown, Waveform::Full);
         if (shown.united(inkDirty_) == shown) inkDirty_ = {};  // already on screen, in full quality
+        if (shown.united(hlDirty_) == shown) hlDirty_ = {};
     } else {
         if (!quality.empty() && quality.united(inkDirty_) == quality) inkDirty_ = {};
+        if (!quality.empty() && quality.united(hlDirty_) == quality) hlDirty_ = {};
         if (fastApart)
             for (const Rect& r : fastParts) display_.present(canvas_, r, Waveform::Fast);
         else if (!fast.empty())

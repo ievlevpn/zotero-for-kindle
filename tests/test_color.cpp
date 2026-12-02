@@ -77,6 +77,7 @@ TEST_CASE("color: waveforms on a color panel") {
     for (bool colored : {false, true}) {
         CHECK(colorWaveform(Waveform::Fast, colored) == ColorWfm::Keep);
         CHECK(colorWaveform(Waveform::Ink, colored) == ColorWfm::Keep);
+        CHECK(colorWaveform(Waveform::Highlight, colored) == ColorWfm::Keep);
     }
     CHECK(std::string(colorWfmName(ColorWfm::Glrc16)) == "GLRC16");
     CHECK(std::string(colorWfmName(ColorWfm::Gcc16)) == "GCC16");

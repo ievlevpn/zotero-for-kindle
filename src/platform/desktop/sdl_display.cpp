@@ -86,8 +86,11 @@ public:
     void present(const Canvas& canvas, Rect r, Waveform w) override {
         r = r.intersected({0, 0, kW, kH});
         if (r.empty()) return;
-        const char* name =
-            w == Waveform::Fast || w == Waveform::Ink ? "fast" : w == Waveform::Ui ? "ui" : w == Waveform::Quality ? "quality" : "full";
+        const char* name = w == Waveform::Fast || w == Waveform::Ink ? "fast"
+                         : w == Waveform::Highlight                  ? "highlight"
+                         : w == Waveform::Ui                         ? "ui"
+                         : w == Waveform::Quality                    ? "quality"
+                                                                     : "full";
         if (colorCaps().on) {
             const bool colored = toXrgb(canvas, reinterpret_cast<uint8_t*>(rgb_.data()), kW * 4, r, 0xff0000, 0x00ff00, 0x0000ff);
             log(LogLevel::Debug, "present %d,%d %dx%d %s (color: %s)", r.x, r.y, r.w, r.h, name,

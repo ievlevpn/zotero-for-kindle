@@ -34,7 +34,9 @@ public:
         std::function<void(int page1Based, bool adjustPins)> onPageDeleted;
     };
 
-    ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color);
+    ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw = true);
+    void setAllowFingerDraw(bool allow) { allowFingerDraw_ = allow; }
+    bool allowFingerDraw() const { return allowFingerDraw_; }
 
     Rect rect() const;        // full drawer bounds
     Rect barRect() const;     // lean single icon bar at top of drawer
@@ -76,9 +78,14 @@ public:
     bool canUndo() const { return !doc_.pages[page_].strokes.empty(); }
     bool dragsAtOnceFrom(Point p) const;
 
+    static constexpr int64_t kColorSettleMs = 600;
+    static constexpr int64_t kSaveDebounceMs = 800;
+
     void draw(cairo_t* cr, bool currentPagePinned, const std::string& pinSummary = {}) const;
     Result onGesture(const Gesture& g, Nav& nav);
     bool onPen(const PenEvent& p, Nav& nav);
+    void onTick(Nav& nav);
+    void flushPersist();
 
 private:
     static constexpr int kBarH = 76;  // ~6.4 mm at 300 ppi (matches 26px lean prototype)
@@ -87,6 +94,7 @@ private:
     const ScribblePage& currentPage() const { return doc_.pages[page_]; }
     ScribblePoint toNorm(Point p) const;
     Point toPx(ScribblePoint pt) const;
+    Rect strokeBounds(const ScribbleStroke& st) const;
     std::string activeColor() const;
     float activeLogicalWidth() const;
     int activeWidthPx() const;
@@ -105,6 +113,7 @@ private:
     ScribbleDoc doc_;
     Callbacks cb_;
     bool color_ = false;
+    bool allowFingerDraw_ = true;
     int page_ = 0;
     bool expanded_ = false;
     bool pinArmed_ = false;
@@ -123,6 +132,11 @@ private:
     bool fingerDrawing_ = false;
     bool erasing_ = false;
     std::vector<Point> livePts_;
+    Rect activeStrokeDirty_{};
+    Rect pendingSettleRect_{};
+    bool pendingSettleColored_ = false;
+    int64_t lastStrokeEndMs_ = 0;
+    bool dirtySave_ = false;
 };
 
 }  // namespace zk

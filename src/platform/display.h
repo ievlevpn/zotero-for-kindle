@@ -20,7 +20,8 @@ namespace zk {
 // REAGL, the Kindle reader's page-turn waveform, on the MediaTek Kindles: device_profile.h).
 // Full: GC16 with a flash, to clear ghosting.
 // Ink: pen strokes, black on the page, as fast as the panel goes (A2 on the Kindle).
-enum class Waveform { Fast, Ui, Quality, Full, Ink };
+// Highlight: live translucent highlighter strokes (GL16 directly, zero 1-bit A2 box trails, no color wait stall).
+enum class Waveform { Fast, Ui, Quality, Full, Ink, Highlight };
 
 // Landscape is for reading only, when the user asks for it (see App::setReadingLandscape).
 enum class Orientation { Portrait, Landscape };
@@ -54,6 +55,11 @@ public:
     virtual void setSystemInkRect(Rect /*r*/) {}
     // Releases the wet-ink session while Amazon's HWR keyboard owns the stylus, then restores it.
     virtual void suspendSystemInk(bool /*suspend*/) {}
+    // MTK hardware stylus mode (Scribe / ColorSoft): bypasses e-ink collision queuing during an
+    // active pen stroke using direct /dev/fb0 DU updates. Turned off on lift and before any
+    // non-ink refresh so pen mode never collides with standard updates.
+    virtual bool hasFastStylusMode() const { return false; }
+    virtual void setStylusStroke(bool /*active*/) {}
     // Color (Colorsoft, platform/color.h): whether the screen is a color one and color is shown.
     // The desktop imitates a color panel with ZK_COLOR=1.
     virtual ColorCaps colorCaps() const { return {}; }
