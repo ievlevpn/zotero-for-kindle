@@ -40,12 +40,13 @@ Rect PluginScreen::workingRect() { return PluginBody::workingRect(blocksArea());
 Rect PluginScreen::backButtonRect() { return {(W() - 400) / 2, kHeaderH + 360, 400, 110}; }
 
 int PluginScreen::nameReserve() const {
+    if (pluginName_.empty() || pluginName_ == title_) return 0;
     return std::min(measureText(pluginName_, kNameText, W() / 3, 1).width + 40, W() / 3);
 }
 
 void PluginScreen::onShow(Nav& nav) { body_.onShow(nav); }
 
-void PluginScreen::onResize(Nav& nav) { body_.reread(nav); }
+void PluginScreen::onResize(Nav& nav) { body_.onResize(nav); }
 
 void PluginScreen::onTick(Nav& nav) { body_.onTick(nav); }
 
@@ -83,7 +84,7 @@ void PluginScreen::draw(Canvas& canvas) {
     fillRect(cr, {0, 0, W(), H()}, 255);
     const int reserve = nameReserve();
     drawHeader(cr, title_, true, reserve);
-    centredText(cr, pluginName_, kNameText, {W() - kMargin - reserve + 40, 30, reserve - 40, 92}, Align::Right);
+    if (reserve > 0) centredText(cr, pluginName_, kNameText, {W() - kMargin - reserve + 40, 30, reserve - 40, 92}, Align::Right);
     switch (state()) {
         case State::Loading:
             centredText(cr, "Loading…", {kSans, 9, 400, false, kSecondary}, {kMargin, kHeaderH + 200, W() - 2 * kMargin, 100});

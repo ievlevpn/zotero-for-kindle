@@ -118,6 +118,7 @@ std::vector<std::string> gEnablePlugins;  // --enable-plugin <id>, developer mod
 std::string gShotPluginsDir;              // --screenshot plugin:… (desktop): the --plugins-dir to load from
 std::string gShotTitle;                   // --screenshot preview:… --title T: the previewed document's title
 std::string gShotHome;                    // --screenshot home --home ID/SCREEN (desktop): the plugin body to draw
+double gShotScale = 1.0;                  // --screenshot ... --scale 1.2|1.35 (desktop): UI scale factor
 
 // The plugin host's settings for this run (safe mode decides whether start() is called at all).
 PluginHostDeps pluginHostDeps(const Paths& paths, const PluginAccount& account) {
@@ -222,7 +223,7 @@ int screenshot(std::string screen, const std::string& out, const std::string& db
             return 2;
         }
         return pluginScreenshot(gShotPluginsDir, dbPath, kEngineEnv, appVersion(), id, screenId,
-                                b == std::string::npos ? 0 : std::atoi(screen.c_str() + b + 1), out);
+                                b == std::string::npos ? 0 : std::atoi(screen.c_str() + b + 1), out, gShotScale);
     }
     // home --home <id>/<screen> (with --plugins-dir): Home with that plugin screen as its body.
     if (screen == "home" && !gShotHome.empty()) {
@@ -232,7 +233,7 @@ int screenshot(std::string screen, const std::string& out, const std::string& db
             return 2;
         }
         return homeScreenshot(gShotPluginsDir, dbPath, kEngineEnv, appVersion(), gShotHome.substr(0, slash),
-                              gShotHome.substr(slash + 1), out);
+                              gShotHome.substr(slash + 1), out, gShotScale);
     }
 #endif
     ReaderScreen* reader = nullptr;
@@ -457,6 +458,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (!std::strcmp(argv[i], "--title")) gShotTitle = argv[i + 1];
         if (!std::strcmp(argv[i], "--home")) gShotHome = argv[i + 1];
+        if (!std::strcmp(argv[i], "--scale")) gShotScale = std::atof(argv[i + 1]);
     }
 #ifndef ZK_KINDLE
     if (gPluginDevLoop) gShotPluginsDir = paths.pluginsDir;

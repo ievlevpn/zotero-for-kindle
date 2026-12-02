@@ -116,6 +116,13 @@ void openWith(const ItemTap& tap, const std::shared_ptr<bool>& shown, const Item
 
 void PluginBody::openItem(const ItemRow& row) { openWith(tap_, openedItem_, row); }
 
+void PluginBody::onResize(Nav& nav) {
+    const Rect next = area(nav);
+    const bool changed = next.w != laidIn_.w || next.h != laidIn_.h;
+    reread(nav);
+    if (changed && state_ == State::Shown && !closedByPlugin_ && !left_) link_.rerender(instance_);
+}
+
 void PluginBody::reread(Nav& nav) {
     if (!tree_) return;
     const Laid before = std::move(laid_);

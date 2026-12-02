@@ -206,6 +206,15 @@ Rect App::toDeviceRect(Rect r) const {
     return Rect{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)}.intersected(devAll);
 }
 
+Rect App::toLogicalRect(Rect r) const {
+    if (r.empty() || activeScale_ == 1.0) return r;
+    const int x0 = static_cast<int>(std::floor(r.x / activeScale_));
+    const int y0 = static_cast<int>(std::floor(r.y / activeScale_));
+    const int x1 = static_cast<int>(std::ceil((r.x + r.w) / activeScale_));
+    const int y1 = static_cast<int>(std::ceil((r.y + r.h) / activeScale_));
+    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+}
+
 Point App::toLogical(Point p) const {
     if (activeScale_ == 1.0) return p;
     return {static_cast<int>(std::lround(p.x / activeScale_)), static_cast<int>(std::lround(p.y / activeScale_))};
@@ -561,7 +570,7 @@ void App::handlePen(const PenEvent& p, std::vector<Gesture>& gestures) {
     // A stroke that starts on the system keyboard is the keyboard's (its own window takes it, as it
     // takes a finger): the pen is read from the digitizer, so without this the screen under the
     // keyboard saw a tap too, and a note being typed closed.
-    if (p.type == PenEvent::Type::Down) penOnKeyboard_ = keyboard_.bounds().contains(p.pos);
+    if (p.type == PenEvent::Type::Down) penOnKeyboard_ = toLogicalRect(keyboard_.bounds()).contains(p.pos);
     if (penOnKeyboard_) {
         if (p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave) penOnKeyboard_ = false;
         return;

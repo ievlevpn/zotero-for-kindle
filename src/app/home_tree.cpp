@@ -14,6 +14,7 @@
 #include "core/log.h"
 #include "core/open_guard.h"
 #include "plugins/ui_tree.h"
+#include "ui/metrics.h"
 
 namespace zk {
 
@@ -30,6 +31,10 @@ std::optional<json> HomeTreeStore::load(const std::string& pluginId, const std::
     if (j.is_discarded() || !j.is_object() || j.value("pluginId", "") != pluginId || j.value("screenId", "") != screenId ||
         !j.contains("tree"))
         return std::nullopt;
+    // Ignore a tree cached for a different logical screen size (e.g. before a UI scale or orientation change).
+    if (j.contains("width") && j.contains("height") &&
+        (j.value("width", 0) != metrics().width || j.value("height", 0) != metrics().height))
+        return std::nullopt;
     return j["tree"];
 }
 
@@ -38,8 +43,10 @@ void HomeTreeStore::save(const std::string& pluginId, const std::string& screenI
     const std::string tmp = file_ + ".tmp";
     std::error_code ec;
     if (const fs::path dir = fs::path(file_).parent_path(); !dir.empty()) fs::create_directories(dir, ec);
+    const Metrics& m = metrics();
     const std::string text =
-        json{{"pluginId", pluginId}, {"screenId", screenId}, {"tree", tree}}.dump(-1, ' ', false, json::error_handler_t::replace);
+        json{{"pluginId", pluginId}, {"screenId", screenId}, {"width", m.width}, {"height", m.height}, {"tree", tree}}.dump(
+            -1, ' ', false, json::error_handler_t::replace);
     // Synced before the rename: a power cut right after must not leave an empty file in its place.
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     const bool ok = fd >= 0 && ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fsync(fd) == 0;

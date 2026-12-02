@@ -102,6 +102,7 @@ public:
     void onGesture(const Gesture&, Nav&);
     void onKey(const KeyEvent&, Nav&);
     void onShow(Nav&);   // lays out again (rows read afresh); tells the plugin a reader it opened closed
+    void onResize(Nav&); // logical area changed (orientation / UI scale): relayout and re-render the plugin
     void onTick(Nav&);   // takes the host's answers, sends the next event, the typing pause, "Working…"
     void onClose(Nav&);  // the user left: what was typed goes, the rest is dropped; the host hears `left`
     // The rows of items blocks read afresh (a sync, a download): only blocks that now draw

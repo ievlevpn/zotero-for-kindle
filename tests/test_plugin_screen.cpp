@@ -999,3 +999,40 @@ zk.screen("more", { title: "More", render: () => zk.ui.column([zk.ui.text("more"
     CHECK(more.w == blocksArea().w / 2);
     CHECK(more.h == more.w / 2);
 }
+
+TEST_CASE("plugin screen: UI scale resize rerenders plugin with updated zk.display and scales keyboard bounds") {
+    if (!fonts()) return;
+    ScopedMetrics m(kPw5);
+    // Duplicate right-side plugin name is suppressed when title == pluginName: right header stays blank.
+    {
+        FakeLink link;
+        PluginScreen dup(link, 1, "Feed Riffle", "Feed Riffle");
+        Canvas c(kPw5.width, kPw5.height);
+        dup.draw(c);
+        const auto g = grayOf(c);
+        int ink = 0;
+        for (int y = 30; y < 120; ++y)
+            for (int x = kPw5.width - 360; x < kPw5.width - 60; ++x)
+                if (g[static_cast<size_t>(y) * kPw5.width + x] < 240) ++ink;
+        CHECK(ink == 0);
+    }
+    AppRig r(R"JS(
+zk.screen("deck", {
+  title: "Feed Riffle",
+  main: true,
+  render: () => zk.ui.column([zk.ui.text(`w=${zk.display.width}`, { id: "dim" })]),
+});
+)JS");
+    r.events->openScreen(r.app, "riffle", "deck");
+    REQUIRE(r.until([&] { return r.shown("w=1236"); }));
+    // Changing UI scale updates zk.display and triggers a plugin rerender.
+    r.app.setUiScale(1.2);
+    REQUIRE(r.until([&] { return r.shown("w=1030"); }));
+    // Keyboard bounds reported through Nav are converted to logical scaled pixels.
+    r.keyboard.fixed = {0, 980, 1236, 567};
+    r.keyboard.show();
+    const Rect kb = r.app.keyboard().bounds();
+    CHECK(kb.y == 816);
+    CHECK(kb.w == 1030);
+    CHECK(kb.h == 474);
+}

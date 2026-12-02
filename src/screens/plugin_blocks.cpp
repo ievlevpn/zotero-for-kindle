@@ -469,7 +469,7 @@ int naturalW(const Block& b, int w) {
     switch (b.kind) {
         case K::Text:
             if (textUsesMath(b)) return std::min(w, keptMathText(plainText(b), textStyleOf(b), w, 0, alignOf(b))->width());
-            return std::min(w, measureText(markupOf(b), textStyleOf(b), w, 0).width);
+            return std::min(w, measureText(markupOf(b), textStyleOf(b), w, b.lines == 1 ? 1 : 0).width + (b.caps ? 4 : 0));
         case K::Button: return std::min(w, std::max(200, measureText(b.title, {kSans, 8.5, 700}, w, 1).width + 100));
         case K::Box: {
             const int in = 2 * boxInset(b);
@@ -880,8 +880,17 @@ std::optional<Laid> trimmed(const Block& b, Rect r) {
             Laid l;
             l.block = &b;
             l.children = trimStack(b.children, r, gapPx(b.gap));
-            // Nothing fits, or only its first child of several (a heading never stands alone at the bottom): dropped.
-            if (l.children.empty() || (l.children.size() == 1 && b.children.size() > 1)) return std::nullopt;
+            // Nothing fits, or only a leading heading survived without any of its content (ignoring
+            // leading dividers/spacers): drop the whole section so no orphaned heading sits at the bottom.
+            const auto substantive = [](const Block& c) {
+                return c.kind != K::Divider && c.kind != K::Space && c.kind != K::Spacer;
+            };
+            int totalSub = 0, keptSub = 0;
+            for (const auto& c : b.children)
+                if (substantive(c)) ++totalSub;
+            for (const auto& c : l.children)
+                if (c.block && substantive(*c.block)) ++keptSub;
+            if (l.children.empty() || keptSub == 0 || (totalSub > 1 && keptSub <= 1)) return std::nullopt;
             const Rect& last = l.children.back().rect;
             l.rect = {r.x, r.y, r.w, last.y + last.h - r.y};
             return l;
@@ -919,7 +928,7 @@ void border(cairo_t* cr, Rect r, uint8_t g, double radius, double width = 3) {
 }
 
 void pill(cairo_t* cr, Rect r, const std::string& text, bool filled) {
-    gray(cr, filled ? kInk : 170);
+    gray(cr, filled ? kInk : 70);
     roundedRect(cr, r.x + 1.5, r.y + 1.5, r.w - 3, r.h - 3, r.h / 2.0);
     if (filled) {
         cairo_fill(cr);
@@ -1220,9 +1229,25 @@ static Laid layOut(const Block& root, Rect area, int page) {
     // empty deck) has the same size and nothing around it moves from card to card. A long card
     // pages inside itself, its page indicator in its bottom corner.
     int deck = -1, others = gap * std::max(0, n - 1);
+    std::vector<int> kidH(n, 0), kidCount(n, 0);
     for (int i = 0; i < n; ++i) {
+        kidH[i] = units[i].natural();
+        kidCount[i] = static_cast<int>(units[i].h.size());
         if (kids[i]->kind == K::Deck && deck < 0 && root.kind == K::Column) deck = i;
-        else others += units[i].natural();
+        else others += kidH[i];
+    }
+    // On scaled/compact screens, multi-line sibling chips (e.g. "File into") should trim to fewer
+    // lines rather than pushing the Deck + action buttons onto a second page.
+    if (deck >= 0 && area.h - others < kMinDeckH) {
+        for (int i = n - 1; i >= 0 && area.h - others < kMinDeckH; --i) {
+            if (i == deck || kids[i]->kind != K::Chips || kidCount[i] <= 1) continue;
+            while (kidCount[i] > 1 && area.h - others < kMinDeckH) {
+                --kidCount[i];
+                const int newH = kidCount[i] * kChipH + (kidCount[i] - 1) * kChipGapY;
+                others -= (kidH[i] - newH);
+                kidH[i] = newH;
+            }
+        }
     }
     if (deck >= 0 && area.h - others >= kMinDeckH) {
         const int deckH = area.h - others;
@@ -1236,9 +1261,9 @@ static Laid layOut(const Block& root, Rect area, int page) {
         }
         int y = area.y;
         for (int i = 0; i < n; ++i) {
-            const int h = i == deck ? deckH : units[i].natural();
+            const int h = i == deck ? deckH : kidH[i];
             const Rect r{area.x, y, area.w, h};
-            out.children.push_back(i == deck ? place(*kids[i], r, first, count) : placeChild(*kids[i], r, 0, static_cast<int>(units[i].h.size())));
+            out.children.push_back(i == deck ? place(*kids[i], r, first, count) : placeChild(*kids[i], r, 0, kidCount[i]));
             if (i == deck && out.pages > 1) out.corner = {r.x + r.w - kCardPad - kCornerW, r.y + r.h - kCardPad / 2 - kCornerH, kCornerW, kCornerH};
             y += h + gap;
         }

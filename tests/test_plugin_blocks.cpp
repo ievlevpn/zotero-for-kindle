@@ -1751,3 +1751,61 @@ TEST_CASE("plugin trim: on every Kindle, portrait and landscape, the pair and wh
     REQUIRE(l.children.size() >= 2);
     CHECK(l.children[1].children.size() == 2);
 }
+
+TEST_CASE("plugin trim: a section of divider + heading + content is dropped whole when its content doesn't fit") {
+    if (!fonts()) return;
+    ScopedMetrics m(kPw5);
+    const Block t = homeTree(json::parse(R"({
+      "kind": "column", "fit": "trim", "gap": "small", "children": [
+        {"kind": "box", "border": "thin", "pad": "medium", "child": {"kind": "text", "text": "Hero\nLine 2\nLine 3\nLine 4"}},
+        {"kind": "column", "gap": "xsmall", "children": [
+          {"kind": "divider"},
+          {"kind": "row", "children": [{"kind": "text", "text": "COMMONPLACE", "caps": true}, {"kind": "text", "text": "Next", "width": "auto"}]},
+          {"kind": "quote", "text": "A long enough passage that needs space beneath its heading to appear at all.", "source": "Author · p. 1"}
+        ]}
+      ]
+    })"));
+    const Laid full = layoutTree(t, {0, 0, 880, 3000}, 0);
+    REQUIRE(full.children.size() == 2);
+    const Laid& sec = full.children[1];
+    REQUIRE(sec.children.size() == 3);
+    // Tall enough for divider + heading row, too short for the quote: the section is dropped instead of leaving an orphaned heading.
+    const int afterHeading = sec.children[1].rect.y + sec.children[1].rect.h + 10;
+    const Laid cut = layoutTree(t, {0, 0, 880, afterHeading}, 0);
+    CHECK(cut.pages == 1);
+    CHECK(cut.children.size() == 1);
+}
+
+TEST_CASE("plugin deck: multi-line sibling chips trim to fewer lines on compact scaled screens instead of pushing buttons to page 2") {
+    if (!fonts()) return;
+    Metrics pw5Scaled = kPw5;
+    pw5Scaled.width = 1000;
+    pw5Scaled.height = 1252;
+    ScopedMetrics m(pw5Scaled);
+    const Block t = tree(json::parse(R"({
+      "kind": "column", "children": [
+        {"kind": "row", "children": [{"kind": "text", "text": "All feeds · 2 left", "style": "label"}, {"kind": "button", "id": "feeds", "title": "Feeds"}]},
+        {"kind": "deck", "id": "card", "card": {"kind": "card", "title": "Gaussian Vector Fields", "meta": "Adler · 2025", "body": "Abstract line."}},
+        {"kind": "text", "text": "File into", "style": "label"},
+        {"kind": "chips", "id": "recent", "select": "none", "chips": [
+          {"id": "c1", "title": "Stochastic PDEs"},
+          {"id": "c2", "title": "Malliavin Calculus"},
+          {"id": "c3", "title": "Physics-Informed NNs"},
+          {"id": "c4", "title": "Gaussian Vector Fields"},
+          {"id": "c5", "title": "Macroeconomic Dynamics"},
+          {"id": "c6", "title": "Reading Inbox Queue"}
+        ]},
+        {"kind": "buttons", "buttons": [{"id": "discard", "title": "Discard"}, {"id": "skip", "title": "Skip"}, {"id": "keep", "title": "Keep", "primary": true}]},
+        {"kind": "buttons", "buttons": [{"id": "undo", "title": "Undo"}, {"id": "done", "title": "Done"}]},
+        {"kind": "notice", "text": "Kept into Stochastic PDEs"}
+      ]
+    })"));
+    const Laid l = layoutTree(t, blocksArea(), 0);
+    CHECK(l.pages == 1);
+    REQUIRE(findLaid(l, "card") != nullptr);
+    REQUIRE(findLaid(l, "recent") != nullptr);
+    CHECK(findLaid(l, "recent")->parts.size() >= 1);
+    CHECK(findLaid(l, "recent")->parts.size() < 6);  // excess chip rows trimmed so deck + buttons stay on screen
+    CHECK(l.children.size() == t.children.size());
+    checkInside(l, blocksArea());
+}

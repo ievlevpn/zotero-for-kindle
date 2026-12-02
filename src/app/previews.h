@@ -34,12 +34,14 @@ PluginEvents::PreviewOpener previewOpener(std::function<PreviewCache*()> cache, 
 // a host of its own over the library at `dbPath`, opens the screen, and writes it to `out` as
 // drawn, after `page` page turns. 0 on success.
 int pluginScreenshot(const std::string& pluginsDir, const std::string& dbPath, const EngineEnv&, Version,
-                     const std::string& id, const std::string& screenId, int page, const std::string& out);
+                     const std::string& id, const std::string& screenId, int page, const std::string& out,
+                     double uiScale = 1.0);
 
 // Dev only (desktop --screenshot home --home ID/SCREEN): Home as the app draws it with that
 // plugin screen as its body (Settings → Home), through the app's own HomeScreen and PluginHome, once
 // the plugin's first tree has come (or after 5 s: 1, Home's built-in body drawn). 0 on success.
 int homeScreenshot(const std::string& pluginsDir, const std::string& dbPath, const EngineEnv&, Version,
-                   const std::string& id, const std::string& screenId, const std::string& out);
+                   const std::string& id, const std::string& screenId, const std::string& out,
+                   double uiScale = 1.0);
 
 }  // namespace zk

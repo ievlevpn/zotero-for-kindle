@@ -118,7 +118,21 @@ public:
 }  // namespace
 
 int pluginScreenshot(const std::string& pluginsDir, const std::string& dbPath, const EngineEnv& env, Version version,
-                     const std::string& id, const std::string& screenId, int page, const std::string& out) {
+                     const std::string& id, const std::string& screenId, int page, const std::string& out,
+                     double uiScale) {
+    const Metrics devM = metrics();
+    double scale = 1.0;
+    if (uiScale > 1.001) {
+        const double cap = std::max(1.0, std::min(devM.width / 1000.0, devM.height / 1240.0));
+        scale = std::clamp(uiScale, 1.0, cap);
+    }
+    if (scale > 1.001) {
+        Metrics m = devM;
+        m.width = static_cast<int>(std::lround(devM.width / scale));
+        m.height = static_cast<int>(std::lround(devM.height / scale));
+        m.scale = devM.scale * scale;
+        setMetrics(m);
+    }
     Db db = Db::open(dbPath);
     Library lib(db);
     PluginHostDeps d;
@@ -188,15 +202,21 @@ int pluginScreenshot(const std::string& pluginsDir, const std::string& dbPath, c
     }
     const Point at{metrics().width / 2, metrics().height / 3};
     for (int i = 0; i < page; ++i) ps.onGesture(Gesture{GestureType::Swipe, at, at, Direction::Up}, nav);
-    Canvas c(metrics().width, metrics().height);
+    Canvas c(devM.width, devM.height);
+    if (scale > 1.001) {
+        cairo_save(c.cr());
+        cairo_scale(c.cr(), scale, scale);
+    }
     ps.draw(c);
+    if (scale > 1.001) cairo_restore(c.cr());
+    setMetrics(devM);
     const bool ok = ps.state() == PluginScreen::State::Shown && cairo_surface_write_to_png(c.surface(), out.c_str()) == CAIRO_STATUS_SUCCESS;
     host.stop();
     return ok ? 0 : 1;
 }
 
 int homeScreenshot(const std::string& pluginsDir, const std::string& dbPath, const EngineEnv& env, Version version,
-                   const std::string& id, const std::string& screenId, const std::string& out) {
+                   const std::string& id, const std::string& screenId, const std::string& out, double uiScale) {
     Db db = Db::open(dbPath);
     Library lib(db);
     PluginHostDeps d;
@@ -215,6 +235,7 @@ int homeScreenshot(const std::string& pluginsDir, const std::string& dbPath, con
     NullSync sync;
     NoKeyboard kb;
     App app(display, lib, sync, kb);
+    if (uiScale > 1.001) app.setUiScale(uiScale);
     PluginEvents events(&host);
     events.attach(app);
     app.setPluginEntries(&events);

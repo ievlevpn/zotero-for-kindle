@@ -134,6 +134,15 @@ TEST_CASE("home tree: the store keeps one screen's tree; another screen's or a b
     CHECK(*store.load("desk", "desk") == textTree("a"));
     CHECK_FALSE(store.load("desk", "other"));
     CHECK_FALSE(store.load("other", "desk"));
+    // A kept tree saved at one logical screen size is ignored after UI scale / orientation changes.
+    {
+        Metrics scaled = metrics();
+        scaled.width = 1000;
+        scaled.height = 1252;
+        ScopedMetrics m(scaled);
+        CHECK_FALSE(store.load("desk", "desk"));
+    }
+    CHECK(store.load("desk", "desk").has_value());
     fp.write("state/home-tree.json", "{not json");
     CHECK_FALSE(store.load("desk", "desk"));
 }
