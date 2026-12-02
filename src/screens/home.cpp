@@ -393,7 +393,7 @@ void HomeScreen::onGesture(const Gesture& g, Nav& nav) {
                 const ItemRow row = sheet_->row();
                 sheet_.reset();
                 nav.damage(area, Waveform::Ui);
-                nav.push(std::make_unique<ItemDetailsScreen>(row, actions_.openItem));
+                nav.push(std::make_unique<ItemDetailsScreen>(row, actions_.openItem, actions_.status));
                 break;
             }
             case ItemSheet::Action::None: break;

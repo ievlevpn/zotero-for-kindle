@@ -47,6 +47,7 @@ void App::closeAll() {
 }
 
 void App::close(Screen& s) {
+    screenSizes_.erase(s.serial());
     caller_ = &s;
     guard([&] { s.onClose(*this); });
     caller_ = nullptr;
@@ -206,15 +207,6 @@ Rect App::toDeviceRect(Rect r) const {
     return Rect{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)}.intersected(devAll);
 }
 
-Rect App::toLogicalRect(Rect r) const {
-    if (r.empty() || activeScale_ == 1.0) return r;
-    const int x0 = static_cast<int>(std::floor(r.x / activeScale_));
-    const int y0 = static_cast<int>(std::floor(r.y / activeScale_));
-    const int x1 = static_cast<int>(std::ceil((r.x + r.w) / activeScale_));
-    const int y1 = static_cast<int>(std::ceil((r.y + r.h) / activeScale_));
-    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
-}
-
 Point App::toLogical(Point p) const {
     if (activeScale_ == 1.0) return p;
     return {static_cast<int>(std::lround(p.x / activeScale_)), static_cast<int>(std::lround(p.y / activeScale_))};
@@ -276,15 +268,15 @@ void App::showTop() {
     }
     if (!s) return;
     const std::pair<int, int> sz{logicalW(), logicalH()};
-    const auto prev = screenSizes_.find(s->serial());
-    const bool sizeChanged = prev != screenSizes_.end() && prev->second != sz;
+    const auto it = screenSizes_.find(s->serial());
+    const bool sizeChanged = it != screenSizes_.end() && it->second != sz;
     screenSizes_[s->serial()] = sz;
     if (s->wantsKeyboard()) keyboard().show(s->keyboardMode());
     else keyboard().hide();
     caller_ = s;
     guard([&] {
+        s->onShow(*this);
         if (sizeChanged) s->onResize(*this);
-        else s->onShow(*this);
     });
     caller_ = nullptr;
     deliverHeld(s);
@@ -313,9 +305,13 @@ void App::applyFullscreen() {
 }
 
 void App::resized() {
-    if (display_.width() == canvas_.width() && display_.height() == canvas_.height()) return;
+    if (display_.width() == canvas_.width() && display_.height() == canvas_.height() &&
+        display_.origin() == metrics().origin)
+        return;
     const bool sameWidth = display_.width() == canvas_.width();
-    canvas_.resize(display_.width(), display_.height());
+    const bool sizeChanged = display_.width() != canvas_.width() || display_.height() != canvas_.height();
+    if (sizeChanged) canvas_.resize(display_.width(), display_.height());
+    gestures_.cancel();
     Screen* s = visibleTop();
     activeScale_ = (s && s->usesNativeScale()) ? 1.0 : clampedUiScale();
     Metrics m = metrics();
@@ -570,7 +566,7 @@ void App::handlePen(const PenEvent& p, std::vector<Gesture>& gestures) {
     // A stroke that starts on the system keyboard is the keyboard's (its own window takes it, as it
     // takes a finger): the pen is read from the digitizer, so without this the screen under the
     // keyboard saw a tap too, and a note being typed closed.
-    if (p.type == PenEvent::Type::Down) penOnKeyboard_ = toLogicalRect(keyboard_.bounds()).contains(p.pos);
+    if (p.type == PenEvent::Type::Down) penOnKeyboard_ = keyboard_.bounds().contains(p.pos);
     if (penOnKeyboard_) {
         if (p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave) penOnKeyboard_ = false;
         return;
@@ -937,6 +933,7 @@ void App::flush() {
             canvas_.setPaintRegion({});
             cairo_restore(cr);
             cairo_reset_clip(cr);
+            cairo_identity_matrix(cr);
             display_.present(canvas_, devPart, Waveform::Fast);
         }
         return;
@@ -945,7 +942,14 @@ void App::flush() {
     cairo_save(cr);
     cairo_rectangle(cr, devShown.x, devShown.y, devShown.w, devShown.h);
     cairo_clip(cr);
-    if (activeScale_ != 1.0) cairo_scale(cr, activeScale_, activeScale_);
+    if (activeScale_ != 1.0) {
+        if (devShown == Rect{0, 0, canvas_.width(), canvas_.height()}) {
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_rectangle(cr, 0, 0, canvas_.width(), canvas_.height());
+            cairo_fill(cr);
+        }
+        cairo_scale(cr, activeScale_, activeScale_);
+    }
     canvas_.setPaintRegion(shown);
     guard([&] { visibleTop()->draw(canvas_); });
     if (visibleTop()->showsTabBar()) drawTabBar(cr, tabBar(), kTabNames, tab_);
@@ -957,6 +961,7 @@ void App::flush() {
     canvas_.setPaintRegion({});
     cairo_restore(cr);
     cairo_reset_clip(cr);  // even if a screen's draw threw between its own save and restore
+    cairo_identity_matrix(cr);
     if (!full.empty()) {
         display_.present(canvas_, devShown, Waveform::Full);
         if (devShown.united(inkDirty_) == devShown) inkDirty_ = {};  // already on screen, in full quality

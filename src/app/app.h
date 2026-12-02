@@ -167,7 +167,6 @@ private:
     int logicalW() const;
     int logicalH() const;
     Rect toDeviceRect(Rect r) const;
-    Rect toLogicalRect(Rect r) const;
     Point toLogical(Point p) const;
 
     Display& display_;
@@ -185,7 +184,7 @@ private:
         void show() override { show(KeyboardMode::Plain); }
         void show(KeyboardMode mode) override { app_.showKeyboard(mode); }
         void hide() override { app_.hideKeyboard(); }
-        Rect bounds() const override { return app_.toLogicalRect(app_.keyboard_.bounds()); }
+        Rect bounds() const override { return app_.keyboard_.bounds(); }
         bool supportsHandwriting() const override { return app_.keyboard_.supportsHandwriting(); }
         bool handwritingActive() const override { return app_.keyboard_.handwritingActive(); }
         void pollEvents(std::vector<KeyEvent>& out) override { app_.keyboard_.pollEvents(out); }

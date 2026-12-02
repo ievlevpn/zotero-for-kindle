@@ -84,6 +84,7 @@ private:
     std::string pluginId_, screenId_;       // the body's
     std::optional<PluginHostEvent> kept_;   // the kept tree, not taken by the body yet
     nlohmann::json saved_;                  // the tree last kept (null: none)
+    int savedW_ = 0, savedH_ = 0;           // logical size saved_ was rendered for
     std::function<int64_t()> clock_;
     nlohmann::json waiting_;                // a newer tree than the file's, not written yet (null: none)
     std::optional<int64_t> writtenMs_;      // when the file was last written

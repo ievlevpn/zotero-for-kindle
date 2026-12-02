@@ -533,4 +533,25 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
     reader->draw(c);
     CHECK(metrics().width == prev.width);
     CHECK(metrics().height == prev.height);
+
+    // Live pdfContrast change via onShow() (e.g. returning from Settings) takes effect immediately.
+    nav.device().set("pdfContrast", "1");
+    reader->onShow(nav);
+    CHECK(reader->layout().pdfContrast == 1);
+
+    // Display panel rows (Contrast vs Side button) must not overlap even on Colorsoft Landscape with pen.
+    reader->onPen(PenEvent{PenEvent::Type::Near, {500, 500}}, nav);
+    REQUIRE(reader->penSeen());
+    Metrics csLand = prev;
+    csLand.width = 1648;
+    csLand.height = 1236;
+    csLand.colorPanel = true;
+    ScopedMetrics mLand(csLand);
+    nav.caps.panel = true;
+    nav.caps.on = true;
+    reader->onResize(nav);
+    const Rect contrastRow = reader->menus()->pdfContrastRect(0);
+    const Rect penBtnRow = reader->menus()->penButtonRect(0);
+    CHECK(contrastRow.y + contrastRow.h <= penBtnRow.y);
+    CHECK(reader->menus()->displayPanelBounds().y >= ReaderMenus::topBarRect().h);
 }

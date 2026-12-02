@@ -545,3 +545,54 @@ TEST_CASE("sync: without a feeds setting the one full pull is not repeated") {
     REQUIRE_FALSE(rig.pull().error);
     CHECK(rig.server.count("GET", "settings?since=0") == 0);
 }
+
+TEST_CASE("sync: pushing an attachment trash does not skip concurrent remote items by advancing libraryVersion") {
+    Rig rig;
+    rig.server.put(FakeZotero::item("PAPER001", "Paper One"));
+    auto att = FakeZotero::attachment("ATT00001", "PAPER001", "md5001");
+    att["filename"] = "paper.pdf";
+    att["contentType"] = "application/pdf";
+    rig.server.put(att);
+    REQUIRE_FALSE(rig.pull().error);
+    const int64_t beforeVer = rig.lib.libraryVersion();
+    REQUIRE(beforeVer > 0);
+
+    // Another device creates PAPER002 on Zotero right before we push our local attachment trash.
+    rig.server.put(FakeZotero::item("PAPER002", "Concurrent Remote Paper"));
+
+    // Trash ATT00001 locally and push only (no pull yet).
+    REQUIRE(rig.lib.trashAttachment("ATT00001"));
+    REQUIRE_FALSE(rig.engine.push().error);
+    // libraryVersion MUST NOT have jumped past PAPER002's version!
+    CHECK(rig.lib.libraryVersion() == beforeVer);
+
+    // Next pull MUST receive PAPER002.
+    REQUIRE_FALSE(rig.pull().error);
+    CHECK(rig.lib.item("PAPER002").has_value());
+}
+
+TEST_CASE("sync: remote Scribbles.pdf update or deletion invalidates clean local scribble_docs") {
+    Rig rig;
+    rig.server.put(FakeZotero::item("PAPER010", "Math Notes Paper"));
+    auto sc = FakeZotero::attachment("SCRIB010", "PAPER010", "aaaa1111");
+    sc["filename"] = "Scribbles.pdf";
+    sc["contentType"] = "application/pdf";
+    rig.server.put(sc);
+    REQUIRE_FALSE(rig.pull().error);
+
+    rig.lib.saveScribbleDoc("PAPER010", "SCRIB010", kMyLibrary, R"({"pages":[]})", false, 1000);
+    REQUIRE(rig.lib.scribbleDoc("PAPER010").has_value());
+
+    // Remote md5 changes (edited on another Kindle) -> clean scribble_docs is invalidated so next open reloads PDF.
+    sc["md5"] = "bbbb2222";
+    rig.server.put(sc);
+    REQUIRE_FALSE(rig.pull().error);
+    CHECK_FALSE(rig.lib.scribbleDoc("PAPER010").has_value());
+
+    // Re-cache clean doc, then delete SCRIB010 remotely -> clean scribble_docs is deleted.
+    rig.lib.saveScribbleDoc("PAPER010", "SCRIB010", kMyLibrary, R"({"pages":[]})", false, 2000);
+    REQUIRE(rig.lib.scribbleDoc("PAPER010").has_value());
+    rig.server.remove("SCRIB010");
+    REQUIRE_FALSE(rig.pull().error);
+    CHECK_FALSE(rig.lib.scribbleDoc("PAPER010").has_value());
+}

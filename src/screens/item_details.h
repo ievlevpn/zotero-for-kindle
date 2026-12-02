@@ -20,9 +20,10 @@ namespace zk {
 class ItemDetailsScreen final : public Screen {
 public:
     // `open` opens the item (as a tap on its row does); may be null.
-    ItemDetailsScreen(ItemRow, std::function<void(const ItemRow&)> open);
+    ItemDetailsScreen(ItemRow, std::function<void(const ItemRow&)> open, StatusFn status = {});
     void draw(Canvas&) override;
     void onGesture(const Gesture&, Nav&) override;
+    void onSyncEvent(const SyncEvent&, Nav&) override;
     void onShow(Nav&) override;
     void onTick(Nav&) override;
     void onClose(Nav&) override;
@@ -45,6 +46,7 @@ public:
 private:
     ItemRow row_;
     std::function<void(const ItemRow&)> open_;
+    StatusFn status_;
     ItemDetails details_;
     std::string library_;  // a group item's library ("Library" section)
     bool editableLib_ = true;  // whether attachments in this library can be moved to Zotero Trash

@@ -1809,3 +1809,26 @@ TEST_CASE("plugin deck: multi-line sibling chips trim to fewer lines on compact 
     CHECK(l.children.size() == t.children.size());
     checkInside(l, blocksArea());
 }
+
+TEST_CASE("plugin trim: cutting a column pops trailing non-substantive dividers") {
+    if (!fonts()) return;
+    ScopedMetrics m(kPw5);
+    std::string why;
+    auto parsed = parseTree(json::parse(R"({
+      "kind": "column", "fit": "trim", "gap": "small", "children": [
+        {"kind": "text", "text": "First item"},
+        {"kind": "divider"},
+        {"kind": "text", "text": "Second item that is very tall\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"}
+      ]
+    })"),
+                            &why, TreeUse::HomeBody);
+    REQUIRE(parsed.has_value());
+    const Block& t = *parsed;
+    const Laid full = layoutTree(t, {0, 0, 880, 2000}, 0);
+    REQUIRE(full.children.size() == 3);
+    // Allow room for "First item" + divider, but NOT "Second item": trailing divider must be popped!
+    const int cutH = full.children[1].rect.y + full.children[1].rect.h + 10;
+    const Laid cut = layoutTree(t, {0, 0, 880, cutH}, 0);
+    REQUIRE(cut.children.size() == 1);
+    CHECK(cut.children[0].block->kind == Block::Kind::Text);
+}

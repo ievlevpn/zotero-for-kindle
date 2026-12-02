@@ -277,6 +277,8 @@ public:
     // Whether the Kindle may change things in the library: My Library always; a group when the
     // key can write to it, its editing rules let this user, and it is enabled and not gone.
     bool libraryEditable(int64_t lib);
+    // Whether the Kindle may upload/edit attachment files in the library (canEditFiles for groups).
+    bool libraryFilesEditable(int64_t lib);
     // The library holding a key (item, attachment, annotation, note or collection); nullopt if none does.
     std::optional<int64_t> libraryOf(const std::string& key);
     // Whether the Kindle may edit or delete the annotation: in an editable library, and in a group
@@ -546,6 +548,15 @@ public:
     void markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
                             int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone = false,
                             const std::string& title = {});
+    // Records a newly created remote Scribbles.pdf attachment item right after Zotero creates it
+    // (before file bytes upload), so a mid-upload failure + local delete still queues Zotero Trash.
+    void recordScribbleAttachment(const std::string& itemKey, const std::string& attachmentKey, int64_t lib,
+                                  int64_t version, bool standalone, const std::string& title);
+    // Drops cached clean (dirty = 0) scribble_docs when remote Scribbles.pdf changed on another device.
+    void invalidateCleanScribble(const std::string& attachmentKey);
+    // Called when a remote attachment was deleted in Zotero: drops clean scribble_docs, or re-keys
+    // dirty local scribble work so it uploads as a fresh attachment without conflicting.
+    void onRemoteAttachmentRemoved(const std::string& attachmentKey);
     // Removes a paper's scratchpad locally, and queues its Zotero Scribbles.pdf attachment for Trash if synced.
     void deleteScribbleDoc(const std::string& itemKey);
 

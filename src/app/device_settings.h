@@ -7,6 +7,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace zk {
 
@@ -18,6 +20,8 @@ public:
     // Kept in memory and written at once, through a temp file and rename; false when the file
     // couldn't be written (the value still holds in memory). Safe from any thread.
     bool set(const std::string& key, std::string value);
+    // Updates multiple keys with at most a single atomic write + fsync (no-op if none changed).
+    bool setMany(const std::vector<std::pair<std::string, std::string>>& kvs);
     bool flush();  // writes the file again (true when it is on disk as in memory)
 
 private:

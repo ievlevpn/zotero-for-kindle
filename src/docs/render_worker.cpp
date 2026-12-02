@@ -157,6 +157,13 @@ struct RenderWorker::Impl {
         nb.clearZoom();
         return na == nb;
     }
+    static bool renderOnlyChange(const Layout& a, const Layout& b) {
+        Layout na = a, nb = b;
+        na.clearZoom();
+        nb.clearZoom();
+        na.pdfContrast = nb.pdfContrast = 0;
+        return na == nb;
+    }
     std::map<int, int64_t> wordsOnPage;
     int current = -1;
     int pageCount = 0;
@@ -314,6 +321,9 @@ struct RenderWorker::Impl {
         log(LogLevel::Error, "render worker: %s", what);
         engine.reset();
         cache.clear();
+        savedFullPage = -1;
+        savedFullEntry.reset();
+        savedFullHighlightsDirty = false;
         RenderEvent ev;
         ev.kind = RenderEvent::Kind::Error;
         ev.error = UserError{ErrorKind::Other, "This book can't be shown (it may be damaged or too large).", what};
@@ -477,30 +487,43 @@ void RenderWorker::Impl::step(bool& postCurrent) {
     }
     if (l) {
         const bool zoomOnly = zoomOnlyChange(activeLayout, l->first);
+        const bool renderOnly = zoomOnly || renderOnlyChange(activeLayout, l->first);
         const bool wasZoomed = activeLayout.hasZoom();
         const bool nowZoomed = l->first.hasZoom();
         activeLayout = l->first;
         engine->setLayout(l->first);
         layoutId = lId;
         if (zoomOnly && current >= 0 && current < pageCount) {
-            if (!wasZoomed && nowZoomed) {
-                if (auto it = cache.find(current); it != cache.end()) {
-                    savedFullPage = current;
-                    savedFullEntry = it->second;
-                    savedFullHighlightsDirty = false;
-                }
-            }
-            cache.clear();
-            if (wasZoomed && !nowZoomed && savedFullEntry && savedFullPage == current) {
-                Entry restored = std::move(*savedFullEntry);
-                if (savedFullHighlightsDirty) restored.highlights = engine->highlights(current, anns);
-                cache[current] = std::move(restored);
-            }
-            if (!nowZoomed) {
+            if (!wasZoomed && !nowZoomed) {
                 savedFullPage = -1;
                 savedFullEntry.reset();
                 savedFullHighlightsDirty = false;
+            } else {
+                if (!wasZoomed && nowZoomed) {
+                    if (auto it = cache.find(current); it != cache.end()) {
+                        savedFullPage = current;
+                        savedFullEntry = it->second;
+                        savedFullHighlightsDirty = false;
+                    }
+                }
+                cache.clear();
+                if (wasZoomed && !nowZoomed && savedFullEntry && savedFullPage == current) {
+                    Entry restored = std::move(*savedFullEntry);
+                    if (savedFullHighlightsDirty) restored.highlights = engine->highlights(current, anns);
+                    cache[current] = std::move(restored);
+                }
+                if (!nowZoomed) {
+                    savedFullPage = -1;
+                    savedFullEntry.reset();
+                    savedFullHighlightsDirty = false;
+                }
             }
+        } else if (renderOnly && current >= 0 && current < pageCount) {
+            // PDF contrast changed: keep pageCount, slice index, TOC, bookmarks, and word counts.
+            savedFullPage = -1;
+            savedFullEntry.reset();
+            savedFullHighlightsDirty = false;
+            cache.clear();
         } else {
             savedFullPage = -1;
             savedFullEntry.reset();

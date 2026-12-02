@@ -46,8 +46,22 @@ std::optional<std::string> DeviceSettings::get(const std::string& key) const {
 
 bool DeviceSettings::set(const std::string& key, std::string value) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (const auto it = values_.find(key); it != values_.end() && it->second == value) return true;
     values_[key] = std::move(value);
     return writeLocked();
+}
+
+bool DeviceSettings::setMany(const std::vector<std::pair<std::string, std::string>>& kvs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    bool changed = false;
+    for (const auto& [k, v] : kvs) {
+        const auto it = values_.find(k);
+        if (it == values_.end() || it->second != v) {
+            values_[k] = v;
+            changed = true;
+        }
+    }
+    return changed ? writeLocked() : true;
 }
 
 bool DeviceSettings::flush() {

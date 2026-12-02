@@ -31,8 +31,8 @@ std::string roleLabel(const std::string& type) {
 
 }  // namespace
 
-ItemDetailsScreen::ItemDetailsScreen(ItemRow row, std::function<void(const ItemRow&)> open)
-    : row_(std::move(row)), open_(std::move(open)) {}
+ItemDetailsScreen::ItemDetailsScreen(ItemRow row, std::function<void(const ItemRow&)> open, StatusFn status)
+    : row_(std::move(row)), open_(std::move(open)), status_(std::move(status)) {}
 
 Rect ItemDetailsScreen::openRect() { return {kMargin, H() - kMargin - 100, 360, 100}; }
 
@@ -193,7 +193,7 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
             }
             if (editableLib_) {
                 const std::string lbl = confirmingTrash_ == a.key ? "Tap again to trash" : "Delete in Zotero";
-                trashTargets_.push_back({a.key, placeButton(340, lbl)});
+                trashTargets_.push_back({a.key, placeButton(390, lbl)});
             }
             if (drewButtons) y += 84 + 14;
             y += 16;
@@ -264,6 +264,13 @@ void ItemDetailsScreen::draw(Canvas& canvas) {
     if (result_) result_->draw(cr);
 }
 
+void ItemDetailsScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
+    if (e.kind == SyncEvent::Kind::SyncFinished) {
+        onShow(nav);
+        nav.damage({0, 0, W(), H()}, Waveform::Quality);
+    }
+}
+
 void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
     if (result_ && result_->shown()) {  // the result pop-up takes every gesture until it is closed
         if (result_->onGesture(g, nav) == PluginResult::Status::Closed) {
@@ -299,11 +306,23 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
         if (r.contains(g.pos)) {
             confirming_.clear();
             confirmingTrash_.clear();
+            bool exists = false;
+            for (const auto& c : nav.library().allCollections())
+                if (c.collection.key == col.key && c.collection.lib == col.lib) {
+                    exists = true;
+                    break;
+                }
+            if (!exists) {
+                nav.toast("Collection no longer exists");
+                onShow(nav);
+                nav.damage({0, 0, W(), H()}, Waveform::Quality);
+                return;
+            }
             CollectionEntry entry;
             entry.collection.key = col.key;
             entry.collection.name = col.name;
             entry.collection.lib = col.lib;
-            nav.push(std::make_unique<CollectionScreen>(std::move(entry), open_));
+            nav.push(std::make_unique<CollectionScreen>(std::move(entry), open_, status_));
             return;
         }
     for (size_t i = 0; i < actionRects_.size() && i < actions_.size(); ++i)
@@ -354,9 +373,14 @@ void ItemDetailsScreen::onGesture(const Gesture& g, Nav& nav) {
                 return;
             }
             confirmingTrash_.clear();
+            const bool synced = nav.library().objectVersion(key) > 0;
             if (nav.library().trashAttachment(key)) {
-                nav.sync().pushSoon();
-                nav.toast("Moved to Zotero Trash");
+                if (synced) {
+                    nav.sync().pushSoon();
+                    nav.toast("Moved to Zotero Trash");
+                } else {
+                    nav.toast("Attachment removed");
+                }
                 if (key == row_.key) {  // standalone attachment itself was trashed
                     nav.pop();
                     return;

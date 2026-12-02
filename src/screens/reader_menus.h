@@ -22,6 +22,7 @@ public:
 
     void open(Nav&);
     void close(Nav&);
+    void onResize(Nav& nav) { uiScale_ = nav.uiScale(); }
     void draw(Canvas&);
     void onGesture(const Gesture&, Nav&);
     void onKey(const KeyEvent&, Nav&) {}
@@ -71,7 +72,7 @@ public:
     static bool colorRowShown();
     static Rect colorRect(int i);
     static Rect penRect(int i);
-    static Rect penButtonRect(int i);  // Pen button: Select, Highlight (PDF: the font row)
+    Rect penButtonRect(int i) const;  // Pen button: Select, Highlight (PDF: below Contrast when pen shown)
     static Rect penWidthRect(int i);     // PDF once a pen was used: 0 Thin, 1 Medium, 2 Thick          // PDF once a pen was used: 0 Write, 1 Tap
 
     bool displayOpen() const { return displayOpen_; }

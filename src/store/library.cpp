@@ -92,6 +92,7 @@ CREATE TABLE item_collections (itemKey TEXT NOT NULL, collectionKey TEXT NOT NUL
 CREATE INDEX item_collections_item ON item_collections(itemKey);
 CREATE TABLE collections (key TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', parentKey TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0,
   lib INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX collections_parent ON collections(parentKey);
 CREATE TABLE attachments (
   key TEXT PRIMARY KEY, parentKey TEXT NOT NULL DEFAULT '', contentType TEXT NOT NULL DEFAULT '',
   filename TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '', linkMode TEXT NOT NULL DEFAULT '',
@@ -686,13 +687,19 @@ void Library::migrate() {
             if (has("attachments"))
                 db_.exec("CREATE INDEX IF NOT EXISTS attachments_relation ON attachments(relationKey) WHERE relationKey != '';");
             if (has("items")) db_.exec("CREATE INDEX IF NOT EXISTS items_lib ON items(lib, parentKey);");
-            if (has("collections")) db_.exec("CREATE INDEX IF NOT EXISTS collections_lib ON collections(lib, parentKey);");
+            if (has("collections")) {
+                db_.exec("CREATE INDEX IF NOT EXISTS collections_lib ON collections(lib, parentKey);");
+                db_.exec("CREATE INDEX IF NOT EXISTS collections_parent ON collections(parentKey);");
+            }
             if (has("items") && has("attachments") && version < 13) {
-                db_.exec("DELETE FROM item_fts WHERE rowid IN (SELECT id FROM items WHERE itemType = 'attachment' "
-                         "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf'));");
-                db_.exec("DELETE FROM items WHERE itemType = 'attachment' "
-                         "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf');");
-                db_.exec(kReadableUpdate);
+                Stmt hasScr = db_.prepare("SELECT 1 FROM attachments WHERE filename = 'Scribbles.pdf' LIMIT 1");
+                if (hasScr.step()) {
+                    db_.exec("DELETE FROM item_fts WHERE rowid IN (SELECT id FROM items WHERE itemType = 'attachment' "
+                             "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf'));");
+                    db_.exec("DELETE FROM items WHERE itemType = 'attachment' "
+                             "AND key IN (SELECT key FROM attachments WHERE filename = 'Scribbles.pdf');");
+                    db_.exec(kReadableUpdate);
+                }
             }
             db_.setUserVersion(kSchemaVersion);
             db_.exec("COMMIT");
@@ -1295,7 +1302,8 @@ const char* kRowColumns =
     "i.key, i.title, i.creators, i.year, i.readableKey, i.readableType, coalesce(a.state, 0), "
     "coalesce(rs.progress, -1), i.itemType, i.tags, coalesce(m.read, -1), coalesce(m.tag, ''), "
     "(SELECT count(*) FROM attachments f WHERE f.parentKey = i.key AND f.contentType IN ('application/epub+zip', "
-    "'application/pdf', 'text/html') AND f.linkMode NOT IN ('linked_file', 'linked_url')), i.lib, i.publication";
+    "'application/pdf', 'text/html') AND f.linkMode NOT IN ('linked_file', 'linked_url') "
+    "AND f.filename != 'Scribbles.pdf'), i.lib, i.publication";
 const char* kRowJoins =
     " LEFT JOIN attachments a ON a.key = i.readableKey LEFT JOIN reading_state rs ON rs.itemKey = i.key "
     "LEFT JOIN read_marks m ON m.itemKey = i.key ";
@@ -2500,6 +2508,15 @@ bool Library::libraryEditable(int64_t lib) {
     });
 }
 
+bool Library::libraryFilesEditable(int64_t lib) {
+    if (lib == kMyLibrary) return true;
+    return guarded([&] {
+        Stmt st = db_.prepare("SELECT canEditFiles AND enabled AND NOT gone FROM libraries WHERE id = ?");
+        st.bind(1, lib);
+        return st.step() && st.integer(0) != 0;
+    });
+}
+
 std::optional<int64_t> Library::libraryOf(const std::string& key) {
     return guarded([&]() -> std::optional<int64_t> {
         Stmt st = db_.prepare(
@@ -2743,7 +2760,8 @@ LibraryRemoval Library::removeLibraryData(int64_t lib, bool evenUnsent) {
             forKeys(collections, "DELETE FROM item_collections WHERE collectionKey = ?");
             for (const auto* keys : {&items, &attachments, &annotations, &notes, &collections})
                 forKeys(*keys, "DELETE FROM object_versions WHERE key = ?");
-            for (const char* table : {"items", "attachments", "annotations", "notes", "collections"}) {
+            for (const char* table : {"items", "attachments", "annotations", "notes", "collections",
+                                      "scribble_docs", "attachment_trashes"}) {
                 Stmt st = db_.prepare(std::string("DELETE FROM ") + table + " WHERE lib = ?");
                 st.bind(1, lib).step();
             }
@@ -3307,7 +3325,7 @@ std::optional<AttachmentRecord> Library::scribbleAttachmentFor(const std::string
     return guarded([&]() -> std::optional<AttachmentRecord> {
         Stmt st = db_.prepare(
             std::string("SELECT ") + kAttachmentColumns +
-            " FROM attachments WHERE (parentKey = ?1 OR (parentKey = '' AND relationKey = ?1)) "
+            " FROM attachments WHERE (parentKey = ?1 OR (parentKey = '' AND relationKey = ?1 AND relationKey != '')) "
             "AND filename = 'Scribbles.pdf' AND contentType = 'application/pdf' ORDER BY key LIMIT 1");
         st.bind(1, itemKey);
         auto v = readAttachments(st);
@@ -3385,13 +3403,81 @@ std::vector<ScribbleRecord> Library::dirtyScribbles(int64_t lib) {
     });
 }
 
+void Library::recordScribbleAttachment(const std::string& itemKey, const std::string& attachmentKey, int64_t lib,
+                                       int64_t version, bool standalone, const std::string& title) {
+    guarded([&] {
+        atomically([&] {
+            const bool isStandalone = standalone || isStandaloneAttachment(itemKey);
+            AttachmentRecord a;
+            a.key = attachmentKey;
+            a.parentKey = isStandalone ? std::string{} : itemKey;
+            a.relationKey = isStandalone ? itemKey : std::string{};
+            a.contentType = "application/pdf";
+            a.filename = "Scribbles.pdf";
+            a.title = title.empty() ? "Scribbles" : title;
+            a.linkMode = "imported_file";
+            a.state = AttachmentRecord::State::Remote;
+            a.lib = lib;
+            upsertAttachment(a);
+            if (version > 0) setObjectVersion(attachmentKey, version);
+            Stmt st = db_.prepare("UPDATE scribble_docs SET createdHere = 0, attachmentKey = ?2 WHERE itemKey = ?1");
+            st.bind(1, itemKey).bind(2, attachmentKey).step();
+        });
+    });
+}
+
+void Library::invalidateCleanScribble(const std::string& attachmentKey) {
+    guarded([&] {
+        atomically([&] {
+            Stmt st = db_.prepare("DELETE FROM scribble_docs WHERE attachmentKey = ? AND dirty = 0");
+            st.bind(1, attachmentKey).step();
+        });
+    });
+}
+
+void Library::onRemoteAttachmentRemoved(const std::string& attachmentKey) {
+    guarded([&] {
+        atomically([&] {
+            auto rec = scribbleByAttachmentKey(attachmentKey);
+            if (!rec) return;
+            if (!rec->dirty) {
+                Stmt st = db_.prepare("DELETE FROM scribble_docs WHERE attachmentKey = ? AND dirty = 0");
+                st.bind(1, attachmentKey).step();
+            } else {
+                // Keep unsent local scratchpad work under a fresh attachment key so the next push
+                // creates a new Scribbles.pdf instead of failing against the deleted key.
+                const std::string nextKey = freshKey();
+                Stmt st = db_.prepare(
+                    "UPDATE scribble_docs SET attachmentKey = ?2, createdHere = 1 WHERE itemKey = ?1");
+                st.bind(1, rec->itemKey).bind(2, nextKey).step();
+            }
+        });
+    });
+}
+
 void Library::markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
                                  int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone,
                                  const std::string& title) {
     guarded([&] {
+        bool deletedMidUpload = false;
+        int64_t lib = kMyLibrary;
         atomically([&] {
             auto rec = scribbleDoc(itemKey);
-            const int64_t lib = rec ? rec->lib : kMyLibrary;
+            if (!rec) {
+                deletedMidUpload = true;
+                if (auto old = attachment(attachmentKey)) lib = old->lib;
+                else if (auto parentLib = libraryOf(itemKey)) lib = *parentLib;
+                if (version > 0) {
+                    setObjectVersion(attachmentKey, version);
+                    Stmt st = db_.prepare(
+                        "INSERT INTO attachment_trashes (key, lib, version) VALUES (?1, ?2, ?3) "
+                        "ON CONFLICT(key) DO UPDATE SET lib = excluded.lib, version = excluded.version");
+                    st.bind(1, attachmentKey).bind(2, lib).bind(3, version).step();
+                }
+                if (attachment(attachmentKey)) removeObject("attachment", attachmentKey);
+                return;
+            }
+            lib = rec->lib;
             const bool isStandalone = standalone || isStandaloneAttachment(itemKey);
             Stmt st = db_.prepare(
                 "UPDATE scribble_docs SET dirty = 0, createdHere = 0, attachmentKey = ?2 WHERE itemKey = ?1");
@@ -3412,23 +3498,45 @@ void Library::markScribbleSynced(const std::string& itemKey, const std::string& 
             upsertAttachment(a);
             if (version > 0) setObjectVersion(attachmentKey, version);
         });
+        if (deletedMidUpload && !localPath.empty()) deleteDownloadedCopy(attachmentKey, localPath);
     });
 }
 
 void Library::deleteScribbleDoc(const std::string& itemKey) {
     guarded([&] {
-        std::string attKey;
-        if (auto rec = scribbleDoc(itemKey)) attKey = rec->attachmentKey;
-        if (attKey.empty()) {
-            if (auto att = scribbleAttachmentFor(itemKey)) attKey = att->key;
-        }
+        std::string unlinkKey, unlinkPath;
         atomically([&] {
+            std::string attKey;
+            if (auto rec = scribbleDoc(itemKey)) attKey = rec->attachmentKey;
+            if (attKey.empty()) {
+                if (auto att = scribbleAttachmentFor(itemKey)) attKey = att->key;
+            }
             Stmt st = db_.prepare("DELETE FROM scribble_docs WHERE itemKey = ?");
             st.bind(1, itemKey).step();
+            if (!attKey.empty()) {
+                if (auto att = attachment(attKey)) {
+                    if (att->lib == kMyLibrary || libraryEditable(att->lib)) {
+                        unlinkKey = attKey;
+                        unlinkPath = att->localPath;
+                        const int64_t ver = objectVersion(attKey);
+                        if (ver > 0) {
+                            Stmt qt = db_.prepare(
+                                "INSERT INTO attachment_trashes (key, lib, version) VALUES (?1, ?2, ?3) "
+                                "ON CONFLICT(key) DO UPDATE SET lib = excluded.lib, version = excluded.version");
+                            qt.bind(1, attKey).bind(2, att->lib).bind(3, ver).step();
+                        }
+                        Stmt delAnn = db_.prepare("DELETE FROM annotations WHERE parentKey = ?");
+                        delAnn.bind(1, attKey).step();
+                        Stmt delAtt = db_.prepare("DELETE FROM attachments WHERE key = ?");
+                        delAtt.bind(1, attKey).step();
+                        Stmt delVer = db_.prepare("DELETE FROM object_versions WHERE key = ?");
+                        delVer.bind(1, attKey).step();
+                        touch(itemKey);
+                    }
+                }
+            }
         });
-        if (!attKey.empty() && attachment(attKey)) {
-            trashAttachment(attKey);
-        }
+        if (!unlinkPath.empty()) deleteDownloadedCopy(unlinkKey, unlinkPath);
     });
 }
 
@@ -3437,19 +3545,52 @@ bool Library::trashAttachment(const std::string& attachmentKey) {
         auto att = attachment(attachmentKey);
         if (!att) return false;
         if (att->lib != kMyLibrary && !libraryEditable(att->lib)) return false;
-        const int64_t ver = objectVersion(attachmentKey);
-        atomically([&] {
+        std::vector<std::pair<std::string, std::string>> toUnlink;
+        auto trashOne = [&](const AttachmentRecord& target) {
+            const int64_t ver = objectVersion(target.key);
+            if (!target.localPath.empty()) toUnlink.emplace_back(target.key, target.localPath);
             Stmt delSc = db_.prepare("DELETE FROM scribble_docs WHERE attachmentKey = ?");
-            delSc.bind(1, attachmentKey).step();
+            delSc.bind(1, target.key).step();
             if (ver > 0) {
                 Stmt st = db_.prepare(
                     "INSERT INTO attachment_trashes (key, lib, version) VALUES (?1, ?2, ?3) "
                     "ON CONFLICT(key) DO UPDATE SET lib = excluded.lib, version = excluded.version");
-                st.bind(1, attachmentKey).bind(2, att->lib).bind(3, ver).step();
+                st.bind(1, target.key).bind(2, target.lib).bind(3, ver).step();
             }
-            removeObject("attachment", attachmentKey);
-            if (att->parentKey.empty()) removeObject("item", attachmentKey);
+            // Clean up child annotations and per-attachment reading state so nothing orphans or blocks sync.
+            Stmt delAnnVer = db_.prepare("DELETE FROM object_versions WHERE key IN (SELECT key FROM annotations WHERE parentKey = ?)");
+            delAnnVer.bind(1, target.key).step();
+            Stmt delAnn = db_.prepare("DELETE FROM annotations WHERE parentKey = ?");
+            delAnn.bind(1, target.key).step();
+            Stmt delFr = db_.prepare("DELETE FROM file_reading WHERE attachmentKey = ?");
+            delFr.bind(1, target.key).step();
+            Stmt delRp = db_.prepare("DELETE FROM reading_positions WHERE attachmentKey = ?");
+            delRp.bind(1, target.key).step();
+            Stmt delTr = db_.prepare("DELETE FROM tracked_attachments WHERE key = ?");
+            delTr.bind(1, target.key).step();
+            Stmt delBm = db_.prepare("DELETE FROM meta WHERE key = 'bookmarks:' || ?");
+            delBm.bind(1, target.key).step();
+            Stmt delRs = db_.prepare("DELETE FROM reading_state WHERE attachmentKey = ?");
+            delRs.bind(1, target.key).step();
+            const std::string parent = itemOfAttachment(target.key);
+            Stmt delAtt = db_.prepare("DELETE FROM attachments WHERE key = ?");
+            delAtt.bind(1, target.key).step();
+            Stmt delVer = db_.prepare("DELETE FROM object_versions WHERE key = ?");
+            delVer.bind(1, target.key).step();
+            touch(parent);
+            if (target.parentKey.empty()) removeObject("item", target.key);
+        };
+        atomically([&] {
+            if (att->parentKey.empty()) {
+                Stmt delItemSc = db_.prepare("DELETE FROM scribble_docs WHERE itemKey = ?");
+                delItemSc.bind(1, attachmentKey).step();
+                if (auto comp = scribbleAttachmentFor(attachmentKey); comp && comp->key != attachmentKey) {
+                    if (comp->lib == kMyLibrary || libraryEditable(comp->lib)) trashOne(*comp);
+                }
+            }
+            trashOne(*att);
         });
+        for (const auto& [k, path] : toUnlink) deleteDownloadedCopy(k, path);
         return true;
     });
 }

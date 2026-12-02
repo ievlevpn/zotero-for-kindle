@@ -81,26 +81,36 @@ struct DisplayLayout {
     int padTop = 24, rowH = 90, step = 110, rows = 5, totalH = kDisplayH;
 };
 
-DisplayLayout displayLayout() {
-    const int rows = metrics().colorPanel ? 6 : 5;
-    const int fullH = kDisplayH + (metrics().colorPanel ? kColorRowH : 0);
+DisplayLayout displayLayout(bool extraRow = false) {
+    const int rows = (metrics().colorPanel ? 6 : 5) + (extraRow ? 1 : 0);
+    const int fullH = kDisplayH + (metrics().colorPanel ? kColorRowH : 0) + (extraRow ? kColorRowH : 0);
     if (H() - kPanelH - fullH >= kTopH) return {24, 90, 110, rows, fullH};
-    const int avail = std::max(rows * 72 + 24, H() - kPanelH - kTopH);
-    const int step = std::min(110, (avail - 24) / rows);
-    const int rowH = std::max(58, step - 14);
-    const int padTop = std::max(10, (avail - rows * step + (step - rowH)) / 2);
+    const int avail = std::max(rows * 64 + 20, H() - kPanelH - kTopH);
+    const int step = std::min(110, (avail - 20) / rows);
+    const int rowH = std::max(52, step - 12);
+    const int padTop = std::max(8, (avail - rows * step + (step - rowH)) / 2);
     const int totalH = std::min(fullH, avail);
     return {padTop, rowH, step, rows, totalH};
 }
+bool gExtraDisplayRow = false;
 int displayRowY(int row) {
-    const DisplayLayout dl = displayLayout();
-    return H() - kPanelH - dl.totalH + dl.padTop + row * dl.step;
+    const bool extra = gExtraDisplayRow;
+    const DisplayLayout dl = displayLayout(extra);
+    return H() - kPanelH - dl.totalH + dl.padTop + (row + (extra ? 1 : 0)) * dl.step;
 }
 
+struct DisplayExtraScope {
+    bool prev;
+    explicit DisplayExtraScope(bool extra) : prev(gExtraDisplayRow) { gExtraDisplayRow = extra; }
+    ~DisplayExtraScope() { gExtraDisplayRow = prev; }
+};
+
+int gMenuScaleDepth = 0;
 struct MenuScaleScope {
     Metrics prev;
     bool active = false;
-    explicit MenuScaleScope(double scale) : prev(metrics()), active(scale > 1.001) {
+    explicit MenuScaleScope(double scale) : prev(metrics()), active(scale > 1.001 && gMenuScaleDepth == 0) {
+        ++gMenuScaleDepth;
         if (!active) return;
         Metrics m = prev;
         m.width = static_cast<int>(std::lround(prev.width / scale));
@@ -109,6 +119,7 @@ struct MenuScaleScope {
         setMetrics(m);
     }
     ~MenuScaleScope() {
+        --gMenuScaleDepth;
         if (active) setMetrics(prev);
     }
 };
@@ -137,47 +148,43 @@ bool ReaderMenus::dragsFrom(Point at) const {
 }
 
 bool ReaderMenus::colorRowShown() { return metrics().colorPanel; }
-int ReaderMenus::displayH() { return displayLayout().totalH; }
+int ReaderMenus::displayH() { return displayLayout(gExtraDisplayRow).totalH; }
 Rect ReaderMenus::displayPanelRect() { return {0, H() - kPanelH - displayH(), W(), displayH()}; }
 Rect ReaderMenus::displayPanelBounds() const {
-    Rect d = displayPanelRect();
-    if (!showsTextOptions() && showsPenOptions()) {
-        const DisplayLayout dl = displayLayout();
-        const int extra = std::min(dl.step, std::max(0, d.y - kTopH));
-        d.y -= extra;
-        d.h += extra;
-    }
-    return d;
+    const bool extra = !showsTextOptions() && showsPenOptions();
+    const DisplayLayout dl = displayLayout(extra);
+    return {0, H() - kPanelH - dl.totalH, W(), dl.totalH};
 }
 Rect ReaderMenus::pdfContrastRect(int i) const {
-    const DisplayLayout dl = displayLayout();
+    const bool extra = !showsTextOptions() && showsPenOptions();
+    const DisplayLayout dl = displayLayout(extra);
     const int w = (W() - 2 * kMargin - 240) / 4;
-    const int y = showsPenOptions() ? (displayPanelBounds().y + dl.padTop) : displayRowY(3);
+    const int y = extra ? (H() - kPanelH - dl.totalH + dl.padTop) : (H() - kPanelH - dl.totalH + dl.padTop + 3 * dl.step);
     return {kMargin + 240 + i * w, y, w - 12, dl.rowH};
 }
-Rect ReaderMenus::fontRowRect() { return {kMargin, displayRowY(0), W() - 2 * kMargin, displayLayout().rowH}; }
-Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, displayRowY(1), 160, displayLayout().rowH}; }
-Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, displayRowY(1), 160, displayLayout().rowH}; }
+Rect ReaderMenus::fontRowRect() { return {kMargin, displayRowY(0), W() - 2 * kMargin, displayLayout(gExtraDisplayRow).rowH}; }
+Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, displayRowY(1), 160, displayLayout(gExtraDisplayRow).rowH}; }
+Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, displayRowY(1), 160, displayLayout(gExtraDisplayRow).rowH}; }
 Rect ReaderMenus::marginRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 4;
-    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 Rect ReaderMenus::pdfViewRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(2), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 Rect ReaderMenus::orientationRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, displayRowY(4), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(4), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 Rect ReaderMenus::colorRect(int i) {
     if (!colorRowShown()) return {};
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, displayRowY(5), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(5), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 Rect ReaderMenus::spacingRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 
 bool ReaderMenus::showsTextOptions() const { return reader_.type() != DocType::Pdf; }
@@ -185,15 +192,18 @@ bool ReaderMenus::showsPenOptions() const { return reader_.type() == DocType::Pd
 // PDF: in the row EPUB uses for the text size.
 Rect ReaderMenus::penWidthRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, displayRowY(1), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(1), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
-Rect ReaderMenus::penButtonRect(int i) {  // PDF: in the row EPUB uses for the font
+Rect ReaderMenus::penButtonRect(int i) const {  // PDF: row 0 (shifted below Contrast when pen shown)
+    const bool extra = !showsTextOptions() && showsPenOptions();
+    const DisplayLayout dl = displayLayout(extra);
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, displayRowY(0), w - 12, displayLayout().rowH};
+    const int y = H() - kPanelH - dl.totalH + dl.padTop + (extra ? 1 : 0) * dl.step;
+    return {kMargin + 240 + i * w, y, w - 12, dl.rowH};
 }
 Rect ReaderMenus::penRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(3), w - 12, displayLayout(gExtraDisplayRow).rowH};
 }
 
 namespace {
@@ -382,6 +392,7 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
     Rect panelDev;
     {
         MenuScaleScope scope(uiScale_);
+        DisplayExtraScope extraScope(!showsTextOptions() && showsPenOptions());
         const Rect panel = displayPanelBounds();
         if (!panel.contains(p)) return false;
         panelDev = toDev(panel);
@@ -454,6 +465,7 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
         return true;
     }
     if (setContrast) {
+        if (*setContrast == l.pdfContrast) return true;
         AppSettings s = loadSettings(nav.library(), nav.device());
         s.pdfContrast = l.pdfContrast = *setContrast;
         saveSettings(nav.library(), nav.device(), s);
@@ -488,6 +500,7 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
 }
 
 void ReaderMenus::drawDisplay(cairo_t* cr) {
+    DisplayExtraScope extraScope(!showsTextOptions() && showsPenOptions());
     const Rect d = displayPanelBounds();
     fillRect(cr, d, 255);
     hRule(cr, d.y, 0, W(), 190);
@@ -561,6 +574,7 @@ void ReaderMenus::close(Nav& nav) {
     damageMenu(nav, panelRect(), Waveform::Quality);
     if (lightOpen_) damageMenu(nav, lightPanelRect(), Waveform::Quality);
     if (displayOpen_) damageMenu(nav, displayPanelBounds(), Waveform::Quality);
+    if (picker_) damageMenu(nav, fontPickerRect(), Waveform::Quality);
 }
 
 void ReaderMenus::onPage(Nav& nav) {

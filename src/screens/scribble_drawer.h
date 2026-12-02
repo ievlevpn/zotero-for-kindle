@@ -92,6 +92,7 @@ public:
     bool onPen(const PenEvent& p, Nav& nav);
     void onTick(Nav& nav);
     void flushPersist();
+    void cancelStroke();
 
 private:
     static constexpr int kBarH = 76;  // ~6.4 mm at 300 ppi (matches 26px lean prototype)
@@ -136,6 +137,8 @@ private:
     bool drawing_ = false;
     bool fingerDrawing_ = false;
     bool erasing_ = false;
+    bool hasLastErase_ = false;
+    Point lastErasePt_{};
     std::vector<Point> livePts_;
     Rect activeStrokeDirty_{};
     Rect pendingSettleRect_{};

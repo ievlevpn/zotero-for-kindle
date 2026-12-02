@@ -43,20 +43,25 @@ AppSettings loadSettings(Library& lib, const DeviceSettings& dev) {
 }
 
 void saveSettings(Library& lib, DeviceSettings& dev, const AppSettings& s) {
-    dev.set("syncIntervalMinutes", std::to_string(s.syncIntervalMinutes));
-    dev.set("flashEvery", std::to_string(s.flashEvery));
-    dev.set("landscapeReading", s.landscapeReading ? "1" : "0");
-    dev.set("twoColumns", std::to_string(s.twoColumns));
+    std::vector<std::pair<std::string, std::string>> batch = {
+        {"syncIntervalMinutes", std::to_string(s.syncIntervalMinutes)},
+        {"flashEvery", std::to_string(s.flashEvery)},
+        {"landscapeReading", s.landscapeReading ? "1" : "0"},
+        {"twoColumns", std::to_string(s.twoColumns)},
+    };
     // Written once it differs from the default (a gray Kindle's device.json stays as it was).
-    if (!s.colorScreen || dev.get("colorScreen")) dev.set("colorScreen", s.colorScreen ? "1" : "0");
-    if (s.pdfContrast != 2 || dev.get("pdfContrast")) dev.set("pdfContrast", std::to_string(std::clamp(s.pdfContrast, 0, 3)));
-    if (s.uiScale != 0 || dev.get("uiScale")) dev.set("uiScale", std::to_string(std::clamp(s.uiScale, 0, 3)));
-    if (s.fullscreenReading || dev.get("fullscreenReading")) dev.set("fullscreenReading", s.fullscreenReading ? "1" : "0");
+    if (!s.colorScreen || dev.get("colorScreen")) batch.emplace_back("colorScreen", s.colorScreen ? "1" : "0");
+    if (s.pdfContrast != 2 || dev.get("pdfContrast")) batch.emplace_back("pdfContrast", std::to_string(std::clamp(s.pdfContrast, 0, 3)));
+    if (s.uiScale != 0 || dev.get("uiScale")) batch.emplace_back("uiScale", std::to_string(std::clamp(s.uiScale, 0, 3)));
+    if (s.fullscreenReading || dev.get("fullscreenReading")) batch.emplace_back("fullscreenReading", s.fullscreenReading ? "1" : "0");
+    dev.setMany(batch);
     // Other keys of the account's JSON (a device key left from before the split included) stay as they are.
-    auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
+    const std::string prevRaw = lib.metaValue("settings");
+    auto j = nlohmann::json::parse(prevRaw, nullptr, false);
     if (!j.is_object()) j = nlohmann::json::object();
     j["homeScreen"] = s.homeScreen;
-    lib.setMetaValue("settings", j.dump());
+    const std::string nextRaw = j.dump();
+    if (nextRaw != prevRaw) lib.setMetaValue("settings", nextRaw);
 }
 
 void moveDeviceKeys(Library& lib, DeviceSettings& dev) {

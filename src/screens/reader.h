@@ -251,6 +251,7 @@ public:
     bool openScribble(Nav&, int page1Based = 0);
     void closeScribble(Nav&);
     void flushScribble();
+    void cancelScribbleStroke();
     static Rect noteCancelRect(Rect box);
     static Rect noteSaveRect(Rect box);
     void commitInk();
@@ -268,6 +269,7 @@ public:
         penSelecting_ = false;
         scribblePinArmed_ = false;
         if (scribble_) {
+            cancelScribbleStroke();
             flushScribble();
             nav.setSystemInkRect({});
         }
@@ -279,6 +281,7 @@ public:
         penSelecting_ = false;  // its lift may never come
         scribblePinArmed_ = false;
         if (scribble_) {
+            cancelScribbleStroke();
             flushScribble();
             nav.setSystemInkRect({});
         }
@@ -453,6 +456,7 @@ private:
         int page = -1;
         Rect rect;
         std::string colour;  // what it is saved in
+        uint64_t layoutId = 0;
     };
     std::map<uint64_t, SentArea> areaSent_;  // being placed by the worker
     struct SavedArea {

@@ -181,7 +181,7 @@ bool ItemList::onGesture(const Gesture& g, Rect area, Nav& nav, const std::funct
                 const ItemRow row = sheet_->row();
                 sheet_.reset();
                 nav.damage(area, Waveform::Ui);
-                nav.push(std::make_unique<ItemDetailsScreen>(row, open));
+                nav.push(std::make_unique<ItemDetailsScreen>(row, open, statusFn_));
                 break;
             }
             case ItemSheet::Action::None: break;

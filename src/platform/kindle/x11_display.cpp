@@ -548,7 +548,16 @@ public:
                     setBackground(false, out);
                     break;
                 case ConfigureNotify:
-                    if (ev.xconfigure.width != w_ || ev.xconfigure.height != h_) resize(ev.xconfigure.width, ev.xconfigure.height, out);
+                    if (ev.xconfigure.width != w_ || ev.xconfigure.height != h_) {
+                        resize(ev.xconfigure.width, ev.xconfigure.height, out);
+                    } else {
+                        int nx = originX_, ny = originY_;
+                        Window child;
+                        if (XTranslateCoordinates(dpy_, win_, DefaultRootWindow(dpy_), 0, 0, &nx, &ny, &child) &&
+                            (nx != originX_ || ny != originY_)) {
+                            resize(w_, h_, out);
+                        }
+                    }
                     break;
                 case DestroyNotify: return false;
                 default: break;
@@ -633,7 +642,10 @@ private:
         updatePenView();
         // The canvas as the screen is turned now, from the window (Xlib's DisplayWidth keeps the
         // size from when the display was opened and doesn't follow a turn).
-        if (wet_) wet_->setCanvas(originX_ + w_, originY_ + h_);
+        if (wet_) {
+            wet_->setCanvas(originX_ + w_, originY_ + h_);
+            wetRect_ = {};
+        }
         log(LogLevel::Info, "window %dx%d at (%d,%d)", w_, h_, originX_, originY_);
         InputEvent e;
         e.kind = InputEvent::Kind::Resize;

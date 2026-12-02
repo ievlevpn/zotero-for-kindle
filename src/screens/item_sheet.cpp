@@ -62,6 +62,8 @@ ItemSheet::ItemSheet(ItemRow row, ItemDetails details) : row_(std::move(row)), d
 const ItemDetails::File* ItemSheet::file() const {
     for (const auto& f : details_.files)
         if (f.attachment.key == row_.attachmentKey) return &f;
+    for (const auto& f : details_.files)
+        if (f.attachment.filename != "Scribbles.pdf") return &f;
     return details_.files.empty() ? nullptr : &details_.files.front();
 }
 
@@ -134,7 +136,8 @@ void ItemSheet::draw(cairo_t* cr, Rect area) const {
         drawText(cr, details_.abstract, body, {x, y, w, abstractBottom - y}, kAbstractLines);
 
     const bool canOpen = f && isReadableType(f->attachment.contentType) &&
-                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url";
+                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url" &&
+                         f->attachment.filename != "Scribbles.pdf";
     drawButton(cr, readRect(area), row_.read ? "Mark as unread" : "Mark as read", false);
     drawButton(cr, openRect(area), "Open", true);
     if (!canOpen) {  // nothing readable to open: greyed out
@@ -154,7 +157,8 @@ ItemSheet::Action ItemSheet::onGesture(const Gesture& g, Rect area, Nav& nav) {
     if (!sheetRect(area).contains(g.pos)) return Action::Close;
     const ItemDetails::File* f = file();
     const bool canOpen = f && isReadableType(f->attachment.contentType) &&
-                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url";
+                         f->attachment.linkMode != "linked_file" && f->attachment.linkMode != "linked_url" &&
+                         f->attachment.filename != "Scribbles.pdf";
     if (openRect(area).contains(g.pos)) return canOpen ? Action::Open : Action::None;
     if (moreRect(area).contains(g.pos)) return Action::More;
     const std::string attKey = row_.exactFile ? row_.attachmentKey : "";

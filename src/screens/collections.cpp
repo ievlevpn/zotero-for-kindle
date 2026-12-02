@@ -514,7 +514,7 @@ void CollectionScreen::itemSheetGesture(const Gesture& g, Nav& nav) {
             const ItemRow row = itemSheet_->row();
             itemSheet_.reset();
             nav.damage(area, Waveform::Ui);
-            nav.push(std::make_unique<ItemDetailsScreen>(row, openItem_));
+            nav.push(std::make_unique<ItemDetailsScreen>(row, openItem_, status_));
             break;
         }
         case ItemSheet::Action::None: break;

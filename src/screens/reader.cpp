@@ -462,7 +462,13 @@ ReaderScreen::~ReaderScreen() = default;
 void ReaderScreen::onClose(Nav& nav) {
     if (result_) result_->stop();
     if (scribble_) {
+        scribble_->cancelStroke();
         scribble_->flushPersist();
+        if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
+            nav.library().deleteScribbleDoc(row_.key);
+            scribbleAttKey_.clear();
+            nav.sync().pushSoon();
+        }
         scribble_.reset();
         scribblePinArmed_ = false;
         nav.setSystemInkRect({});
@@ -507,8 +513,13 @@ void ReaderScreen::onShow(Nav& nav) {
     fullscreenSetting_ = appSet.fullscreenReading;
     if (worker_) {  // back from a pushed panel: the book stays open (its notes may have changed)
         if (type_ == DocType::Pdf && layout_.pdfContrast != appSet.pdfContrast) {
-            layout_.pdfContrast = appSet.pdfContrast;
-            applyLayout(layout_, nav);
+            Layout next = layout_;
+            next.pdfContrast = appSet.pdfContrast;
+            applyLayout(next, nav);
+        }
+        if (!fullscreenSetting_ && !menus_) {
+            const Rect pa = pageArea();
+            if (layout_.width != pa.w || layout_.height != pa.h) onResize(nav);
         }
         refreshScribbleMeta(nav);
         sendAnnotations(nav, true);  // unchanged: the app's redraw is the only repaint
@@ -765,6 +776,8 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                     layoutPending_ = false;
                     zoomResetPending_ = false;
                     inkUndo_.clear();  // its page numbers are views of the old layout
+                    inkSaved_.clear();  // its screen coordinates belonged to the old layout
+                    areaSaved_.clear();
                 }
                 if (preview_) {
                     if (preview_->savePosition) preview_->savePosition(position_.value);
@@ -840,6 +853,7 @@ void ReaderScreen::turn(int delta, Nav& nav) {
         nav.damage(endPromptRect(), Waveform::Ui);
     }
     if (target < 0 || (pageCount_ > 0 && target >= pageCount_)) return;
+    clearZoomForNavigation();
     scribbleSlice_ = (scribble_ && delta < 0) ? std::max(0, scribbleSlices() - 1) : 0;
     if (!back_.empty() && ++turnsSinceJump_ >= kBackTurns) back_.clear();  // read on: no way back
     // Reading on answers Zotero's position: the Kindle's place it is.
@@ -871,10 +885,10 @@ void ReaderScreen::turnTo(int page) {
         pendingGo_ = PendingGo{page, pageCount_, views_};
         return;
     }
+    commitInk();
     clearZoomForNavigation();
     linkId_ = 0;
     markJumpOrigin();
-    commitInk();
     turning_ = true;
     worker_->show(page);
 }
@@ -883,10 +897,10 @@ void ReaderScreen::jumpTo(const DocPosition& pos) {
     dropArea();  // a jump or a turn ends Mark an area and a half-drawn area
     menus_.reset();  // we're not visible (a pushed screen called us); the next Page repaints all
     if (!worker_) return;
+    commitInk();
     clearZoomForNavigation();
     linkId_ = 0;
     markJumpOrigin();
-    commitInk();
     turning_ = true;
     worker_->showPosition(pos);
 }
@@ -897,10 +911,10 @@ void ReaderScreen::jumpToToc(const TocEntry& t) {
     if (type_ != DocType::Pdf || t.page < 0 || (pageCount_ > 0 && t.page >= pageCount_)) return jumpTo(t.pos);
     menus_.reset();
     if (!worker_) return;
+    commitInk();
     clearZoomForNavigation();
     linkId_ = 0;
     markJumpOrigin();
-    commitInk();
     turning_ = true;
     worker_->show(t.page);
 }
@@ -912,14 +926,15 @@ void ReaderScreen::jumpToAnnotation(const AnnotationRecord& a) {
         openAt_ = a;  // opening from Notes: the worker starts in onShow
         return;
     }
+    commitInk();
     clearZoomForNavigation();
     markJumpOrigin();
-    commitInk();
     turning_ = true;
     worker_->showAnnotation(a);
 }
 
 void ReaderScreen::onResize(Nav& nav) {
+    if (menus_) menus_->onResize(nav);
     const Rect pa = pageArea();
     // In fullscreen mode, opening the reader menus brings back the Kindle system status bar
     // (shrinking window height while width stays unchanged); closing menus restores full height.
@@ -935,6 +950,7 @@ void ReaderScreen::onResize(Nav& nav) {
     linkPopup_.reset();  // its target is counted in the old layout's pages
     endPrompt_ = false;
     linkId_ = 0;
+    layout_.clearZoom();
     fitLayout(layout_, type_, twoColumnsSetting_);
     closeSelection(nav);  // anchored to the old page; clears selection_, bar_, note_
     if (editor_) closeEditor(nav);
@@ -979,7 +995,13 @@ void ReaderScreen::applyLayout(const Layout& wanted, Nav& nav) {
     if (l.trimMargins != layout_.trimMargins || l.columnView != layout_.columnView || l.width != layout_.width ||
         l.height != layout_.height)
         l.clearZoom();
+    const Rect pa = pageArea();
+    const int keepFullscreenH = (menus_ && fullscreenSetting_ && layout_.width == pa.w && pa.h < layout_.height &&
+                                 layout_.height - pa.h <= 160)
+                                    ? layout_.height
+                                    : 0;
     fitLayout(l, type_, twoColumnsSetting_);  // the margin size in pixels, the columns
+    if (keepFullscreenH > 0) l.height = keepFullscreenH;
     if (l == layout_ || !worker_ || !ready()) return;
     layoutPending_ = true;
     layout_ = l;
@@ -1008,6 +1030,10 @@ void ReaderScreen::closeMenus(Nav& nav) {
     if (!menus_) return;
     menus_->close(nav);
     menus_.reset();
+    if (!fullscreenSetting_ && worker_) {
+        const Rect pa = pageArea();
+        if (layout_.width != pa.w || layout_.height != pa.h) onResize(nav);
+    }
 }
 
 void ReaderScreen::savePreviewAndClose(Nav& nav) {
@@ -1992,7 +2018,7 @@ void ReaderScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     // Fast path: when a partial damage lies strictly inside the opaque Scratchpad drawer (e.g.,
     // post-stroke settle, erase, undo, tool toggle, page turn), skip blitting the PDF underneath.
-    if (scribble_ && !menus_ && !previewClosePrompt_ && !result_ && !scribble_->hasModal()) {
+    if (scribble_ && !menus_ && !previewClosePrompt_ && !result_ && !scribble_->deleteModalOpen()) {
         double cx0 = 0, cy0 = 0, cx1 = W(), cy1 = H();
         cairo_clip_extents(cr, &cx0, &cy0, &cx1, &cy1);
         if (cy0 >= scribble_->rect().y) {
@@ -2316,6 +2342,7 @@ void ReaderScreen::back(Nav& nav) {
     pendingGo_.reset();  // Back instead
     bookmarkArriving_ = false;
     commitInk();
+    clearZoomForNavigation();
     turning_ = true;
     turnTarget_ = -1;
     // The page (the view, in PDF column view) while its layout lasts; else the position.
@@ -2387,6 +2414,7 @@ void ReaderScreen::jumpToHit(const SearchHit& h) {
     linkId_ = 0;
     markJumpOrigin();
     commitInk();
+    clearZoomForNavigation();
     turning_ = true;
     worker_->show(h.page);
 }
@@ -2429,6 +2457,7 @@ void ReaderScreen::followLink(const LinkInfo& l) {
     if (!worker_ || (l.target.value.empty() && l.targetPage < 0)) return;
     markJumpOrigin();
     commitInk();
+    clearZoomForNavigation();
     turning_ = true;
     if (!l.target.value.empty()) worker_->showPosition(l.target);
     else worker_->show(l.targetPage);
@@ -2491,6 +2520,7 @@ void ReaderScreen::answerPosition(bool go, Nav& nav) {
         dropArea();
         markJumpOrigin();
         commitInk();  // its strokes belong to the page it leaves
+        clearZoomForNavigation();
         turning_ = true;
         worker_->showZotero(remoteValue_);  // placed in the pages as they are now (a PDF page: its first view)
     }
@@ -2527,10 +2557,14 @@ Rect ReaderScreen::zoomResetHitRect() {
 
 bool ReaderScreen::zoomResetShown() const {
     return isZoomed() && image_ && !error_ && !menus_ && !areaArmed_ && !zoomArmed_ && !noteArmed_ && !scribblePinArmed_ &&
-           !question_ && !areaDrawing_;
+           !question_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ && !selection_ && !bar_ &&
+           !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ && !(result_ && result_->shown());
 }
 
 void ReaderScreen::applyZoom(float x0, float y0, float x1, float y1, Nav& nav) {
+    if (std::abs(layout_.zoomX0 - x0) < 1e-5f && std::abs(layout_.zoomY0 - y0) < 1e-5f &&
+        std::abs(layout_.zoomX1 - x1) < 1e-5f && std::abs(layout_.zoomY1 - y1) < 1e-5f)
+        return;
     commitInk();
     if (linkPopup_) {
         nav.damage(linkPopupRect(), Waveform::Quality);
@@ -2595,6 +2629,10 @@ void ReaderScreen::zoomToScreenRect(Rect r, Nav& nav) {
     else nh = std::min(1.0f, nw / targetRatio);
     nw = std::min(nw, 1.0f);
     nh = std::min(nh, 1.0f);
+    if (nw >= 0.98f && nh >= 0.98f) {
+        if (isZoomed()) resetZoom(nav);
+        return;
+    }
     nx0 = std::clamp(cx - nw * 0.5f, 0.0f, 1.0f - nw);
     ny0 = std::clamp(cy - nh * 0.5f, 0.0f, 1.0f - nh);
     applyZoom(nx0, ny0, nx0 + nw, ny0 + nh, nav);
@@ -2689,8 +2727,11 @@ void ReaderScreen::endArea(Point to, Nav& nav) {
     }
     if (zoomArmed_) {
         zoomArmed_ = false;
-        nav.damage(areaBannerRect(), Waveform::Quality);
+        const bool pendingBefore = layoutPending_;
         zoomToScreenRect(r, nav);
+        if (!layoutPending_ && !pendingBefore) {
+            for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Ui);
+        }
         if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
         return;
     }
@@ -2702,7 +2743,7 @@ void ReaderScreen::endArea(Point to, Nav& nav) {
         areaArmed_ = false;
         nav.damage(areaBannerRect(), Waveform::Quality);
     }
-    areaSent_[worker_->area(page_, r)] = SentArea{page_, r, colour_};  // framed meanwhile
+    areaSent_[worker_->area(page_, r)] = SentArea{page_, r, colour_, layoutId_};  // framed meanwhile
     if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
 }
 
@@ -2762,12 +2803,12 @@ void ReaderScreen::onArea(const RenderEvent& e, Nav& nav) {
     plugins::annotationEvent(nav.plugins(), nav.library(), "highlightCreated", key);
     nav.device().set(kColourKey, sent.colour);
     nav.sync().pushSoon();
-    areaSaved_.push_back(SavedArea{key, sent.page, sent.rect, sent.colour});
+    const bool sameLayout = !layoutPending_ && sent.layoutId == layoutId_;
+    if (sameLayout) areaSaved_.push_back(SavedArea{key, sent.page, sent.rect, sent.colour});
     refreshHighlights(nav);
     // Its bar, as a new highlight gets one: unless the reader moved on meanwhile.
-    if (sent.page != page_ || editor_ || menus_ || selecting_ || selection_ || note_ || areaDrawing_ || areaArmed_ ||
-        noteArmed_ || notePopup_ ||
-        turning_ || (result_ && result_->shown()))
+    if (!sameLayout || sent.page != page_ || editor_ || menus_ || selecting_ || selection_ || note_ || areaDrawing_ ||
+        areaArmed_ || noteArmed_ || notePopup_ || turning_ || (result_ && result_->shown()))
         return;
     auto saved = nav.library().annotation(key);
     if (!saved) return;
@@ -3364,6 +3405,8 @@ void ReaderScreen::refreshScribbleMeta(Nav& nav) {
                     return;
                 }
             }
+            scribblePageCount_ = 0;
+            return;
         }
         // Remote Scribbles.pdf known to exist even before download finishes.
         if (scribblePageCount_ == 0) scribblePageCount_ = 1;
@@ -3398,6 +3441,14 @@ std::string ReaderScreen::scribblePinSummary(int page1Based) const {
 bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
     if (type_ != DocType::Pdf || web_ || preview_ || !ready()) return false;
     if (refuseReadOnly(nav, true)) return false;
+    {
+        const auto att = nav.library().attachment(row_.attachmentKey);
+        const int64_t lib = att ? att->lib : row_.lib;
+        if (lib != kMyLibrary && !nav.library().libraryFilesEditable(lib)) {
+            nav.toast("This group library doesn't allow file edits.");
+            return false;
+        }
+    }
     commitInk();
     if (menus_) closeMenus(nav);
     if (editor_) closeEditor(nav);
@@ -3411,10 +3462,7 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
     ScribbleDrawer::Callbacks cb;
     cb.save = [this, n = &nav](const ScribbleDoc& d, bool dirty) {
         if (!scribbleHasContent(d)) {
-            n->library().deleteScribbleDoc(row_.key);
-            scribbleAttKey_.clear();
             scribblePageCount_ = 0;
-            if (dirty) n->sync().pushSoon();
             return;
         }
         const auto att = n->library().attachment(row_.attachmentKey);
@@ -3480,9 +3528,19 @@ void ReaderScreen::flushScribble() {
     if (scribble_) scribble_->flushPersist();
 }
 
+void ReaderScreen::cancelScribbleStroke() {
+    if (scribble_) scribble_->cancelStroke();
+}
+
 void ReaderScreen::closeScribble(Nav& nav) {
     if (!scribble_) return;
+    scribble_->cancelStroke();
     scribble_->flushPersist();
+    if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
+        nav.library().deleteScribbleDoc(row_.key);
+        scribbleAttKey_.clear();
+        nav.sync().pushSoon();
+    }
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;
     scribblePageCount_ = scribble_->hasContent() ? scribble_->pageCount() : 0;
@@ -3496,6 +3554,12 @@ void ReaderScreen::placeScribblePin(Point at, Nav& nav) {
     if (scribble_) scribble_->setPinArmed(false);
     nav.damage(areaBannerRect(), Waveform::Quality);
     if (!worker_ || page_ < 0) return;
+    if (scribble_ && !scribble_->hasContent()) {
+        nav.toast("Draw something before pinning.");
+        syncScribbleSystemInk(nav);
+        nav.damage(scribble_->barRect(), Waveform::Ui);
+        return;
+    }
     const auto att = nav.library().attachment(row_.attachmentKey);
     const int64_t lib = att ? att->lib : row_.lib;
     if (scribbleAttKey_.empty()) scribbleAttKey_ = nav.library().ensureScribbleAttachmentKey(row_.key, lib);

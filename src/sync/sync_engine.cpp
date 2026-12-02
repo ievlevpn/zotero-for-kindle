@@ -487,6 +487,7 @@ void SyncEngine::apply(const json& obj, SyncReport& rep) {
                     incoming.state = old->state;
                 } else {
                     if (!old->localPath.empty()) lib_.removeDownload(key);  // don't orphan replaced files on disk
+                    if (incoming.filename == kScribblesFilename) lib_.invalidateCleanScribble(key);
                     if (!old->md5.empty()) {
                         // The file was replaced: positions are never carried over automatically.
                         rep.conflicts += conflictUnsynced(key);
@@ -650,6 +651,7 @@ void SyncEngine::removeKey(const std::string& key, SyncReport& rep) {
             }
         for (const auto& a : lib_.pendingDeletions())  // Zotero deleted them with the file
             if (a.parentKey == key) lib_.removeObject("annotation", a.key);
+        lib_.onRemoteAttachmentRemoved(key);
         lib_.removeObject("attachment", key);
         if (att->parentKey.empty()) {  // a standalone file's list entry
             lib_.removeObject("item", key);
@@ -1324,7 +1326,7 @@ bool SyncEngine::pushAttachmentTrashes(SyncReport& rep) {
                 done = true;
                 break;
             }
-            if (res->libraryVersion > 0) lib_.setLibraryVersion(libId_, res->libraryVersion);
+            if (res->libraryVersion > 0) lib_.setObjectVersion(t.key, res->libraryVersion);
             lib_.clearAttachmentTrash(t.key);
             done = true;
         }
@@ -1444,6 +1446,8 @@ bool SyncEngine::pushScribbles(SyncReport& rep) {
                 if (!res->successKeys.empty() || !res->unchangedKeys.empty()) {
                     attVersion = res->libraryVersion > 0 ? res->libraryVersion : 1;
                     if (res->libraryVersion > 0) lib_.setLibraryVersion(libId_, res->libraryVersion);
+                    lib_.recordScribbleAttachment(rec.itemKey, rec.attachmentKey, libId_, attVersion, standalone,
+                                                  scribbleTitle);
                     created = true;
                 } else if (!res->failed.empty()) {
                     // Check if the attachment already exists on Zotero (e.g. earlier answer lost).

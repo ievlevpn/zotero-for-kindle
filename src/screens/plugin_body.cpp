@@ -91,7 +91,10 @@ void PluginBody::relayout(Nav& nav) {
 }
 
 void PluginBody::onShow(Nav& nav) {
+    const Rect next = area(nav);
+    const bool resized = !laidIn_.empty() && (next.w != laidIn_.w || next.h != laidIn_.h);
     relayout(nav);  // the rows of items blocks are read afresh (what was read, finished or downloaded meanwhile)
+    if (resized && state_ != State::Failed && !closedByPlugin_ && !left_) link_.rerender(instance_);
     const bool asked = link_.takeItemOpened(instance_);  // zk.library.open
     if (*openedItem_ || asked) {
         *openedItem_ = false;
@@ -120,7 +123,7 @@ void PluginBody::onResize(Nav& nav) {
     const Rect next = area(nav);
     const bool changed = next.w != laidIn_.w || next.h != laidIn_.h;
     reread(nav);
-    if (changed && state_ == State::Shown && !closedByPlugin_ && !left_) link_.rerender(instance_);
+    if (changed && state_ != State::Failed && !closedByPlugin_ && !left_) link_.rerender(instance_);
 }
 
 void PluginBody::reread(Nav& nav) {

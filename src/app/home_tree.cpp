@@ -106,6 +106,7 @@ void PluginHome::shown(Nav& nav, std::function<Rect(Nav&)> area, std::function<R
     pluginId_ = pluginId;
     screenId_ = screenId;
     saved_ = nullptr;
+    savedW_ = savedH_ = 0;
     waiting_ = nullptr;
     kept_.reset();
     if (auto j = store_.load(pluginId, screenId)) {
@@ -117,6 +118,8 @@ void PluginHome::shown(Nav& nav, std::function<Rect(Nav&)> area, std::function<R
             ev.tree = std::make_shared<const Block>(std::move(*tree));
             kept_ = std::move(ev);
             saved_ = std::move(*j);
+            savedW_ = metrics().width;
+            savedH_ = metrics().height;
         } else {
             log(LogLevel::Warn, "home: the kept tree of %s/%s can't be shown: %s", pluginId.c_str(), screenId.c_str(), why.c_str());
         }
@@ -154,8 +157,11 @@ bool PluginHome::take(uint64_t instance, PluginHostEvent& out) {
     if (!events_.take(instance, out)) return false;
     const bool mine = body_ && instance == body_->instance();
     if (out.kind == PluginHostEvent::Kind::ScreenTree && !out.value.is_null() && mine) {
-        if (out.value != saved_) {  // a new tree: kept for the next start
+        const Metrics& m = metrics();
+        if (out.value != saved_ || m.width != savedW_ || m.height != savedH_) {  // a new tree or size: kept for the next start
             saved_ = out.value;
+            savedW_ = m.width;
+            savedH_ = m.height;
             waiting_ = out.value;
             keep(false);
         }

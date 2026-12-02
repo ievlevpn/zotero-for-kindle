@@ -14,6 +14,8 @@
 #include "fake_plugins.h"
 #include "fake_sync.h"
 #include "golden.h"
+#include "platform/device_profile.h"
+#include "platform/keyboard.h"
 #include "screens/plugin_screen.h"
 #include "store/db.h"
 #include "ui/canvas.h"
@@ -1028,11 +1030,22 @@ zk.screen("deck", {
     // Changing UI scale updates zk.display and triggers a plugin rerender.
     r.app.setUiScale(1.2);
     REQUIRE(r.until([&] { return r.shown("w=1030"); }));
-    // Keyboard bounds reported through Nav are converted to logical scaled pixels.
-    r.keyboard.fixed = {0, 980, 1236, 567};
+    // Keyboard::bounds() is already in logical app coordinates (no double-scaling in App).
+    r.keyboard.fixed = {0, 816, 1030, 474};
     r.keyboard.show();
     const Rect kb = r.app.keyboard().bounds();
-    CHECK(kb.y == 816);
-    CHECK(kb.w == 1030);
-    CHECK(kb.h == 474);
+    CHECK(kb == Rect{0, 816, 1030, 474});
+    // Real Kindle LIPC keyboard bounds project physical pixels by metrics().scale once.
+    const Metrics cur = metrics();
+    CHECK(cur.scale == doctest::Approx(1.2));
+    const Rect lipc = parseKeyboardBounds("0:1040:1236:567", 60, cur.scale);
+    CHECK(lipc.y == static_cast<int>(std::lround((1040 - 60) / 1.2)));
+    CHECK(lipc.w == static_cast<int>(std::lround(1236 / 1.2)));
+    CHECK(lipc.h == static_cast<int>(std::lround(567 / 1.2)));
+    // Fallback keyboard height also scales inversely with UI scale so it doesn't cover extra logical height.
+    DeviceProfile prof;
+    prof.keyboardHeightPx = 600;
+    const Rect fb = keyboardFallback(cur, prof);
+    CHECK(fb.h == 500);
+    CHECK(fb.y + fb.h == cur.height);
 }

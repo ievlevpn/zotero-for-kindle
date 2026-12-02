@@ -59,9 +59,9 @@ public:
             shown_ = true;
             shownHwr_ = wantHwr;
         }
-        // Our window sits under the status bar: its measured top, not the PW5's 101.
-        bounds_ = parseKeyboardBounds(lipc_.get("com.lab126.keyboard", "bounds"), metrics().origin.y, metrics().scale);
-        if (bounds_.w == 0) bounds_ = keyboardFallback(metrics(), profileFor(metrics().device, metrics().ppi));
+        // Store the raw screen-space LIPC bounds string so bounds() always projects against the
+        // live window origin.y and metrics().scale (surviving fullscreen exit & scale/rotation changes).
+        rawBounds_ = lipc_.get("com.lab126.keyboard", "bounds");
     }
 
     void hide() override {
@@ -72,10 +72,17 @@ public:
             shownHwr_ = false;
             queue_.clear();
         }
+        rawBounds_.clear();
         lipc_.set("com.lab126.keyboard", "close", "org.zotero.kindle");  // an empty argument is ignored (S3)
     }
 
-    Rect bounds() const override { return shown_ ? bounds_ : Rect{}; }
+    Rect bounds() const override {
+        if (!shown_) return {};
+        const Metrics m = metrics();
+        Rect b = parseKeyboardBounds(rawBounds_, m.origin.y, m.scale);
+        if (b.w == 0) b = keyboardFallback(m, profileFor(m.device, m.ppi));
+        return b;
+    }
     bool supportsHandwriting() const override { return hwrReady_; }
     bool handwritingActive() const override { return shown_ && shownHwr_; }
 
@@ -108,7 +115,7 @@ private:
     bool hwrReady_ = false;
     bool shown_ = false;
     bool shownHwr_ = false;
-    Rect bounds_{};
+    std::string rawBounds_;
     mutable std::mutex mu_;
     std::vector<KeyEvent> queue_;
 };
@@ -176,7 +183,10 @@ Rect parseKeyboardBounds(const std::string& v, int windowTop, double scale) {
 }
 
 Rect keyboardFallback(const Metrics& m, const DeviceProfile& p) {
-    const int h = p.keyboardHeightPx > 0 ? p.keyboardHeightPx : m.height - m.height / 2;
+    // p.keyboardHeightPx is in unscaled 300-ppi window pixels; scale down by any active UI scale.
+    const double baseScale = (m.ppi > 0 && m.ppi < 300) ? static_cast<double>(m.ppi) / 300.0 : 1.0;
+    const double uiScale = m.scale > 0 ? std::max(1.0, m.scale / baseScale) : 1.0;
+    const int h = p.keyboardHeightPx > 0 ? static_cast<int>(std::lround(p.keyboardHeightPx / uiScale)) : m.height - m.height / 2;
     return {0, m.height - h, m.width, h};
 }
 

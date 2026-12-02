@@ -394,3 +394,23 @@ zk.screen("shelf", { title: "Shelf", render: (p) => zk.ui.text("shelf " + p.tab)
     REQUIRE(r.until([&] { return dynamic_cast<const HomeScreen*>(r.app.top()) != nullptr; }));
     CHECK(r.until([&] { return r.shownText() == "home body"; }));
 }
+
+TEST_CASE("home tree: HomeTreeStore re-saves on UI scale change even when plugin returns identical tree JSON") {
+    ScopedMetrics m(kPw5);
+    HomeRig r(std::nullopt, R"JS(
+zk.screen("desk", {
+  title: "Desk", home: true,
+  render: () => zk.ui.column([zk.ui.text("static tree")]),
+});
+)JS");
+    r.start();
+    REQUIRE(r.until([&] { return r.shownText() == "static tree"; }));
+    r.link->hidden();  // flush initial cache at 1.0x
+    REQUIRE(r.store.load("desk", "desk").has_value());
+
+    // Change UI scale to 1.2x: old cache misses because width/height changed; plugin rerenders identical JSON.
+    r.app.setUiScale(1.2);
+    CHECK_FALSE(r.store.load("desk", "desk").has_value());
+    r.now += PluginHome::kKeepEveryMs + 1000;
+    REQUIRE(r.until([&] { return r.store.load("desk", "desk").has_value(); }));
+}

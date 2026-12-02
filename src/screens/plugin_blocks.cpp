@@ -468,10 +468,12 @@ int naturalW(const Block& b, int w) {
     w = std::max(1, w);
     switch (b.kind) {
         case K::Text:
-            if (textUsesMath(b)) return std::min(w, keptMathText(plainText(b), textStyleOf(b), w, 0, alignOf(b))->width());
+            if (textUsesMath(b))
+                return std::min(w, keptMathText(plainText(b), textStyleOf(b), w, std::max(0, b.lines), alignOf(b))->width());
             return std::min(w, measureText(markupOf(b), textStyleOf(b), w, b.lines == 1 ? 1 : 0).width + (b.caps ? 4 : 0));
         case K::Button: return std::min(w, std::max(200, measureText(b.title, {kSans, 8.5, 700}, w, 1).width + 100));
         case K::Box: {
+            OnInk ink(b);
             const int in = 2 * boxInset(b);
             return std::min(w, (b.children.empty() ? 0 : naturalW(b.children[0], w - in)) + in);
         }
@@ -510,7 +512,7 @@ std::vector<int> rowWidths(const Block& row, int w) {
     const int n = static_cast<int>(row.children.size());
     const int room = std::max(0, w - gapPx(row.gap) * (n - 1));
     std::vector<int> ws(n, 0);
-    int autos = 0, percents = 0, fills = 0;
+    int autos = 0, percents = 0, fills = 0, realFills = 0;
     const auto widthOf = [](const Block& c) {
         if (c.width != Block::Width::Default) return c.width;
         return c.kind == K::Button ? Block::Width::Auto : Block::Width::Fill;
@@ -520,12 +522,15 @@ std::vector<int> rowWidths(const Block& row, int w) {
         switch (widthOf(c)) {
             case Block::Width::Auto: autos += ws[i] = naturalW(c, room); break;
             case Block::Width::Percent: percents += ws[i] = c.widthPct * room / 100; break;
-            default: ++fills; break;
+            default:
+                ++fills;
+                if (c.kind != K::Spacer) ++realFills;
+                break;
         }
     }
     constexpr int kMinShare = 120;
     const int least = std::min(kMinShare, room / std::max(1, n));
-    int fillsKeep = fills * least, percentsKeep = 0;
+    int fillsKeep = realFills * least, percentsKeep = 0;
     for (int i = 0; i < n; ++i)
         if (widthOf(row.children[i]) == Block::Width::Percent) percentsKeep += std::min(ws[i], least);
     const int autoRoom = std::max(0, room - fillsKeep - percentsKeep);
@@ -904,6 +909,7 @@ std::optional<Laid> trimmed(const Block& b, Rect r) {
 std::vector<Laid> trimStack(const std::vector<Block>& kids, Rect r, int gap) {
     std::vector<Laid> out;
     int y = r.y;
+    bool cut = false;
     for (const Block& c : kids) {
         const int top = out.empty() ? y : y + gap;
         const Units u = childUnits(c, r.w);
@@ -912,8 +918,16 @@ std::vector<Laid> trimStack(const std::vector<Block>& kids, Rect r, int gap) {
             y = top + u.natural();
             continue;
         }
+        cut = true;
         if (auto t = trimmed(c, {r.x, top, r.w, std::max(0, r.y + r.h - top)})) out.push_back(std::move(*t));
         break;
+    }
+    if (cut) {
+        while (!out.empty() && out.back().block &&
+               (out.back().block->kind == K::Divider || out.back().block->kind == K::Space ||
+                out.back().block->kind == K::Spacer)) {
+            out.pop_back();
+        }
     }
     return out;
 }

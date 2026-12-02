@@ -501,8 +501,17 @@ void ScribbleDrawer::flushPersist() {
     persist(true);
 }
 
+void ScribbleDrawer::cancelStroke() {
+    drawing_ = false;
+    fingerDrawing_ = false;
+    erasing_ = false;
+    hasLastErase_ = false;
+    livePts_.clear();
+    activeStrokeDirty_ = {};
+}
+
 void ScribbleDrawer::onTick(Nav& nav) {
-    if (drawing_) return;
+    if (drawing_ || erasing_) return;
     const int64_t now = nav.nowMs();
     if (!pendingSettleRect_.empty()) {
         if (now - lastStrokeEndMs_ >= kColorSettleMs) {
@@ -861,6 +870,25 @@ void ScribbleDrawer::endStroke(Nav& nav) {
 }
 
 void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
+    std::vector<Point> samples;
+    if (erasing_ && hasLastErase_) {
+        const double dx = p.x - lastErasePt_.x;
+        const double dy = p.y - lastErasePt_.y;
+        const double dist = std::hypot(dx, dy);
+        const int steps = std::max(1, static_cast<int>(std::ceil(dist / 8.0)));
+        samples.reserve(static_cast<size_t>(steps));
+        for (int s = 1; s <= steps; ++s) {
+            const double t = static_cast<double>(s) / steps;
+            samples.push_back({static_cast<int>(std::lround(lastErasePt_.x + dx * t)),
+                               static_cast<int>(std::lround(lastErasePt_.y + dy * t))});
+        }
+    } else {
+        samples.push_back(p);
+    }
+    if (erasing_) {
+        hasLastErase_ = true;
+        lastErasePt_ = p;
+    }
     auto& strokes = currentPage().strokes;
     if (strokes.empty()) return;
     constexpr double kHitRadiusSq = 28.0 * 28.0;
@@ -873,12 +901,21 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
                                      bool hit = false;
                                      if (st.pts.size() == 1) {
                                          const Point a = toPx(st.pts[0]);
-                                         hit = pointSegDistSq(p, a, a) <= kHitRadiusSq;
-                                     } else {
-                                         for (size_t i = 0; i + 1 < st.pts.size(); ++i) {
-                                             if (pointSegDistSq(p, toPx(st.pts[i]), toPx(st.pts[i + 1])) <= kHitRadiusSq) {
+                                         for (const Point& q : samples) {
+                                             if (pointSegDistSq(q, a, a) <= kHitRadiusSq) {
                                                  hit = true;
                                                  break;
+                                             }
+                                         }
+                                     } else {
+                                         for (size_t i = 0; i + 1 < st.pts.size() && !hit; ++i) {
+                                             const Point a = toPx(st.pts[i]);
+                                             const Point b = toPx(st.pts[i + 1]);
+                                             for (const Point& q : samples) {
+                                                 if (pointSegDistSq(q, a, b) <= kHitRadiusSq) {
+                                                     hit = true;
+                                                     break;
+                                                 }
                                              }
                                          }
                                      }
@@ -895,11 +932,21 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
         lastStrokeEndMs_ = nav.nowMs();
         nav.wakeAt(lastStrokeEndMs_ + kSaveDebounceMs);
         if (!erasedDirty.empty()) {
-            nav.damage(erasedDirty, erasedColored ? Waveform::Quality : Waveform::Ui);
+            if (erasing_) {
+                nav.damage(erasedDirty, Waveform::Fast);
+                const Rect padded{erasedDirty.x - 4, erasedDirty.y - 4, erasedDirty.w + 8, erasedDirty.h + 8};
+                pendingSettleRect_ = pendingSettleRect_.united(padded.intersected(canvasRect()));
+                pendingSettleColored_ = pendingSettleColored_ || erasedColored;
+                nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+            } else {
+                nav.damage(erasedDirty, erasedColored ? Waveform::Quality : Waveform::Ui);
+            }
         }
         if (strokes.empty()) {
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            if (!erasing_) {
+                pendingSettleRect_ = {};
+                pendingSettleColored_ = false;
+            }
             nav.damage(undoRect(), Waveform::Ui);
         }
     }
@@ -923,8 +970,8 @@ bool ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     if (page_ >= static_cast<int>(doc_.pages.size())) {
         page_ = static_cast<int>(doc_.pages.size()) - 1;
     }
-    persist(true);
     if (cb_.onPageDeleted) cb_.onPageDeleted(deletedPage1Based, adjustPins);
+    persist(true);
     nav.redrawAll(Waveform::Quality);
     return false;
 }
@@ -938,6 +985,8 @@ bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
         }
         if (erasing_) {
             erasing_ = false;
+            hasLastErase_ = false;
+            if (!pendingSettleRect_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
             return true;
         }
         return false;
@@ -948,6 +997,7 @@ bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
         if (!canvasRect().contains(p.pos)) return false;
         if (p.eraser || tool_ == Tool::Eraser) {
             erasing_ = true;
+            hasLastErase_ = false;
             eraseAt(p.pos, nav);
             return true;
         }
@@ -1003,6 +1053,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             fingerDrawing_ = true;
             if (tool_ == Tool::Eraser) {
                 erasing_ = true;
+                hasLastErase_ = false;
                 eraseAt(g.start, nav);
                 eraseAt(g.pos, nav);
             } else {
@@ -1018,8 +1069,13 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         }
         if (fingerDrawing_ && (g.type == GestureType::DragEnd || g.type == GestureType::LongPressUp)) {
             fingerDrawing_ = false;
-            if (erasing_) erasing_ = false;
-            else endStroke(nav);
+            if (erasing_) {
+                erasing_ = false;
+                hasLastErase_ = false;
+                if (!pendingSettleRect_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+            } else {
+                endStroke(nav);
+            }
             return Result::Open;
         }
     }

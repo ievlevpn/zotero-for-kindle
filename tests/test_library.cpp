@@ -455,3 +455,46 @@ TEST_CASE("library: Zotero's copies to fetch again are dropped with their librar
     CHECK(rig.lib.refetchQueue(31).empty());
     CHECK(rig.lib.refetchQueue(kMyLibrary) == std::vector<std::string>{"ANNO0000"});
 }
+
+TEST_CASE("library: trashAttachment cleans child annotations, reading state, bookmarks, and excludes Scribbles.pdf from readable count") {
+    Rig rig;
+    rig.lib.upsertItem(item("ITEMSC01", "Scribbled Paper", "2026-01-01"));
+    rig.lib.upsertAttachment({"PDFSC001", "ITEMSC01", "application/pdf", "paper.pdf", "md5a", "imported_file", 100, "",
+                              AttachmentRecord::State::Remote});
+    rig.lib.upsertAttachment({"SCRIB001", "ITEMSC01", "application/pdf", "Scribbles.pdf", "md5b", "imported_file", 50, "",
+                              AttachmentRecord::State::Remote});
+    auto rowBefore = rig.lib.rowFor("ITEMSC01");
+    REQUIRE(rowBefore);
+    CHECK(rowBefore->files == 1);  // Scribbles.pdf does not count as a readable paper PDF
+
+    AnnotationRecord a;
+    a.key = "ANNSC001";
+    a.parentKey = "PDFSC001";
+    a.text = "highlight";
+    rig.lib.upsertAnnotation(a);
+    rig.lib.markOpened("ITEMSC01", "PDFSC001", 5000);
+    rig.lib.addBookmark("PDFSC001", {"1", "Ch 1", 5000});
+    rig.lib.setObjectVersion("PDFSC001", 5);
+    REQUIRE(rig.lib.trashAttachment("PDFSC001"));
+    CHECK_FALSE(rig.lib.attachment("PDFSC001").has_value());
+    CHECK(rig.lib.annotationsFor("PDFSC001").empty());
+    CHECK(rig.lib.bookmarks("PDFSC001").empty());
+    CHECK(rig.lib.pendingAttachmentTrashes(kMyLibrary).size() == 1);
+    auto rowAfter = rig.lib.rowFor("ITEMSC01");
+    REQUIRE(rowAfter);
+    CHECK(rowAfter->files == 0);
+}
+
+TEST_CASE("library: markScribbleSynced after deleteScribbleDoc queues trash instead of resurrecting") {
+    Rig rig;
+    rig.lib.upsertItem(item("ITEMSC02", "Mid-Upload Delete Paper", "2026-01-01"));
+    rig.lib.saveScribbleDoc("ITEMSC02", "SCRIB002", kMyLibrary, R"({"pages":[]})", true, 1000);
+    rig.lib.deleteScribbleDoc("ITEMSC02");
+    // Upload worker finishes after user deleted the scratchpad: must queue trash, not resurrect!
+    rig.lib.markScribbleSynced("ITEMSC02", "SCRIB002", "md5new", 1234, 2000, "");
+    CHECK_FALSE(rig.lib.scribbleDoc("ITEMSC02").has_value());
+    CHECK_FALSE(rig.lib.attachment("SCRIB002").has_value());
+    auto trashes = rig.lib.pendingAttachmentTrashes(kMyLibrary);
+    REQUIRE(trashes.size() == 1);
+    CHECK(trashes[0].key == "SCRIB002");
+}

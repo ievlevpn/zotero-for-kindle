@@ -640,7 +640,17 @@ bool SyncService::download(Worker& w, const std::string& itemKey, const Attachme
                              localFileName(att) + " is coming in too slowly. Try again on a faster connection.",
                              "over its time (" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - t0).count()) + " s)"};
     }
-    if (ok) w.lib->setFileState(att.key, AttachmentRecord::State::Local, (fs::path(deps_.filesDir) / att.key / localFileName(att)).string());
+    if (ok) {
+        if (w.lib->attachment(att.key)) {
+            w.lib->setFileState(att.key, AttachmentRecord::State::Local,
+                                (fs::path(deps_.filesDir) / att.key / localFileName(att)).string());
+        } else {
+            // Attachment was trashed while downloading: remove the orphaned directory on disk.
+            std::error_code ec;
+            fs::remove_all(fs::path(deps_.filesDir) / att.key, ec);
+            ok = false;
+        }
+    }
     return ok;
 }
 
