@@ -923,8 +923,11 @@ void ReaderScreen::onResize(Nav& nav) {
     const Rect pa = pageArea();
     // In fullscreen mode, opening the reader menus brings back the Kindle system status bar
     // (shrinking window height while width stays unchanged); closing menus restores full height.
-    // Keep the existing page layout/bitmap across this temporary menu chrome change.
-    if (worker_ && layout_.width == pa.w && (menus_ || layout_.height == pa.h)) {
+    // Keep the existing page layout/bitmap across this temporary menu chrome change (including a
+    // delayed status-bar ConfigureNotify arriving right after menus close).
+    if (worker_ && layout_.width == pa.w &&
+        (menus_ || layout_.height == pa.h ||
+         (fullscreenSetting_ && pa.h < layout_.height && layout_.height - pa.h <= 160))) {
         if (scribble_) syncScribbleSystemInk(nav);
         return;
     }

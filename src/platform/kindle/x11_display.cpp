@@ -422,8 +422,6 @@ public:
     }
     bool setSystemInk(bool on) override {
         if (!wet_) return true;
-        wetInkWanted_ = on;
-        if (on) applyWindowTitle();  // WetInk needs PC:N (top window, no status bar) before entering Pen mode
         if (wetSuspended_) return !on;
         if (on && !wet_->connected()) {
             if (!wetReconnectPending_) return false;
@@ -440,13 +438,8 @@ public:
                 return false;
             }
         }
-        if (!on && !wet_->connected()) {
-            applyWindowTitle();
-            return true;
-        }
-        const bool ok = wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
-        if (!on) applyWindowTitle();
-        return ok;
+        if (!on && !wet_->connected()) return true;
+        return wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
     }
 
     // Waits for input, a worker's wake or `timeout_ms` (-1: no limit; nothing is due).
@@ -982,10 +975,11 @@ private:
     std::string title_ = kWindowTitle;
     Orientation orientation_ = Orientation::Portrait;
     bool fullscreen_ = false;
-    bool wetInkWanted_ = false;
     void applyWindowTitle() {
         if (!dpy_) return;
-        const bool hideTopBar = fullscreen_ || (wet_ && wetInkWanted_);
+        // Wet ink draws only over the top window: keep PC:N whenever WetInk is active so pausing
+        // pen mode during a layout/zoom/turn never toggles the status bar and resizes the window.
+        const bool hideTopBar = fullscreen_ || (wet_ != nullptr);
         std::string next = kWindowTitle;
         if (hideTopBar) next.replace(next.find("PC:T"), 4, "PC:N");
         next.back() = orientation_ == Orientation::Landscape ? 'L' : 'U';
