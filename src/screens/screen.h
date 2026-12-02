@@ -75,6 +75,7 @@ public:
     // Vector UI scale (Settings → Display → Text & UI size): 1.0 Standard, 1.2 Large, 1.35 Larger.
     // Applied via cairo_scale on UI screens while keeping Reader page bitmaps & pen ink 1:1 native.
     virtual void setUiScale(double /*scale*/) {}
+    virtual double uiScale() const { return 1.0; }
     virtual double autoUiScale() const { return 1.0; }
 };
 
@@ -109,6 +110,8 @@ public:
     virtual void onClose(Nav&) {}
     // Part of reading (the reader and its panels): turns to landscape when the user chose it.
     virtual bool isReading() const { return false; }
+    // Hides the Kindle system top status bar (PC:N) when fullscreen reading is on and menus are closed.
+    virtual bool wantsFullscreen() const { return false; }
     // Renders at 1:1 native display pixels even when vector UI scaling is active (the reader's
     // PDF/EPUB page bitmaps and pen ink).
     virtual bool usesNativeScale() const { return false; }

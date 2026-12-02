@@ -48,6 +48,7 @@ public:
     }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }
+    bool wantsFullscreen() const override { return fullscreenSetting_ && !menus_ && !error_; }
     bool usesNativeScale() const override { return true; }
     void onResize(Nav&) override;  // turned: the book is laid out for the new page area
     bool landscape() const { return pageArea().w > pageArea().h; }
@@ -175,7 +176,8 @@ public:
     void zoomArea(Nav&);                           // the menus' "Zoom area" (closes them)
     bool isZoomed() const { return layout_.hasZoom(); }
     void resetZoom(Nav&);
-    static Rect zoomResetRect();  // floating "‹ Back to full page" pill while zoomed in
+    static Rect zoomResetRect();     // floating "‹ Back to full page" pill while zoomed in
+    static Rect zoomResetHitRect();  // padded hit target around the pill (finger & stylus friendly)
     bool dragsAtOnce() const override { return areaArmed_ || zoomArmed_; }
     bool dragsAtOnceFrom(Point at) const override;  // also the menus' page slider: dragged, not swiped
     bool fastPartsApart() const override { return areaDrawing_; }
@@ -183,6 +185,7 @@ public:
     static Rect areaBannerRect();  // "Drag across the area to mark" while armed, at the top of the page
     static Rect areaCancelRect();
     static constexpr int kMinAreaPx = 59;  // ~5 mm at 300 ppi: smaller on either side is a slip
+    static constexpr int64_t kAreaFrameMs = 80;  // throttle box-drag refreshes to e-ink DU speed
     // A tap selects an area within ~6 mm of its frame (inside or out); one smaller than ~15 mm on
     // a side anywhere inside. Elsewhere inside, the tap is the page's.
     static constexpr int kAreaFramePx = 71, kSmallAreaPx = 177;
@@ -428,14 +431,19 @@ private:
     bool placingAgain_ = false;
     std::optional<PositionQuestion> question_;
     int twoColumnsSetting_ = -1;  // AppSettings::twoColumns
+    bool fullscreenSetting_ = false;  // AppSettings::fullscreenReading
     // Areas & Zoom to area.
     bool areaArmed_ = false, zoomArmed_ = false, areaDrawing_ = false;
     bool areaPen_ = false;  // drawn with the pen (its side button, Mark area, or Zoom area)
-    Point areaFrom_, areaTo_;
+    Point areaFrom_, areaTo_, areaDrawnTo_;
+    int64_t areaLastDrawMs_ = 0;
     Point selLast_;
     Rect pageBox_;      // where the page is drawn (an area stays on it); empty: the whole page area
     PageView pageView_; // current PDF-to-screen transform for Zoom to area
+    bool zoomResetPending_ = false;
     bool zoomResetShown() const;
+    Rect areaRectFor(Point to) const;
+    void flushAreaMove(Nav&);
     void applyZoom(float x0, float y0, float x1, float y1, Nav&);
     void zoomToScreenRect(Rect r, Nav&);
     void panZoom(Direction dir, Nav&);

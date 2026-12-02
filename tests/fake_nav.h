@@ -87,6 +87,8 @@ public:
     void setSystemInkRect(Rect r) override { systemInkRect = r; }
     int systemInkWidth = 0;
     Rect systemInkRect{};
+    double scale = 1.0;
+    double uiScale() const override { return scale; }
     PluginSink& plugins() override { return pluginSink; }
     PluginEntries* pluginEntries() override { return entries; }
     CatalogService* catalog() override { return catalogService; }

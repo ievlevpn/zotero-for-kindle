@@ -21,6 +21,7 @@ public:
     std::string deviceName() const override { return screen_->deviceName(); }
     int ppi() const override { return 300; }
     void setOrientation(Orientation o) override { screen_->setOrientation(o); }
+    void setFullscreen(bool on) override { screen_->setFullscreen(on); }
     void present(const Canvas&, Rect, Waveform) override;
     bool pollEvents(std::vector<InputEvent>&, int timeout_ms) override;
     bool repaintsOnForeground() const override { return screen_->repaintsOnForeground(); }

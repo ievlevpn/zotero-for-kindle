@@ -281,6 +281,7 @@ void App::showTop() {
     deliverHeld(s);
     redrawAll(Waveform::Quality);
     applyOrientation();
+    applyFullscreen();
 }
 
 void App::applyOrientation() {
@@ -293,8 +294,18 @@ void App::applyOrientation() {
     display_.setOrientation(want);  // a Resize event follows
 }
 
+void App::applyFullscreen() {
+    Screen* s = visibleTop();
+    const bool want = s && s->wantsFullscreen();
+    if (want == fullscreen_) return;
+    fullscreen_ = want;
+    log(LogLevel::Info, "fullscreen: %s", want ? "on" : "off");
+    display_.setFullscreen(want);  // a Resize event follows on Kindle
+}
+
 void App::resized() {
     if (display_.width() == canvas_.width() && display_.height() == canvas_.height()) return;
+    const bool sameWidth = display_.width() == canvas_.width();
     canvas_.resize(display_.width(), display_.height());
     Screen* s = visibleTop();
     activeScale_ = (s && s->usesNativeScale()) ? 1.0 : clampedUiScale();
@@ -312,7 +323,9 @@ void App::resized() {
         guard([&] { s->onResize(*this); });
         caller_ = nullptr;
     }
-    redrawAll(Waveform::Full);
+    // Width unchanged while reading (system status bar appearing/hiding in fullscreen mode):
+    // repaint cleanly with Quality instead of a full-screen black flash.
+    redrawAll(sameWidth && s && s->isReading() ? Waveform::Quality : Waveform::Full);
 }
 
 void App::deliverHeld(Screen* s) {
@@ -861,6 +874,7 @@ void App::step(int timeout_ms) {
     auto deferred = std::move(deferred_);
     deferred_.clear();
     for (auto& f : deferred) guard(f);
+    applyFullscreen();  // e.g. reader menus opened or closed during this step
     beat("drawing");
     presentInk(false);
     flush();
@@ -896,8 +910,29 @@ void App::flush() {
     // re-blit) the whole screen. Outside it the canvas keeps what was drawn there last.
     const Rect shown = full.united(quality).united(ui).united(fast);
     if (shown.empty()) return;  // nothing on the screen (an empty paint region would mean all of it)
-    const Rect devShown = toDeviceRect(shown);
     cairo_t* cr = canvas_.cr();
+    const PluginConfirm* question = confirmShown();
+    // Moving box frame (area / zoom drag): draw and present ONLY the thin edge strips, never the
+    // giant enclosed union rectangle (which would re-blit millions of pixels on every drag frame).
+    if (fastApart && full.empty() && quality.empty() && ui.empty() && !visibleTop()->showsTabBar() &&
+        toast_.empty() && !question) {
+        for (const Rect& part : fastParts) {
+            const Rect devPart = toDeviceRect(part);
+            if (devPart.empty()) continue;
+            cairo_save(cr);
+            cairo_rectangle(cr, devPart.x, devPart.y, devPart.w, devPart.h);
+            cairo_clip(cr);
+            if (activeScale_ != 1.0) cairo_scale(cr, activeScale_, activeScale_);
+            canvas_.setPaintRegion(part);
+            guard([&] { visibleTop()->draw(canvas_); });
+            canvas_.setPaintRegion({});
+            cairo_restore(cr);
+            cairo_reset_clip(cr);
+            display_.present(canvas_, devPart, Waveform::Fast);
+        }
+        return;
+    }
+    const Rect devShown = toDeviceRect(shown);
     cairo_save(cr);
     cairo_rectangle(cr, devShown.x, devShown.y, devShown.w, devShown.h);
     cairo_clip(cr);
@@ -909,7 +944,6 @@ void App::flush() {
         drawToast(cr, toastRect(), toast_);
         toastShown_ = true;
     }
-    const PluginConfirm* question = confirmShown();
     if (question) question->draw(cr);
     canvas_.setPaintRegion({});
     cairo_restore(cr);

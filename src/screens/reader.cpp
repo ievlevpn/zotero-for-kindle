@@ -119,6 +119,31 @@ std::vector<Rect> frameEdges(Rect r, int w) {
             {r.x + r.w - p, r.y - p, 2 * p, r.h + 2 * p}};
 }
 
+// Merge overlapping/coincident edge strips of the same orientation so stationary edges aren't
+// refreshed twice on e-ink while dragging an area or zoom box.
+void mergeEdges(std::vector<Rect>& rects) {
+    auto sameAxisOverlap = [](const Rect& a, const Rect& b) {
+        if (a.intersected(b).empty()) return false;
+        const bool aHoriz = a.w >= a.h, bHoriz = b.w >= b.h;
+        return aHoriz == bHoriz;
+    };
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t i = 0; i < rects.size(); ++i) {
+            for (size_t j = i + 1; j < rects.size(); ++j) {
+                if (sameAxisOverlap(rects[i], rects[j])) {
+                    rects[i] = rects[i].united(rects[j]);
+                    rects.erase(rects.begin() + static_cast<long>(j));
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) break;
+        }
+    }
+}
+
 // Where a highlight box draws (a text box's words and a note's icon may reach past its rect), with
 // a little room for antialiasing.
 Rect drawnRect(const HighlightBox& b) {
@@ -479,6 +504,7 @@ void ReaderScreen::onShow(Nav& nav) {
     notePicking_ = false;
     readLibrary(nav);
     const AppSettings appSet = loadSettings(nav.library(), nav.device());
+    fullscreenSetting_ = appSet.fullscreenReading;
     if (worker_) {  // back from a pushed panel: the book stays open (its notes may have changed)
         if (type_ == DocType::Pdf && layout_.pdfContrast != appSet.pdfContrast) {
             layout_.pdfContrast = appSet.pdfContrast;
@@ -546,6 +572,10 @@ void ReaderScreen::onTick(Nav& nav) {
     }
     if (!inkPending_.empty() && !inkDown_ && nav.nowMs() - inkLastMs_ >= kInkCommitMs) commitInk();
     if (!inkPending_.empty() && !inkDown_) nav.wakeAt(inkLastMs_ + kInkCommitMs);  // handwriting saved after a pause
+    if (areaDrawing_ && (areaTo_.x != areaDrawnTo_.x || areaTo_.y != areaDrawnTo_.y)) {
+        if (nav.nowMs() - areaLastDrawMs_ >= kAreaFrameMs) flushAreaMove(nav);
+        else nav.wakeAt(areaLastDrawMs_ + kAreaFrameMs);
+    }
     pumpEvents(nav, true);
     tickResult(nav);
 }
@@ -733,6 +763,7 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                 }
                 if (relaid) {
                     layoutPending_ = false;
+                    zoomResetPending_ = false;
                     inkUndo_.clear();  // its page numbers are views of the old layout
                 }
                 if (preview_) {
@@ -889,6 +920,14 @@ void ReaderScreen::jumpToAnnotation(const AnnotationRecord& a) {
 }
 
 void ReaderScreen::onResize(Nav& nav) {
+    const Rect pa = pageArea();
+    // In fullscreen mode, opening the reader menus brings back the Kindle system status bar
+    // (shrinking window height while width stays unchanged); closing menus restores full height.
+    // Keep the existing page layout/bitmap across this temporary menu chrome change.
+    if (worker_ && layout_.width == pa.w && (menus_ || layout_.height == pa.h)) {
+        if (scribble_) syncScribbleSystemInk(nav);
+        return;
+    }
     commitInk();  // its points belong to the old layout
     linkPopup_.reset();  // its target is counted in the old layout's pages
     endPrompt_ = false;
@@ -1171,10 +1210,12 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         if (ready() && pageArea().contains(g.pos)) placeNote(g.pos, nav);
         return;
     }
-    if (g.type == GestureType::Tap && zoomResetShown() && zoomResetRect().contains(g.pos) && !editor_ && !note_ &&
-        !selecting_ && !selection_) {
-        resetZoom(nav);
-        return;
+    if (g.type == GestureType::Tap && zoomResetHitRect().contains(g.pos) && !editor_ && !note_ && !selecting_ && !selection_) {
+        if (zoomResetShown()) {
+            resetZoom(nav);
+            return;
+        }
+        if (zoomResetPending_) return;  // swallow double-tap while full-page restore is landing
     }
     const bool guarded = palmGuarded(g);
     const bool justWrote = guarded && lastPenMs_ >= 0 && nav.nowMs() - lastPenMs_ < kAfterPenMs;
@@ -2184,13 +2225,13 @@ void ReaderScreen::draw(Canvas& canvas) {
     }
     if (zoomResetShown()) {
         const Rect zr = zoomResetRect();
-        roundedRect(cr, zr.x + 1.5, zr.y + 1.5, zr.w - 3, zr.h - 3, 14);
+        roundedRect(cr, zr.x + 1.5, zr.y + 1.5, zr.w - 3, zr.h - 3, 16);
         gray(cr, 255);
         cairo_fill_preserve(cr);
         gray(cr, kInk);
-        cairo_set_line_width(cr, 2.5);
+        cairo_set_line_width(cr, 3);
         cairo_stroke(cr);
-        centredText(cr, "‹ Back to full page", {kSans, 7.5, 500, false, kInk}, zr);
+        centredText(cr, "‹ Back to full page", {kSans, 8, 700, false, kInk}, zr);
     }
     if (question_ && !menus_) {
         const Rect b = positionBannerRect();
@@ -2456,11 +2497,15 @@ void ReaderScreen::answerPosition(bool go, Nav& nav) {
 
 // --- Areas ---------------------------------------------------------------------------------
 
+Rect ReaderScreen::areaRectFor(Point to) const {
+    const Rect r{std::min(areaFrom_.x, to.x), std::min(areaFrom_.y, to.y), std::abs(to.x - areaFrom_.x),
+                 std::abs(to.y - areaFrom_.y)};
+    return r.intersected(pageBox_.empty() ? pageArea() : pageBox_.intersected(pageArea()));
+}
+
 std::optional<Rect> ReaderScreen::drawnArea() const {
     if (!areaDrawing_) return std::nullopt;
-    const Rect r{std::min(areaFrom_.x, areaTo_.x), std::min(areaFrom_.y, areaTo_.y), std::abs(areaTo_.x - areaFrom_.x),
-                 std::abs(areaTo_.y - areaFrom_.y)};
-    return r.intersected(pageBox_.empty() ? pageArea() : pageBox_.intersected(pageArea()));
+    return areaRectFor(areaDrawnTo_);
 }
 
 Rect ReaderScreen::areaBannerRect() { return {kMargin / 2, 30, W() - kMargin, 150}; }
@@ -2469,7 +2514,13 @@ Rect ReaderScreen::areaCancelRect() {
     return {b.x + b.w - 30 - 220, b.y + (b.h - 96) / 2, 220, 96};
 }
 
-Rect ReaderScreen::zoomResetRect() { return {kMargin / 2, 24, 340, 72}; }
+Rect ReaderScreen::zoomResetRect() { return {kMargin / 2, 42, 420, 96}; }
+
+Rect ReaderScreen::zoomResetHitRect() {
+    const Rect r = zoomResetRect();
+    const int pad = 28;
+    return Rect{r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad}.intersected(pageArea());
+}
 
 bool ReaderScreen::zoomResetShown() const {
     return isZoomed() && image_ && !error_ && !menus_ && !areaArmed_ && !zoomArmed_ && !noteArmed_ && !scribblePinArmed_ &&
@@ -2496,6 +2547,7 @@ void ReaderScreen::applyZoom(float x0, float y0, float x1, float y1, Nav& nav) {
 
 void ReaderScreen::resetZoom(Nav& nav) {
     if (!isZoomed()) return;
+    zoomResetPending_ = true;
     applyZoom(0, 0, 0, 0, nav);
 }
 
@@ -2587,28 +2639,48 @@ void ReaderScreen::beginArea(Point from, Point to, Nav& nav) {
     linkId_ = 0;
     areaDrawing_ = true;
     areaFrom_ = from;
-    areaTo_ = to;
+    areaTo_ = areaDrawnTo_ = to;
+    areaLastDrawMs_ = nav.nowMs();
     if (areaArmed_ || zoomArmed_) nav.damage(areaBannerRect(), Waveform::Fast);  // the banner gives way to the drawing
-    for (const Rect& r : frameEdges(*drawnArea(), 3)) nav.damage(r.intersected(pageArea()), Waveform::Fast);
+    for (const Rect& r : frameEdges(areaRectFor(areaDrawnTo_), 3)) nav.damage(r.intersected(pageArea()), Waveform::Fast);
+}
+
+void ReaderScreen::flushAreaMove(Nav& nav) {
+    const Rect before = areaRectFor(areaDrawnTo_);
+    areaDrawnTo_ = areaTo_;
+    areaLastDrawMs_ = nav.nowMs();
+    const Rect now = areaRectFor(areaDrawnTo_);
+    if (now == before) return;
+    const Rect pa = pageArea();
+    std::vector<Rect> edges;
+    for (const Rect& r : frameEdges(before, 3))
+        if (const Rect c = r.intersected(pa); !c.empty()) edges.push_back(c);
+    for (const Rect& r : frameEdges(now, 3))
+        if (const Rect c = r.intersected(pa); !c.empty()) edges.push_back(c);
+    mergeEdges(edges);
+    for (const Rect& r : edges) nav.damage(r, Waveform::Fast);
 }
 
 void ReaderScreen::moveArea(Point to, Nav& nav) {
     if (!areaDrawing_) return;
-    const Rect before = *drawnArea();
     areaTo_ = to;
-    const Rect now = *drawnArea();
-    if (now == before) return;
-    for (const Rect& r : frameEdges(before, 3)) nav.damage(r.intersected(pageArea()), Waveform::Fast);
-    for (const Rect& r : frameEdges(now, 3)) nav.damage(r.intersected(pageArea()), Waveform::Fast);
+    if (areaTo_.x == areaDrawnTo_.x && areaTo_.y == areaDrawnTo_.y) return;
+    const int64_t now = nav.nowMs();
+    if (now > 0 && areaLastDrawMs_ > 0 && now - areaLastDrawMs_ < kAreaFrameMs) {
+        nav.wakeAt(areaLastDrawMs_ + kAreaFrameMs);
+        return;
+    }
+    flushAreaMove(nav);
 }
 
 void ReaderScreen::endArea(Point to, Nav& nav) {
     if (!areaDrawing_) return;
-    moveArea(to, nav);
-    const Rect r = *drawnArea();
+    const Rect drawnBefore = areaRectFor(areaDrawnTo_);
+    areaTo_ = areaDrawnTo_ = to;
+    const Rect r = areaRectFor(to);
     areaDrawing_ = areaPen_ = false;
     if (r.w < kMinAreaPx || r.h < kMinAreaPx || !worker_ || page_ < 0) {  // a slip: nothing (Mark/Zoom waits on)
-        for (const Rect& e : frameEdges(r, 3)) nav.damage(e.intersected(pageArea()), Waveform::Ui);
+        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Ui);
         if (areaArmed_ || zoomArmed_) nav.damage(areaBannerRect(), Waveform::Ui);
         return;
     }
@@ -2618,6 +2690,10 @@ void ReaderScreen::endArea(Point to, Nav& nav) {
         zoomToScreenRect(r, nav);
         if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
         return;
+    }
+    if (r != drawnBefore) {
+        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Fast);
+        for (const Rect& e : frameEdges(r, 3)) nav.damage(e.intersected(pageArea()), Waveform::Fast);
     }
     if (areaArmed_) {
         areaArmed_ = false;
@@ -2918,9 +2994,10 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         const int dx = std::abs(p.pos.x - areaFrom_.x), dy = std::abs(p.pos.y - areaFrom_.y);
         if (dx <= 3 * kTapSlopPx && dy <= 3 * kTapSlopPx) {
             const Point at = areaFrom_;
+            const Rect drawnBefore = areaRectFor(areaDrawnTo_);
             const bool held = nav.nowMs() - areaDownMs_ >= GestureConfig{}.longpress_ms;
             areaDrawing_ = areaPen_ = false;
-            for (const Rect& r : frameEdges(Rect{std::min(at.x, p.pos.x), std::min(at.y, p.pos.y), dx + 1, dy + 1}, 3))
+            for (const Rect& r : frameEdges(drawnBefore, 3))
                 nav.damage(r.intersected(pageArea()), Waveform::Ui);
             if (held) {
                 onGesture(Gesture{GestureType::LongPress, at, at}, nav);
@@ -2983,7 +3060,8 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     // Side button held, set to Highlight: the stroke selects from where it starts (no long press)
     // and the selection is saved as a highlight in the current colour when the pen lifts.
     if (p.type == PenEvent::Type::Down && p.button && penButtonHighlights_ && ready() && penAllowed() &&
-        pageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos))) {
+        pageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos)) &&
+        !(zoomResetShown() && zoomResetHitRect().contains(p.pos))) {
         startSelection(p.pos, nav);
         selDragging_ = true;  // nothing is saved before the pen lifts
         selAutoHighlight_ = (!readOnly_ && !web_) || previewCanSave();  // else the bar, which says why
@@ -3005,7 +3083,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         // EPUB (Zotero has no ink there), menus, selection, the footer, the reading-position
         // question's banner, the zoom reset pill, the pen set to tap or its side button held: the pen is a finger.
         const bool onBanner = (question_ && positionBannerRect().contains(p.pos)) ||
-                              (zoomResetShown() && zoomResetRect().contains(p.pos));
+                              (zoomResetShown() && zoomResetHitRect().contains(p.pos));
         // A read-only group: no ink, nothing erased; the pen taps (the first time, a toast says why).
         const bool readOnly = type_ == DocType::Pdf && penWrites_ && !p.button && penAllowed() &&
                               pageArea().contains(p.pos) && !onBanner && refuseReadOnly(nav, false);

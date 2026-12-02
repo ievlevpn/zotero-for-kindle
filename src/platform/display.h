@@ -37,6 +37,8 @@ public:
     // Asks for the window to turn; a Resize input event follows once it has (Kindle: the window
     // manager rotates the screen when our window title's orientation field changes).
     virtual void setOrientation(Orientation) {}
+    // Hides (true -> PC:N) or shows (false -> PC:T) the Kindle system top status bar.
+    virtual void setFullscreen(bool /*on*/) {}
     // Shows region `r` of `canvas` (canvas and display share coordinates).
     virtual void present(const Canvas& canvas, Rect r, Waveform w) = 0;
     // Waits up to timeout_ms (-1: no limit) for input or a worker's wakeUi() (core/wake.h);

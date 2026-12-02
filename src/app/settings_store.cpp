@@ -36,6 +36,7 @@ AppSettings loadSettings(Library& lib, const DeviceSettings& dev) {
     s.uiScale = std::clamp(intValue(dev, "uiScale", s.uiScale), 0, 3);
     if (const auto v = dev.get("landscapeReading")) s.landscapeReading = *v == "1";
     if (const auto v = dev.get("colorScreen")) s.colorScreen = *v != "0";
+    if (const auto v = dev.get("fullscreenReading")) s.fullscreenReading = *v == "1";
     auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
     if (j.is_object() && j.contains("homeScreen") && j["homeScreen"].is_string()) s.homeScreen = j["homeScreen"].get<std::string>();
     return s;
@@ -50,6 +51,7 @@ void saveSettings(Library& lib, DeviceSettings& dev, const AppSettings& s) {
     if (!s.colorScreen || dev.get("colorScreen")) dev.set("colorScreen", s.colorScreen ? "1" : "0");
     if (s.pdfContrast != 2 || dev.get("pdfContrast")) dev.set("pdfContrast", std::to_string(std::clamp(s.pdfContrast, 0, 3)));
     if (s.uiScale != 0 || dev.get("uiScale")) dev.set("uiScale", std::to_string(std::clamp(s.uiScale, 0, 3)));
+    if (s.fullscreenReading || dev.get("fullscreenReading")) dev.set("fullscreenReading", s.fullscreenReading ? "1" : "0");
     // Other keys of the account's JSON (a device key left from before the split included) stay as they are.
     auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
     if (!j.is_object()) j = nlohmann::json::object();

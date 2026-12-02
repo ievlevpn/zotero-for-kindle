@@ -40,10 +40,10 @@ constexpr SyncRows kSyncCompact{248, 378, 508, 638, 802, 1002, 20};
 const SyncRows& syncRows() { return H() < 1450 ? kSyncCompact : kSyncRows; }
 
 struct DisplayRows {
-    int uiScale, pdfContrast, flash, rule;
+    int uiScale, pdfContrast, flash, fullscreen, rule;
 };
-constexpr DisplayRows kDisplayRows{256, 520, 784, 30};
-constexpr DisplayRows kDisplayCompact{248, 504, 760, 26};
+constexpr DisplayRows kDisplayRows{256, 520, 784, 944, 30};
+constexpr DisplayRows kDisplayCompact{248, 504, 760, 910, 26};
 const DisplayRows& displayRows() { return H() < 1450 ? kDisplayCompact : kDisplayRows; }
 
 struct AppRows {
@@ -100,6 +100,7 @@ Rect SettingsScreen::uiScaleRect(int i) const { return fourButtonRect(i, display
 Rect SettingsScreen::pdfContrastRect(int i) const { return fourButtonRect(i, displayRows().pdfContrast + 124); }
 Rect SettingsScreen::flashMinusRect() const { return {W() - kMargin - 460, displayRows().flash + 10, 120, 80}; }
 Rect SettingsScreen::flashPlusRect() const { return {W() - kMargin - 120, displayRows().flash + 10, 120, 80}; }
+Rect SettingsScreen::fullscreenToggleRect() const { return {W() - kMargin - 140, displayRows().fullscreen + 10, 140, 80}; }
 
 // ---- App tab rects ----
 Rect SettingsScreen::pluginsRect() const {
@@ -164,6 +165,7 @@ void SettingsScreen::load(Nav& nav) {
     flashEvery_ = s.flashEvery;
     uiScale_ = s.uiScale;
     pdfContrast_ = s.pdfContrast;
+    fullscreen_ = s.fullscreenReading;
     autoUiScale_ = nav.autoUiScale();
     allOffline_ = lib.allAnnotationsOffline();
     readTag_ = lib.readTag();
@@ -292,6 +294,12 @@ void SettingsScreen::draw(Canvas& canvas) {
         drawButton(cr, flashPlusRect(), "+", false);
         centredText(cr, std::to_string(flashEvery_) + (flashEvery_ == 1 ? " page" : " pages"), {kSans, 8, 400},
                     {flashMinusRect().x + 120, r.flash + 10, flashPlusRect().x - flashMinusRect().x - 120, 80});
+        hRule(cr, r.fullscreen - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Fullscreen reading", label, {kMargin, r.fullscreen + 4, w - 180, 50}, 1);
+        drawText(cr, "Hides the Kindle status bar while reading. Shown again when menus open.", value,
+                 {kMargin, r.fullscreen + 58, w - 180, 90}, 2);
+        drawToggle(cr, fullscreenToggleRect(), fullscreen_);
         return;
     }
 
@@ -460,6 +468,15 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
             saveSettings(nav.library(), nav.device(), st);
             flashEvery_ = st.flashEvery;
             nav.damage({0, displayRows().flash, W(), 120}, Waveform::Ui);
+            return;
+        }
+        const Rect fsRow{kMargin, displayRows().fullscreen - displayRows().rule, W() - 2 * kMargin, 160};
+        if (fullscreenToggleRect().contains(g.pos) || fsRow.contains(g.pos)) {
+            AppSettings st = loadSettings(nav.library(), nav.device());
+            st.fullscreenReading = !fullscreen_;
+            saveSettings(nav.library(), nav.device(), st);
+            fullscreen_ = st.fullscreenReading;
+            nav.damage({0, displayRows().fullscreen, W(), 160}, Waveform::Ui);
             return;
         }
         return;

@@ -158,4 +158,94 @@ TEST_CASE("real pdf: Zoom to area magnifies pageView and projects selections/hig
     CHECK(zoomView.scale > fullView.scale * 2.0);
     const PageImage zoomImg = eng->render(0);
     CHECK(zoomImg.gray != fullImg.gray);
+
+    // Clearing zoom restores the exact full-page view and pixels.
+    eng->setLayout(full);
+    const PageView restoredView = eng->pageView(0);
+    REQUIRE(restoredView.valid());
+    CHECK(restoredView.scale == doctest::Approx(fullView.scale));
+    const PageImage restoredImg = eng->render(0);
+    CHECK(restoredImg.gray == fullImg.gray);
+}
+
+TEST_CASE("render worker: zoom-only layout change skips pre-render and restores cached full page instantly") {
+    struct CountingEngine : DocumentEngine {
+        int renders = 0;
+        int page0Renders = 0;
+        int tocCalls = 0;
+        Layout layout;
+        bool open(const std::string&, UserError*) override { return true; }
+        void setLayout(const Layout& l) override { layout = l; }
+        int pageCount() override { return 5; }
+        PageImage render(int p) override {
+            ++renders;
+            if (p == 0) ++page0Renders;
+            PageImage img;
+            img.width = 100;
+            img.height = 100;
+            img.gray.assign(100 * 100, static_cast<uint8_t>(layout.hasZoom() ? 100 + p : 200 + p));
+            return img;
+        }
+        DocPosition positionOfPage(int p) override { return {"p:" + std::to_string(p)}; }
+        int pageOf(const DocPosition& pos) override { return pos.value.size() > 2 ? std::stoi(pos.value.substr(2)) : 0; }
+        std::vector<TocEntry> toc() override {
+            ++tocCalls;
+            return {};
+        }
+        std::string chapterAt(int) override { return {}; }
+        std::vector<SearchHit> search(const std::string&, int) override { return {}; }
+        std::vector<HighlightBox> highlights(int, const std::vector<AnnotationRecord>&) override { return {}; }
+        int pageOfAnnotation(const AnnotationRecord&) override { return -1; }
+        int64_t wordsBetween(int, int) override { return 10; }
+        std::optional<Selection> select(int, Point, Point) override { return std::nullopt; }
+    };
+    CountingEngine* raw = nullptr;
+    RenderWorker worker([&](DocType) {
+        auto e = std::make_unique<CountingEngine>();
+        raw = e.get();
+        return std::unique_ptr<DocumentEngine>(std::move(e));
+    });
+    auto waitPage = [&](uint64_t wantLayoutId) {
+        RenderEvent ev;
+        for (int i = 0; i < 100; ++i) {
+            while (worker.poll(ev)) {
+                if (ev.kind == RenderEvent::Kind::Page && ev.layoutId == wantLayoutId) return ev;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        FAIL("timed out waiting for page event");
+        return ev;
+    };
+    Layout full;
+    full.width = 100;
+    full.height = 100;
+    worker.open("/fake.pdf", DocType::Pdf, full, {"p:0"});
+    const RenderEvent p0 = waitPage(0);
+    REQUIRE(p0.image);
+    CHECK(p0.image->gray[0] == 200);
+    const int tocAfterOpen = raw->tocCalls;
+
+    // Enter zoom: renders ONLY the zoomed page (no adjacent pre-render, no toc() reload).
+    Layout zoomed = full;
+    zoomed.zoomX0 = 0.1f;
+    zoomed.zoomY0 = 0.1f;
+    zoomed.zoomX1 = 0.5f;
+    zoomed.zoomY1 = 0.5f;
+    const int rendersBeforeZoom = raw->renders;
+    const uint64_t zId = worker.setLayout(zoomed, {"p:0"});
+    const RenderEvent pz = waitPage(zId);
+    REQUIRE(pz.image);
+    CHECK(pz.image->gray[0] == 100);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));  // give idle loop time if it were going to pre-render
+    CHECK(raw->renders == rendersBeforeZoom + 1);
+    CHECK(raw->tocCalls == tocAfterOpen);
+
+    // Exit zoom: restores the stashed full-page image for page 0 with ZERO re-render of page 0!
+    const int page0BeforeReset = raw->page0Renders;
+    const uint64_t rId = worker.setLayout(full, {"p:0"});
+    const RenderEvent pr = waitPage(rId);
+    REQUIRE(pr.image);
+    CHECK(pr.image == p0.image);
+    CHECK(raw->page0Renders == page0BeforeReset);
+    CHECK(raw->tocCalls == tocAfterOpen);
 }

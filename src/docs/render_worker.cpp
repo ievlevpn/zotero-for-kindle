@@ -147,6 +147,16 @@ struct RenderWorker::Impl {
     std::vector<TocEntry> toc;
     std::vector<int> tocPages;
     std::map<int, Entry> cache;
+    Layout activeLayout;
+    int savedFullPage = -1;
+    std::optional<Entry> savedFullEntry;
+    bool savedFullHighlightsDirty = false;
+    static bool zoomOnlyChange(const Layout& a, const Layout& b) {
+        Layout na = a, nb = b;
+        na.clearZoom();
+        nb.clearZoom();
+        return na == nb;
+    }
     std::map<int, int64_t> wordsOnPage;
     int current = -1;
     int pageCount = 0;
@@ -207,6 +217,7 @@ struct RenderWorker::Impl {
     // The pages pagesToKeep wants around the current one (sized as the current page) not rendered yet.
     std::vector<int> toPrerender() {
         std::vector<int> out;
+        if (activeLayout.hasZoom()) return out;  // zoomed viewport is ephemeral: never tie up the worker pre-rendering adjacent pages
         const auto it = cache.find(current);
         if (it == cache.end()) return out;
         for (int p : pagesToKeep(current, pageCount, keptPageBytes(), !colorPages))
@@ -309,7 +320,7 @@ struct RenderWorker::Impl {
         emit(std::move(ev));
     }
     // The current page's time left is still to be counted (and posted if it changes).
-    bool wordsDue() const { return postedWordsPage >= 0 && postedWordsPage == current; }
+    bool wordsDue() const { return !activeLayout.hasZoom() && postedWordsPage >= 0 && postedWordsPage == current; }
     void run();
     void step(bool& postCurrent);
 };
@@ -399,6 +410,10 @@ void RenderWorker::Impl::step(bool& postCurrent) {
             emit(std::move(ev));
             return;
         }
+        activeLayout = o->layout;
+        savedFullPage = -1;
+        savedFullEntry.reset();
+        savedFullHighlightsDirty = false;
         engine->setLayout(o->layout);
         engine->setColor(o->color);
         colorPages = o->color;
@@ -425,6 +440,9 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         colorPages = color->first;
         boostPct = color->second;
         cache.clear();
+        savedFullPage = -1;
+        savedFullEntry.reset();
+        savedFullHighlightsDirty = false;
         postCurrent = true;
     }
     if (marks) {
@@ -446,6 +464,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
     if (a) {
         anns = std::move(*a);
         for (auto& [p, e] : cache) e.highlights = engine->highlights(p, anns);
+        if (savedFullEntry) savedFullHighlightsDirty = true;
         postCurrent = true;
     }
     if (linkAsk) {  // before a new layout: the link's index is counted on the page it was tapped on
@@ -457,9 +476,37 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         emit(std::move(ev));
     }
     if (l) {
+        const bool zoomOnly = zoomOnlyChange(activeLayout, l->first);
+        const bool wasZoomed = activeLayout.hasZoom();
+        const bool nowZoomed = l->first.hasZoom();
+        activeLayout = l->first;
         engine->setLayout(l->first);
         layoutId = lId;
-        relaid(l->second.value.empty() ? current : engine->pageOf(l->second));
+        if (zoomOnly && current >= 0 && current < pageCount) {
+            if (!wasZoomed && nowZoomed) {
+                if (auto it = cache.find(current); it != cache.end()) {
+                    savedFullPage = current;
+                    savedFullEntry = it->second;
+                    savedFullHighlightsDirty = false;
+                }
+            }
+            cache.clear();
+            if (wasZoomed && !nowZoomed && savedFullEntry && savedFullPage == current) {
+                Entry restored = std::move(*savedFullEntry);
+                if (savedFullHighlightsDirty) restored.highlights = engine->highlights(current, anns);
+                cache[current] = std::move(restored);
+            }
+            if (!nowZoomed) {
+                savedFullPage = -1;
+                savedFullEntry.reset();
+                savedFullHighlightsDirty = false;
+            }
+        } else {
+            savedFullPage = -1;
+            savedFullEntry.reset();
+            savedFullHighlightsDirty = false;
+            relaid(l->second.value.empty() ? current : engine->pageOf(l->second));
+        }
         postCurrent = true;
     }
     if (t.kind != Target::Kind::None) {
@@ -527,6 +574,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         return;
     }
     // Idle: pre-render the next page, then the previous one (as fits), unless something new arrives.
+    if (activeLayout.hasZoom()) return;
     for (int p : toPrerender()) {
         if (hasNewWork()) return;
         entry(p);

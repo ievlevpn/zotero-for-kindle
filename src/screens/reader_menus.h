@@ -44,9 +44,8 @@ public:
     static Rect sliderHitRect();
     static Rect pageLabelRect();  // "Page 12 of 300", above the slider's right end
     // A touch going down here drags at once (the app asks): the slider follows the finger.
-    bool dragsFrom(Point at) const {
-        return !picker_ && (sliderHitRect().contains(at) || (lightOpen_ && lightSliderRect().contains(at)));
-    }
+    bool dragsFrom(Point at) const;
+    double uiScale() const { return uiScale_; }
     static constexpr int kDragFrameMs = 100;  // the slider redraws at most ~10 times a second
     // 0 Contents, 1 Notes, 2 Display, 3 Light, 4 Zoom area (PDF), 5 Mark area (PDF), 6 Add note (PDF), 7 Save (Preview).
     static Rect buttonRect(int i, int count = 4);
@@ -59,6 +58,8 @@ public:
     static Rect lightPanelRect();
     static Rect lightSliderRect();
     static Rect displayPanelRect();
+    Rect displayPanelBounds() const;    // taller by one row on PDF with pen (Contrast row)
+    Rect pdfContrastRect(int i) const;  // PDF: 0 Off, 1 Light, 2 Medium, 3 Dark
     static Rect fontRowRect();  // "Font  Bookerly ›": opens the font pop-up
     static Rect sizeMinusRect();
     static Rect sizePlusRect();
@@ -129,6 +130,10 @@ private:
     bool syncing_ = false;
     bool landscape_ = false;  // the setting, read when the menus open and changed by the row
     bool colorOn_ = true;     // Display → Color, the same way
+    double uiScale_ = 1.0;    // Text & UI size scale for menu chrome (book page stays 1:1 native)
+    Point toMenu(Point p) const;
+    Rect toDev(Rect r) const;
+    void damageMenu(Nav&, Rect, Waveform) const;
     static int displayH();    // the Display panel's height: taller with the Color row
 };
 

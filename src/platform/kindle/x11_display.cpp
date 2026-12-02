@@ -334,11 +334,13 @@ public:
     // The window manager turns the screen for our window when the title's orientation field
     // changes (O:U upright, O:L landscape; spike 2026-11-07); ConfigureNotify then brings the size.
     void setOrientation(Orientation o) override {
-        if (!dpy_) return;
-        std::string title = title_;
-        title.back() = o == Orientation::Landscape ? 'L' : 'U';
-        XStoreName(dpy_, win_, title.c_str());
-        XFlush(dpy_);
+        orientation_ = o;
+        applyWindowTitle();
+    }
+    // Hides (PC:N) or shows (PC:T) the Kindle system top status bar via the window title.
+    void setFullscreen(bool on) override {
+        fullscreen_ = on;
+        applyWindowTitle();
     }
 
     void present(const Canvas& canvas, Rect r, Waveform w) override {
@@ -420,6 +422,8 @@ public:
     }
     bool setSystemInk(bool on) override {
         if (!wet_) return true;
+        wetInkWanted_ = on;
+        if (on) applyWindowTitle();  // WetInk needs PC:N (top window, no status bar) before entering Pen mode
         if (wetSuspended_) return !on;
         if (on && !wet_->connected()) {
             if (!wetReconnectPending_) return false;
@@ -436,8 +440,13 @@ public:
                 return false;
             }
         }
-        if (!on && !wet_->connected()) return true;
-        return wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
+        if (!on && !wet_->connected()) {
+            applyWindowTitle();
+            return true;
+        }
+        const bool ok = wet_->setMode(on ? WetInk::Mode::Pen : WetInk::Mode::Paused);
+        if (!on) applyWindowTitle();
+        return ok;
     }
 
     // Waits for input, a worker's wake or `timeout_ms` (-1: no limit; nothing is due).
@@ -971,6 +980,20 @@ private:
     int ppi_ = 0;
     std::unique_ptr<EvdevPen> pen_;
     std::string title_ = kWindowTitle;
+    Orientation orientation_ = Orientation::Portrait;
+    bool fullscreen_ = false;
+    bool wetInkWanted_ = false;
+    void applyWindowTitle() {
+        if (!dpy_) return;
+        const bool hideTopBar = fullscreen_ || (wet_ && wetInkWanted_);
+        std::string next = kWindowTitle;
+        if (hideTopBar) next.replace(next.find("PC:T"), 4, "PC:N");
+        next.back() = orientation_ == Orientation::Landscape ? 'L' : 'U';
+        if (next == title_) return;
+        title_ = std::move(next);
+        XStoreName(dpy_, win_, title_.c_str());
+        XFlush(dpy_);
+    }
     // Direct /dev/fb0 mapping for MTK hardware stylus mode (bypasses X11 round-trip during ink).
     void initDirectFb() {
         fbPtr_ = nullptr;

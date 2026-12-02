@@ -96,11 +96,65 @@ int displayRowY(int row) {
     const DisplayLayout dl = displayLayout();
     return H() - kPanelH - dl.totalH + dl.padTop + row * dl.step;
 }
+
+struct MenuScaleScope {
+    Metrics prev;
+    bool active = false;
+    explicit MenuScaleScope(double scale) : prev(metrics()), active(scale > 1.001) {
+        if (!active) return;
+        Metrics m = prev;
+        m.width = static_cast<int>(std::lround(prev.width / scale));
+        m.height = static_cast<int>(std::lround(prev.height / scale));
+        m.scale = prev.scale * scale;
+        setMetrics(m);
+    }
+    ~MenuScaleScope() {
+        if (active) setMetrics(prev);
+    }
+};
 }  // namespace
+
+Point ReaderMenus::toMenu(Point p) const {
+    if (uiScale_ <= 1.001) return p;
+    return {static_cast<int>(std::lround(p.x / uiScale_)), static_cast<int>(std::lround(p.y / uiScale_))};
+}
+
+Rect ReaderMenus::toDev(Rect r) const {
+    if (uiScale_ <= 1.001 || r.empty()) return r;
+    const int x0 = static_cast<int>(std::floor(r.x * uiScale_));
+    const int y0 = static_cast<int>(std::floor(r.y * uiScale_));
+    const int x1 = static_cast<int>(std::ceil((r.x + r.w) * uiScale_));
+    const int y1 = static_cast<int>(std::ceil((r.y + r.h) * uiScale_));
+    return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+}
+
+void ReaderMenus::damageMenu(Nav& nav, Rect r, Waveform w) const { nav.damage(toDev(r), w); }
+
+bool ReaderMenus::dragsFrom(Point at) const {
+    MenuScaleScope scope(uiScale_);
+    const Point p = toMenu(at);
+    return !picker_ && (sliderHitRect().contains(p) || (lightOpen_ && lightSliderRect().contains(p)));
+}
 
 bool ReaderMenus::colorRowShown() { return metrics().colorPanel; }
 int ReaderMenus::displayH() { return displayLayout().totalH; }
 Rect ReaderMenus::displayPanelRect() { return {0, H() - kPanelH - displayH(), W(), displayH()}; }
+Rect ReaderMenus::displayPanelBounds() const {
+    Rect d = displayPanelRect();
+    if (!showsTextOptions() && showsPenOptions()) {
+        const DisplayLayout dl = displayLayout();
+        const int extra = std::min(dl.step, std::max(0, d.y - kTopH));
+        d.y -= extra;
+        d.h += extra;
+    }
+    return d;
+}
+Rect ReaderMenus::pdfContrastRect(int i) const {
+    const DisplayLayout dl = displayLayout();
+    const int w = (W() - 2 * kMargin - 240) / 4;
+    const int y = showsPenOptions() ? (displayPanelBounds().y + dl.padTop) : displayRowY(3);
+    return {kMargin + 240 + i * w, y, w - 12, dl.rowH};
+}
 Rect ReaderMenus::fontRowRect() { return {kMargin, displayRowY(0), W() - 2 * kMargin, displayLayout().rowH}; }
 Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, displayRowY(1), 160, displayLayout().rowH}; }
 Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, displayRowY(1), 160, displayLayout().rowH}; }
@@ -257,21 +311,26 @@ Rect ReaderMenus::fontPickerNextRect() {
 }
 
 void ReaderMenus::onPickerTap(Point p, Nav& nav) {
-    const Rect box = fontPickerRect();
-    pickerPage();
-    if (fontPickerPrevRect().contains(p) || fontPickerNextRect().contains(p)) {
-        picker_ = *picker_ + (fontPickerNextRect().contains(p) ? 1 : -1);
-        nav.damage(box, Waveform::Ui);
-        return;
-    }
     std::string chosen;
-    for (const auto& [font, r] : fontPickerRows())
-        if (r.contains(p)) chosen = font;
-    if (chosen.empty() && shownPickerRect().contains(p)) return;  // its title, padding or page number: a near miss
-    picker_.reset();
-    nav.damage(box, Waveform::Quality);  // the page under it, without ghosts
-    nav.damage(displayPanelRect(), Waveform::Ui);
-    if (chosen.empty() || chosen == reader_.layout().font) return;
+    bool apply = false;
+    {
+        MenuScaleScope scope(uiScale_);
+        const Rect box = fontPickerRect();
+        pickerPage();
+        if (fontPickerPrevRect().contains(p) || fontPickerNextRect().contains(p)) {
+            picker_ = *picker_ + (fontPickerNextRect().contains(p) ? 1 : -1);
+            damageMenu(nav, box, Waveform::Ui);
+            return;
+        }
+        for (const auto& [font, r] : fontPickerRows())
+            if (r.contains(p)) chosen = font;
+        if (chosen.empty() && shownPickerRect().contains(p)) return;  // its title, padding or page number: a near miss
+        picker_.reset();
+        damageMenu(nav, box, Waveform::Quality);  // the page under it, without ghosts
+        damageMenu(nav, displayPanelBounds(), Waveform::Ui);
+        apply = !chosen.empty() && chosen != reader_.layout().font;
+    }
+    if (!apply) return;
     Layout l = reader_.layout();
     l.font = chosen;
     reader_.applyLayout(l, nav);
@@ -311,84 +370,125 @@ void ReaderMenus::drawPicker(cairo_t* cr) {
 }
 
 bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
-    if (!displayPanelRect().contains(p)) return false;
     Layout l = reader_.layout();
-    if (showsTextOptions()) {
-        if (fontRowRect().contains(p)) {
-            const auto& f = fonts();
-            const auto pages = pickerPages();
-            picker_ = 0;  // the page with the current font
-            for (size_t i = 0; i < pages.size(); ++i)
-                for (size_t k = pages[i].from; k < pages[i].to; ++k)
-                    if (f[k] == l.font) picker_ = i;
-            nav.damage(fontPickerRect(), Waveform::Ui);
-            return true;
+    bool applyLayout = false;
+    bool toggleTwoCols = false;
+    std::optional<bool> setColor;
+    std::optional<bool> setLandscape;
+    std::optional<bool> setPenWrites;
+    std::optional<int> setPenWidth;
+    std::optional<bool> setPenBtn;
+    std::optional<int> setContrast;
+    Rect panelDev;
+    {
+        MenuScaleScope scope(uiScale_);
+        const Rect panel = displayPanelBounds();
+        if (!panel.contains(p)) return false;
+        panelDev = toDev(panel);
+        if (showsTextOptions()) {
+            if (fontRowRect().contains(p)) {
+                const auto& f = fonts();
+                const auto pages = pickerPages();
+                picker_ = 0;  // the page with the current font
+                for (size_t i = 0; i < pages.size(); ++i)
+                    for (size_t k = pages[i].from; k < pages[i].to; ++k)
+                        if (f[k] == l.font) picker_ = i;
+                damageMenu(nav, fontPickerRect(), Waveform::Ui);
+                return true;
+            }
+            if (sizeMinusRect().contains(p)) {
+                l.sizePt = std::max(kMinSize, l.sizePt - kSizeStep);
+                applyLayout = true;
+            }
+            if (sizePlusRect().contains(p)) {
+                l.sizePt = std::min(kMaxSize, l.sizePt + kSizeStep);
+                applyLayout = true;
+            }
+            for (int i = 0; i < 3; ++i)
+                if (spacingRect(i).contains(p)) {
+                    l.lineSpacingPct = kSpacings[i];
+                    applyLayout = true;
+                }
+            for (int i = 0; i < 4; ++i)
+                if (marginRect(i).contains(p)) {
+                    l.marginLevel = i;
+                    applyLayout = true;
+                }
+        } else {
+            for (int i = 0; i < 3; ++i)
+                if (pdfViewRect(i).contains(p)) {
+                    l.trimMargins = i == 1;
+                    l.columnView = i == 2;
+                    applyLayout = true;
+                }
+            for (int i = 0; i < 4; ++i)
+                if (pdfContrastRect(i).contains(p)) setContrast = i;
         }
-        if (sizeMinusRect().contains(p)) l.sizePt = std::max(kMinSize, l.sizePt - kSizeStep);
-        if (sizePlusRect().contains(p)) l.sizePt = std::min(kMaxSize, l.sizePt + kSizeStep);
-        for (int i = 0; i < 3; ++i)
-            if (spacingRect(i).contains(p)) l.lineSpacingPct = kSpacings[i];
-    }
-    if (showsPenOptions()) {
+        if (showsPenOptions()) {
+            for (int i = 0; i < 2; ++i)
+                if (penRect(i).contains(p)) setPenWrites = (i == 0);
+            for (int i = 0; i < 3; ++i)
+                if (penWidthRect(i).contains(p)) setPenWidth = i;
+            for (int i = 0; i < 2; ++i)
+                if (penButtonRect(i).contains(p)) setPenBtn = (i == 1);
+        }
+        if (reader_.landscape() && showsTextOptions() && orientationRect(2).contains(p)) toggleTwoCols = true;
         for (int i = 0; i < 2; ++i)
-            if (penRect(i).contains(p)) {
-                reader_.setPenWrites(i == 0, nav);
-                nav.damage(displayPanelRect(), Waveform::Ui);
-                return true;
-            }
-        for (int i = 0; i < 3; ++i)
-            if (penWidthRect(i).contains(p)) {
-                reader_.setPenWidth(i, nav);
-                nav.damage(displayPanelRect(), Waveform::Ui);
-                return true;
-            }
+            if (colorRect(i).contains(p)) setColor = (i == 0);
         for (int i = 0; i < 2; ++i)
-            if (penButtonRect(i).contains(p)) {
-                reader_.setPenButtonHighlights(i == 1, nav);
-                nav.damage(displayPanelRect(), Waveform::Ui);
-                return true;
-            }
+            if (orientationRect(i).contains(p)) setLandscape = (i == 1);
     }
-    if (reader_.landscape() && showsTextOptions() && orientationRect(2).contains(p)) {
-        reader_.setTwoColumns(!reader_.twoColumns(), nav);
-        nav.damage(displayPanelRect(), Waveform::Ui);
+    if (setPenWrites) {
+        reader_.setPenWrites(*setPenWrites, nav);
+        nav.damage(panelDev, Waveform::Ui);
         return true;
     }
-    for (int i = 0; i < 2; ++i)
-        if (colorRect(i).contains(p)) {
-            AppSettings s = loadSettings(nav.library(), nav.device());
-            s.colorScreen = colorOn_ = i == 0;
-            saveSettings(nav.library(), nav.device(), s);
-            nav.damage(displayPanelRect(), Waveform::Ui);
-            nav.setColorScreen(colorOn_);  // the app shows everything again
-            return true;
-        }
-    for (int i = 0; i < 2; ++i)
-        if (orientationRect(i).contains(p)) {
-            AppSettings s = loadSettings(nav.library(), nav.device());
-            s.landscapeReading = landscape_ = i == 1;
-            saveSettings(nav.library(), nav.device(), s);
-            nav.damage(displayPanelRect(), Waveform::Ui);
-            nav.orientationChanged();  // the app turns the screen (a Resize follows)
-            return true;
-        }
-    if (showsTextOptions()) {
-        for (int i = 0; i < 4; ++i)
-            if (marginRect(i).contains(p)) l.marginLevel = i;
-    } else {
-        for (int i = 0; i < 3; ++i)
-            if (pdfViewRect(i).contains(p)) {
-                l.trimMargins = i == 1;
-                l.columnView = i == 2;
-            }
+    if (setPenWidth) {
+        reader_.setPenWidth(*setPenWidth, nav);
+        nav.damage(panelDev, Waveform::Ui);
+        return true;
     }
-    reader_.applyLayout(l, nav);
-    nav.damage(displayPanelRect(), Waveform::Ui);
+    if (setPenBtn) {
+        reader_.setPenButtonHighlights(*setPenBtn, nav);
+        nav.damage(panelDev, Waveform::Ui);
+        return true;
+    }
+    if (setContrast) {
+        AppSettings s = loadSettings(nav.library(), nav.device());
+        s.pdfContrast = l.pdfContrast = *setContrast;
+        saveSettings(nav.library(), nav.device(), s);
+        reader_.applyLayout(l, nav);
+        nav.damage(panelDev, Waveform::Ui);
+        return true;
+    }
+    if (toggleTwoCols) {
+        reader_.setTwoColumns(!reader_.twoColumns(), nav);
+        nav.damage(panelDev, Waveform::Ui);
+        return true;
+    }
+    if (setColor) {
+        AppSettings s = loadSettings(nav.library(), nav.device());
+        s.colorScreen = colorOn_ = *setColor;
+        saveSettings(nav.library(), nav.device(), s);
+        nav.damage(panelDev, Waveform::Ui);
+        nav.setColorScreen(colorOn_);  // the app shows everything again
+        return true;
+    }
+    if (setLandscape) {
+        AppSettings s = loadSettings(nav.library(), nav.device());
+        s.landscapeReading = landscape_ = *setLandscape;
+        saveSettings(nav.library(), nav.device(), s);
+        nav.damage(panelDev, Waveform::Ui);
+        nav.orientationChanged();  // the app turns the screen (a Resize follows)
+        return true;
+    }
+    if (applyLayout) reader_.applyLayout(l, nav);
+    nav.damage(panelDev, Waveform::Ui);
     return true;
 }
 
 void ReaderMenus::drawDisplay(cairo_t* cr) {
-    const Rect d = displayPanelRect();
+    const Rect d = displayPanelBounds();
     fillRect(cr, d, 255);
     hRule(cr, d.y, 0, W(), 190);
     const Layout l = reader_.layout();
@@ -396,9 +496,9 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
     if (showsTextOptions()) {
         const Rect fr = fontRowRect();
         centredText(cr, "Font", label, {kMargin, fr.y, 220, fr.h}, Align::Left);
-        gray(cr, 170);
+        gray(cr, 45);
         roundedRect(cr, fr.x + 240 + 1.5, fr.y + 1.5, fr.w - 240 - 3, fr.h - 3, 14);
-        cairo_set_line_width(cr, 3);
+        cairo_set_line_width(cr, 3.5);
         cairo_stroke(cr);
         centredText(cr, l.font, {l.font.c_str(), 8.5, 400}, {fr.x + 270, fr.y, fr.w - 240 - 120, fr.h}, Align::Left);
         centredText(cr, "›", {kSans, 14, 400}, {fr.x + fr.w - 80, fr.y, 60, fr.h});
@@ -420,12 +520,16 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
         const int view = l.columnView ? 2 : l.trimMargins ? 1 : 0;
         const char* names[] = {"Page", "Trim", "Columns"};
         for (int i = 0; i < 3; ++i) drawButton(cr, pdfViewRect(i), names[i], view == i);
+        static const char* contrasts[] = {"Off", "Light", "Medium", "Dark"};
+        const Rect c0 = pdfContrastRect(0);
+        centredText(cr, "Contrast", label, {kMargin, c0.y, 220, c0.h}, Align::Left);
+        for (int i = 0; i < 4; ++i) drawButton(cr, pdfContrastRect(i), contrasts[i], l.pdfContrast == i);
     }
     if (showsPenOptions()) {  // PDF: in the row EPUB uses for spacing
         centredText(cr, "Pen", label, {kMargin, penRect(0).y, 220, penRect(0).h}, Align::Left);
         for (int i = 0; i < 2; ++i) drawButton(cr, penRect(i), i ? "Tap" : "Write", reader_.penWrites() == (i == 0));
         static const char* widths[] = {"Thin", "Medium", "Thick"};
-        centredText(cr, "Thickness", label, {kMargin, penWidthRect(0).y, 220, penWidthRect(0).h}, Align::Left);
+        centredText(cr, "Pen width", label, {kMargin, penWidthRect(0).y, 220, penWidthRect(0).h}, Align::Left);
         for (int i = 0; i < 3; ++i) drawButton(cr, penWidthRect(i), widths[i], reader_.penWidth() == i);
         centredText(cr, "Side button", label, {kMargin, penButtonRect(0).y, 220, penButtonRect(0).h}, Align::Left);
         for (int i = 0; i < 2; ++i)
@@ -444,16 +548,19 @@ void ReaderMenus::open(Nav& nav) {
     const AppSettings settings = loadSettings(nav.library(), nav.device());
     landscape_ = settings.landscapeReading;
     colorOn_ = settings.colorScreen;
+    uiScale_ = nav.uiScale();
     notes_ = nav.library().annotationsFor(reader_.row().attachmentKey).size();
-    nav.damage(topBarRect(), Waveform::Ui);
-    nav.damage(panelRect(), Waveform::Ui);
+    MenuScaleScope scope(uiScale_);
+    damageMenu(nav, topBarRect(), Waveform::Ui);
+    damageMenu(nav, panelRect(), Waveform::Ui);
 }
 
 void ReaderMenus::close(Nav& nav) {
-    nav.damage(topBarRect(), Waveform::Quality);
-    nav.damage(panelRect(), Waveform::Quality);
-    if (lightOpen_) nav.damage(lightPanelRect(), Waveform::Quality);
-    if (displayOpen_) nav.damage(displayPanelRect(), Waveform::Quality);
+    MenuScaleScope scope(uiScale_);
+    damageMenu(nav, topBarRect(), Waveform::Quality);
+    damageMenu(nav, panelRect(), Waveform::Quality);
+    if (lightOpen_) damageMenu(nav, lightPanelRect(), Waveform::Quality);
+    if (displayOpen_) damageMenu(nav, displayPanelBounds(), Waveform::Quality);
 }
 
 void ReaderMenus::onPage(Nav& nav) {
@@ -468,8 +575,9 @@ void ReaderMenus::onSyncEvent(const SyncEvent& e, Nav& nav) {
     if (syncing_ && e.error) nav.toast(e.error->message);  // asked for: said why it didn't happen
     syncing_ = false;
     notes_ = nav.library().annotationsFor(reader_.row().attachmentKey).size();
-    nav.damage(topBarRect(), Waveform::Ui);
-    nav.damage(panelRect(), Waveform::Ui);
+    MenuScaleScope scope(uiScale_);
+    damageMenu(nav, topBarRect(), Waveform::Ui);
+    damageMenu(nav, panelRect(), Waveform::Ui);
 }
 
 int ReaderMenus::sliderPage(int x) const {
@@ -482,7 +590,7 @@ void ReaderMenus::setLight(int x, Nav& nav) {
     const Rect s = lightSliderRect();
     light_ = static_cast<int>(std::lround(std::clamp(static_cast<double>(x - s.x) / s.w, 0.0, 1.0) * kMaxLight));
     if (lipc_) lipc_->set("com.lab126.powerd", "flIntensity", std::to_string(light_));
-    nav.damage(lightPanelRect(), Waveform::Ui);
+    damageMenu(nav, lightPanelRect(), Waveform::Ui);
 }
 
 void ReaderMenus::openContents(Nav& nav) {
@@ -514,9 +622,10 @@ std::string ReaderMenus::pageLabel() const {
 
 void ReaderMenus::showDrag(Nav& nav) {
     // Only what moves, fast: the knob along the track (and its old place), and the page label.
+    MenuScaleScope scope(uiScale_);
     const Rect s = sliderRect();
-    nav.damage({s.x - 24, s.y, s.w + 48, s.h}, Waveform::Fast);
-    nav.damage(pageLabelRect(), Waveform::Fast);
+    damageMenu(nav, {s.x - 24, s.y, s.w + 48, s.h}, Waveform::Fast);
+    damageMenu(nav, pageLabelRect(), Waveform::Fast);
     dragShownMs_ = nav.nowMs();
     dragBehind_ = false;
 }
@@ -527,9 +636,13 @@ void ReaderMenus::onTick(Nav& nav) {
     nav.wakeAt(dragShownMs_ + kDragFrameMs);
 }
 
-void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
+void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
+    Gesture g = raw;
+    g.pos = toMenu(raw.pos);
+    g.start = toMenu(raw.start);
     if (g.type == GestureType::DragStart) {  // the app drags at once from the slider (dragsFrom)
         if (picker_) return;
+        MenuScaleScope scope(uiScale_);
         if (lightOpen_ && lightSliderRect().contains(g.start)) {
             lightDragging_ = true;
             setLight(g.pos.x, nav);
@@ -540,6 +653,7 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         return showDrag(nav);
     }
     if (g.type == GestureType::DragMove) {
+        MenuScaleScope scope(uiScale_);
         if (lightDragging_) {
             const int prev = light_;
             const Rect s = lightSliderRect();
@@ -557,91 +671,123 @@ void ReaderMenus::onGesture(const Gesture& g, Nav& nav) {
         return;
     }
     if (g.type == GestureType::DragEnd) {
-        if (lightDragging_) {
-            lightDragging_ = false;
-            setLight(g.pos.x, nav);
-            return;
+        int turnPage = -1;
+        {
+            MenuScaleScope scope(uiScale_);
+            if (lightDragging_) {
+                lightDragging_ = false;
+                setLight(g.pos.x, nav);
+                return;
+            }
+            if (!dragPage_) return;
+            turnPage = sliderPage(g.pos.x);
+            dragPage_.reset();
+            dragBehind_ = false;
+            const Rect s = sliderRect();
+            damageMenu(nav, {s.x - 24, s.y, s.w + 48, s.h}, Waveform::Ui);  // the grays back after the fast drag
+            damageMenu(nav, pageLabelRect(), Waveform::Ui);
         }
-        if (!dragPage_) return;
-        const int page = sliderPage(g.pos.x);
-        dragPage_.reset();
-        dragBehind_ = false;
-        const Rect s = sliderRect();
-        nav.damage({s.x - 24, s.y, s.w + 48, s.h}, Waveform::Ui);  // the grays back after the fast drag
-        nav.damage(pageLabelRect(), Waveform::Ui);
-        reader_.turnTo(page / reader_.viewsPerPage() * reader_.viewsPerPage());  // the page, only now
+        reader_.turnTo(turnPage / reader_.viewsPerPage() * reader_.viewsPerPage());  // the page, only now
         return;
     }
     if (g.type != GestureType::Tap) return;
     if (picker_) return onPickerTap(g.pos, nav);  // over everything: a tap outside only closes it
     if (displayOpen_ && onDisplayTap(g.pos, nav)) return;
-    if (backRect().contains(g.pos)) {
-        reader_.flushInk(nav);  // handwriting becomes annotations first, so the sync sends them
-        if (reader_.preview()) {
-            reader_.requestPreviewClose(nav);
+
+    enum class Action { None, Back, Search, Sync, Contents, Zoom, MarkArea, AddNote, Notes, SavePreview, SliderTurn, Close };
+    Action act = Action::None;
+    int turnPage = 0;
+    {
+        MenuScaleScope scope(uiScale_);
+        const auto frames = [&] { damageMenu(nav, cell(2).united(cell(3)), Waveform::Ui); };
+        if (backRect().contains(g.pos)) act = Action::Back;
+        else if (searchRect().contains(g.pos)) act = Action::Search;
+        else if (!reader_.preview() && syncIconRect().contains(g.pos)) {
+            syncing_ = true;
+            damageMenu(nav, topBarRect(), Waveform::Ui);
+            act = Action::Sync;
+        } else if (contentsIconRect().contains(g.pos) || cell(0).contains(g.pos)) act = Action::Contents;
+        else if (cell(4).contains(g.pos)) act = Action::Zoom;
+        else if (cell(5).contains(g.pos)) act = Action::MarkArea;
+        else if (cell(6).contains(g.pos)) act = Action::AddNote;
+        else if (cell(1).contains(g.pos)) act = Action::Notes;
+        else if (cell(2).contains(g.pos)) {
+            displayOpen_ = !displayOpen_;
+            if (lightOpen_) damageMenu(nav, lightPanelRect(), Waveform::Quality);
+            lightOpen_ = false;
+            damageMenu(nav, displayPanelBounds(), displayOpen_ ? Waveform::Ui : Waveform::Quality);
+            frames();
             return;
+        } else if (cell(3).contains(g.pos)) {
+            lightOpen_ = !lightOpen_;
+            if (displayOpen_) damageMenu(nav, displayPanelBounds(), Waveform::Quality);
+            displayOpen_ = false;
+            if (lightOpen_ && lipc_) {
+                const std::string v = lipc_->get("com.lab126.powerd", "flIntensity");
+                light_ = v.empty() ? -1 : std::atoi(v.c_str());
+            }
+            damageMenu(nav, lightPanelRect(), lightOpen_ ? Waveform::Ui : Waveform::Quality);
+            frames();
+            return;
+        } else if (cell(7).contains(g.pos)) act = Action::SavePreview;
+        else if (lightOpen_ && lightPanelRect().contains(g.pos)) {
+            setLight(g.pos.x, nav);
+            return;
+        } else if (sliderHitRect().contains(g.pos)) {
+            turnPage = sliderPage(g.pos.x);
+            act = Action::SliderTurn;
+        } else if (!topBarRect().contains(g.pos) && !panelRect().contains(g.pos) &&
+                   !(displayOpen_ && displayPanelBounds().contains(g.pos))) {
+            act = Action::Close;
         }
-        if (loadSettings(nav.library(), nav.device()).syncIntervalMinutes == 0) nav.sync().pushSoon();  // Sync every Off: only the changes
-        else nav.sync().syncNow();
-        nav.pop();
-        return;
     }
-    if (searchRect().contains(g.pos)) {
-        nav.push(std::make_unique<BookSearchScreen>(reader_));
-        return;
+    switch (act) {
+        case Action::None: return;
+        case Action::Back:
+            reader_.flushInk(nav);  // handwriting becomes annotations first, so the sync sends them
+            if (reader_.preview()) {
+                reader_.requestPreviewClose(nav);
+                return;
+            }
+            if (loadSettings(nav.library(), nav.device()).syncIntervalMinutes == 0) nav.sync().pushSoon();
+            else nav.sync().syncNow();
+            nav.pop();
+            return;
+        case Action::Search:
+            nav.push(std::make_unique<BookSearchScreen>(reader_));
+            return;
+        case Action::Sync:
+            nav.sync().openBook(reader_.row().key, reader_.row().attachmentKey);
+            return;
+        case Action::Contents: return openContents(nav);
+        case Action::Zoom:
+            if (reader_.isZoomed()) {
+                ReaderScreen& r = reader_;  // closeMenus destroys this ReaderMenus
+                r.closeMenus(nav);
+                r.resetZoom(nav);
+                return;
+            }
+            return reader_.zoomArea(nav);  // closes us
+        case Action::MarkArea: return reader_.markArea(nav);  // closes us
+        case Action::AddNote: return reader_.addNote(nav);    // closes us
+        case Action::Notes: return openNotes(nav);
+        case Action::SavePreview:
+            reader_.savePreviewAndClose(nav);
+            return;
+        case Action::SliderTurn:
+            reader_.turnTo(turnPage / reader_.viewsPerPage() * reader_.viewsPerPage());  // a page's start
+            return;
+        case Action::Close:
+            reader_.closeMenus(nav);
+            return;
     }
-    if (!reader_.preview() && syncIconRect().contains(g.pos)) {
-        syncing_ = true;
-        nav.sync().openBook(reader_.row().key, reader_.row().attachmentKey);
-        nav.damage(topBarRect(), Waveform::Ui);
-        return;
-    }
-    if (contentsIconRect().contains(g.pos) || cell(0).contains(g.pos)) return openContents(nav);
-    if (cell(4).contains(g.pos)) return reader_.zoomArea(nav);  // closes us
-    if (cell(5).contains(g.pos)) return reader_.markArea(nav);  // closes us
-    if (cell(6).contains(g.pos)) return reader_.addNote(nav);   // closes us
-    if (cell(1).contains(g.pos)) return openNotes(nav);
-    // Opening or closing Display or Light moves the frame between their cells: both are redrawn
-    // with the panel, or the frame would show only at the next repaint of the row (a Sync tap).
-    const auto frames = [&] { nav.damage(cell(2).united(cell(3)), Waveform::Ui); };
-    if (cell(2).contains(g.pos)) {
-        displayOpen_ = !displayOpen_;
-        if (lightOpen_) nav.damage(lightPanelRect(), Waveform::Quality);
-        lightOpen_ = false;
-        nav.damage(displayPanelRect(), displayOpen_ ? Waveform::Ui : Waveform::Quality);
-        frames();
-        return;
-    }
-    if (cell(3).contains(g.pos)) {
-        lightOpen_ = !lightOpen_;
-        if (displayOpen_) nav.damage(displayPanelRect(), Waveform::Quality);
-        displayOpen_ = false;
-        if (lightOpen_ && lipc_) {
-            const std::string v = lipc_->get("com.lab126.powerd", "flIntensity");
-            light_ = v.empty() ? -1 : std::atoi(v.c_str());
-        }
-        nav.damage(lightPanelRect(), lightOpen_ ? Waveform::Ui : Waveform::Quality);
-        frames();
-        return;
-    }
-    if (cell(7).contains(g.pos)) {
-        reader_.savePreviewAndClose(nav);
-        return;
-    }
-    if (lightOpen_ && lightPanelRect().contains(g.pos)) {
-        setLight(g.pos.x, nav);
-        return;
-    }
-    if (sliderHitRect().contains(g.pos)) {
-        reader_.turnTo(sliderPage(g.pos.x) / reader_.viewsPerPage() * reader_.viewsPerPage());  // a page's start
-        return;
-    }
-    if (!topBarRect().contains(g.pos) && !panelRect().contains(g.pos) && !(displayOpen_ && displayPanelRect().contains(g.pos)))
-        reader_.closeMenus(nav);
 }
 
 void ReaderMenus::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
+    cairo_save(cr);
+    if (uiScale_ > 1.001) cairo_scale(cr, uiScale_, uiScale_);
+    MenuScaleScope scope(uiScale_);
     // Top bar.
     const Rect top = topBarRect();
     fillRect(cr, top, 255);
@@ -720,6 +866,7 @@ void ReaderMenus::draw(Canvas& canvas) {
         const int i = kinds[static_cast<size_t>(slot)];
         std::string label = kButtons[i];
         if (i == 1) label = notesLabel();
+        if (i == 4 && reader_.isZoomed()) label = "Full page";
         if (i == 7 && !reader_.previewAnnotations().empty())
             label = "Save (" + std::to_string(reader_.previewAnnotations().size()) + ")";
         const Rect r = buttonRect(slot, n);
@@ -733,6 +880,7 @@ void ReaderMenus::draw(Canvas& canvas) {
         centredText(cr, label, labelStyle(label, r.w - 8), {r.x + 4, r.y + 84, r.w - 8, 40});
     }
     if (picker_) drawPicker(cr);
+    cairo_restore(cr);
 }
 
 TextStyle ReaderMenus::labelStyle(const std::string& label, int room) {

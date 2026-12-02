@@ -378,7 +378,159 @@ TEST_CASE("reader menus: Zoom area lets user drag a box, pan in 4 directions, an
     reader->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Down}, nav);
     CHECK(reader->layout().zoomY0 < afterUpY0);
 
-    // Tap "‹ Back to full page" pill -> exits zoom cleanly.
-    reader->onGesture(tapAt(ReaderScreen::zoomResetRect().center()), nav);
+    // Tap "‹ Back to full page" pill (including padded hit area just outside the visual pill) -> exits zoom cleanly.
+    const Rect zr = ReaderScreen::zoomResetRect();
+    const Rect hit = ReaderScreen::zoomResetHitRect();
+    CHECK(hit.h > zr.h);
+    reader->onGesture(tapAt({zr.x + zr.w / 2, zr.y + zr.h + 10}), nav);
     CHECK_FALSE(reader->isZoomed());
+    for (int i = 0; i < 40; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    CHECK(reader->page() == 0);
+
+    // Zoom in again, open menus, and verify the bottom-bar Zoom button exits zoom ("Full page").
+    reader->zoomArea(nav);
+    reader->onGesture(Gesture{GestureType::DragStart, from, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragMove, to, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragEnd, to, from}, nav);
+    REQUIRE(reader->isZoomed());
+    for (int i = 0; i < 40; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    // Pen tap on the zoom reset pill acts as a tap (not ink) even when pen writes on PDFs.
+    CHECK_FALSE(reader->onPen(PenEvent{PenEvent::Type::Down, zr.center(), 100}, nav));
+    // Menus bottom-bar Zoom cell also exits zoom cleanly.
+    reader->onGesture(tapAt({600, 700}), nav);
+    REQUIRE(reader->menusOpen());
+    reader->onGesture(tapAt(ReaderMenus::zoomAreaRect().center()), nav);
+    CHECK_FALSE(reader->menusOpen());
+    CHECK_FALSE(reader->isZoomed());
+}
+
+TEST_CASE("reader fullscreen: hides system top bar while reading and shows it when menus open") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord item;
+    item.key = "FS000001";
+    item.itemType = "journalArticle";
+    item.title = "Fullscreen Paper";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "FSATT001";
+    att.parentKey = "FS000001";
+    att.contentType = "application/pdf";
+    att.filename = "paper.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    auto row = lib.rowFor("FS000001");
+    REQUIRE(row);
+
+    FakeNav nav(lib);
+    nav.device().set("fullscreenReading", "1");
+
+    auto reader = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 3;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+
+    // Fullscreen active while reading (no menus).
+    CHECK(reader->wantsFullscreen());
+
+    // Tapping center opens Reader Menus -> system top bar should appear (wantsFullscreen == false).
+    reader->onGesture(tapAt({600, 700}), nav);
+    REQUIRE(reader->menusOpen());
+    CHECK_FALSE(reader->wantsFullscreen());
+
+    // Closing menus hides the system top bar again (wantsFullscreen == true).
+    reader->onGesture(tapAt({600, 700}), nav);
+    CHECK_FALSE(reader->menusOpen());
+    CHECK(reader->wantsFullscreen());
+}
+
+TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with UI scale") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord item;
+    item.key = "DC000001";
+    item.itemType = "journalArticle";
+    item.title = "Contrast Paper";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "DCATT001";
+    att.parentKey = "DC000001";
+    att.contentType = "application/pdf";
+    att.filename = "paper.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    auto row = lib.rowFor("DC000001");
+    REQUIRE(row);
+
+    FakeNav nav(lib);
+    nav.scale = 1.2;
+    auto reader = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 3;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+    const int nativeW = reader->layout().width;
+
+    // Open menus -> menus capture nav.uiScale() == 1.2 while the PDF stays native width.
+    reader->onGesture(tapAt({600, 700}), nav);
+    REQUIRE(reader->menusOpen());
+    CHECK(reader->menus()->uiScale() == doctest::Approx(1.2));
+
+    // Compute scaled device-pixel position of Display cell and tap it.
+    const Metrics prev = metrics();
+    Metrics scaled = prev;
+    scaled.width = static_cast<int>(std::lround(prev.width / 1.2));
+    scaled.height = static_cast<int>(std::lround(prev.height / 1.2));
+    setMetrics(scaled);
+    const Point dispCellMenu = reader->menus()->cell(2).center();
+    const Point darkContrastMenu = reader->menus()->pdfContrastRect(3).center();
+    setMetrics(prev);
+
+    const Point dispCellDev{static_cast<int>(std::lround(dispCellMenu.x * 1.2)),
+                            static_cast<int>(std::lround(dispCellMenu.y * 1.2))};
+    reader->onGesture(tapAt(dispCellDev), nav);
+    REQUIRE(reader->menus()->displayOpen());
+
+    const Point darkContrastDev{static_cast<int>(std::lround(darkContrastMenu.x * 1.2)),
+                                static_cast<int>(std::lround(darkContrastMenu.y * 1.2))};
+    reader->onGesture(tapAt(darkContrastDev), nav);
+    CHECK(reader->layout().pdfContrast == 3);
+    CHECK(nav.device().get("pdfContrast").value_or("") == "3");
+    // Reader layout width must remain 1:1 native (never shrunk by menu scale).
+    CHECK(reader->layout().width == nativeW);
+
+    // Drawing scaled menus completes cleanly and restores native metrics.
+    Canvas c(prev.width, prev.height);
+    reader->draw(c);
+    CHECK(metrics().width == prev.width);
+    CHECK(metrics().height == prev.height);
 }

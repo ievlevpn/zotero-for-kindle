@@ -313,12 +313,12 @@ void drawChips(cairo_t* cr, Rect area, const std::vector<std::string>& labels, i
     for (size_t i = 0; i < rects.size(); ++i) {
         const Rect r = rects[i];
         const bool on = static_cast<int>(i) == active;
-        gray(cr, on ? kInk : 170);
+        gray(cr, on ? kInk : 70);
         roundedRect(cr, r.x + 1.5, r.y + 1.5, r.w - 3, r.h - 3, r.h / 2.0);
         if (on) {
             cairo_fill(cr);
         } else {
-            cairo_set_line_width(cr, 3);
+            cairo_set_line_width(cr, 3.5);
             cairo_stroke(cr);
         }
         TextStyle st = kChipStyle;
@@ -340,28 +340,28 @@ void drawToggle(cairo_t* cr, Rect r, bool on) {
     fillRect(cr, r, 255);
     const double h = std::min(r.h, 64), w = std::min(r.w, 112);
     const double x = r.x + r.w - w, y = r.y + (r.h - h) / 2;
-    gray(cr, on ? kInk : 170);
+    gray(cr, on ? kInk : 65);
     roundedRect(cr, x, y, w, h, h / 2);
     if (on) {
         cairo_fill(cr);
     } else {
-        cairo_set_line_width(cr, 3);
+        cairo_set_line_width(cr, 3.5);
         cairo_stroke(cr);
     }
     const double knob = h - 14;
-    gray(cr, on ? 255 : 170);
+    gray(cr, on ? 255 : 85);
     cairo_arc(cr, on ? x + w - 7 - knob / 2 : x + 7 + knob / 2, y + h / 2, knob / 2, 0, 6.2832);
     cairo_fill(cr);
 }
 
 void drawButton(cairo_t* cr, Rect r, const std::string& label, bool primary) {
     fillRect(cr, r, 255);
-    gray(cr, primary ? kInk : 120);
+    gray(cr, primary ? kInk : 45);
     roundedRect(cr, r.x + 1.5, r.y + 1.5, r.w - 3, r.h - 3, 14);
     if (primary) {
         cairo_fill(cr);
     } else {
-        cairo_set_line_width(cr, 3);
+        cairo_set_line_width(cr, 3.5);
         cairo_stroke(cr);
     }
     centredText(cr, label, {kSans, 8.5, 700, false, static_cast<uint8_t>(primary ? 255 : kInk)}, r);
@@ -379,11 +379,11 @@ void drawJumpIndicator(cairo_t* cr, Rect r, int page, int pages) {
     const std::string label = std::to_string(page + 1) + " / " + std::to_string(pages) + "  \u203A";
     const int w = 240, h = r.h - 12;
     const Rect pill{r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h};
-    gray(cr, 170);
-    cairo_set_line_width(cr, 2);
+    gray(cr, 80);
+    cairo_set_line_width(cr, 2.5);
     roundedRect(cr, pill.x + 1, pill.y + 1, pill.w - 2, pill.h - 2, pill.h / 2.0);
     cairo_stroke(cr);
-    centredText(cr, label, {kSans, 6.5, 400, false, kSecondary}, pill);
+    centredText(cr, label, {kSans, 6.5, 500, false, kInk}, pill);
 }
 
 void drawSectionHeading(cairo_t* cr, Rect r, const std::string& label) {

@@ -438,6 +438,13 @@ TEST_CASE("settings: Display tab switches UI scale and PDF contrast and saves th
     sp->onGesture(tapAt(sp->pdfContrastRect(3).center()), app);
     CHECK(loadSettings(lib, dev).pdfContrast == 3);
 
+    // Toggle Fullscreen reading on and back off.
+    CHECK_FALSE(loadSettings(lib, dev).fullscreenReading);
+    sp->onGesture(tapAt(sp->fullscreenToggleRect().center()), app);
+    CHECK(loadSettings(lib, dev).fullscreenReading);
+    sp->onGesture(tapAt(sp->fullscreenToggleRect().center()), app);
+    CHECK_FALSE(loadSettings(lib, dev).fullscreenReading);
+
     // A screen declaring usesNativeScale() (like ReaderScreen) always receives 1:1 native metrics.
     struct NativeScreen final : Screen {
         int seenW = 0, seenH = 0;

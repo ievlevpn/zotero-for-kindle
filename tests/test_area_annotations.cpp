@@ -141,6 +141,7 @@ TEST_CASE("area: a long press where there's no text, then a drag, draws a rectan
     CHECK_FALSE(rig.reader->selection());
     CHECK(*rig.reader->drawnArea() == Rect{300, 800, 200, 150});
     rig.nav.damages.clear();
+    rig.nav.now += ReaderScreen::kAreaFrameMs;
     rig.gesture(GestureType::DragMove, kBlankFar, kBlank);
     CHECK(*rig.reader->drawnArea() == Rect{300, 800, 400, 300});
     // Only the frame's edges are repainted, fast.
@@ -823,6 +824,13 @@ TEST_CASE("area: while an area is dragged only its thin edges are refreshed") {
     REQUIRE(rig.run([&] { return rig.reader->drawnArea().has_value(); }));
     rig.run(nullptr, 3);
     rig.display.presents.clear();
+    // Throttled: a move only 10 ms later doesn't spam DU refreshes before kAreaFrameMs.
+    rig.now += 10;
+    rig.display.touch(TouchEvent::Type::Move, {540, 980}, rig.now);
+    rig.run(nullptr, 2);
+    CHECK(rig.display.presents.empty());
+    // Once kAreaFrameMs has passed, moving refreshes ONLY the thin frame edges.
+    rig.now += ReaderScreen::kAreaFrameMs;
     rig.display.touch(TouchEvent::Type::Move, kBlankFar, rig.now);
     rig.run(nullptr, 3);
     int fast = 0;

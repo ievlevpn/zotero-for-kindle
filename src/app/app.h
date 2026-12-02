@@ -59,6 +59,7 @@ public:
     ColorCaps colorCaps() const override { return display_.colorCaps(); }
     void setColorScreen(bool on) override;
     void setUiScale(double scale) override;
+    double uiScale() const override { return clampedUiScale(); }
     void setAutoUiScale(double scale) { autoUiScale_ = scale > 0.5 ? scale : 1.0; }
     double autoUiScale() const override { return autoUiScale_; }
     double activeUiScale() const { return activeScale_; }
@@ -212,12 +213,14 @@ private:
     std::function<void(const char*)> heartbeat_;
     std::function<bool()> readingLandscape_;
     Orientation orientation_ = Orientation::Portrait;
+    bool fullscreen_ = false;
     double baseScale_ = 1.0;    // initial metrics().scale (ScaledDisplay on low-DPI devices)
     double uiScale_ = 1.0;      // user-selected UI scale (1.0 / 1.2 / 1.35)
     double autoUiScale_ = 1.0;  // detected Kindle Display Size (1.0 Standard / 1.2 Large)
     double activeScale_ = 1.0;  // currently active cairo_scale (1.0 on ReaderScreen)
     std::map<uint64_t, std::pair<int, int>> screenSizes_;  // last logical size seen per screen serial
     void applyOrientation();  // the visible screen and the setting decide
+    void applyFullscreen();   // hide/show Kindle system top bar (PC:N / PC:T)
     void resized();           // the display turned: new metrics, canvas, layout
     // Events that make a screen reload (a finished sync, …) wait while it is hidden: reloading
     // every tab's lists at once froze the UI for 1.3 s on the Kindle after each sync.
