@@ -15,12 +15,60 @@ namespace {
 
 using nlohmann::json;
 
-// Landscape half-letter (8.5" x 5.5" = 612 x 396 pt): matches the 1/3–2/3 drawer nicely and
-// reads cleanly in Zotero desktop / iOS split view.
-constexpr double kPageW = 612.0;
-constexpr double kPageH = 396.0;
-constexpr double kHeaderH = 22.0;
-constexpr double kDrawTop = kPageH - kHeaderH;  // PDF y-axis points up
+const char* sizeName(ScribblePageSize s) {
+    switch (s) {
+        case ScribblePageSize::A4: return "a4";
+        case ScribblePageSize::Letter: return "letter";
+        case ScribblePageSize::A5: return "a5";
+        case ScribblePageSize::HalfLetter: return "half";
+    }
+    return "a4";
+}
+
+ScribblePageSize parseSize(const std::string& s) {
+    if (s == "letter") return ScribblePageSize::Letter;
+    if (s == "a5") return ScribblePageSize::A5;
+    if (s == "half") return ScribblePageSize::HalfLetter;
+    return ScribblePageSize::A4;
+}
+
+double vecPointSegDistSq(ScribbleVec2 p, ScribbleVec2 a, ScribbleVec2 b) {
+    const double dx = b.x - a.x, dy = b.y - a.y;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-9) return (p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y);
+    const double t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0);
+    const double px = a.x + t * dx, py = a.y + t * dy;
+    return (p.x - px) * (p.x - px) + (p.y - py) * (p.y - py);
+}
+
+void dpSimplifyVec(const std::vector<ScribbleVec2>& pts, size_t a, size_t b, double tolSq, std::vector<bool>& keep) {
+    if (b <= a + 1) return;
+    double best = -1.0;
+    size_t idx = a;
+    for (size_t i = a + 1; i < b; ++i) {
+        const double d = vecPointSegDistSq(pts[i], pts[a], pts[b]);
+        if (d > best) {
+            best = d;
+            idx = i;
+        }
+    }
+    if (best > tolSq) {
+        keep[idx] = true;
+        dpSimplifyVec(pts, a, idx, tolSq, keep);
+        dpSimplifyVec(pts, idx, b, tolSq, keep);
+    }
+}
+
+// Cosine of the turning angle between incoming segment (prev->cur) and outgoing (cur->next).
+// +1 = straight ahead, 0 = 90° turn, -1 = 180° reversal (sharp cusp).
+double turnCosine(ScribbleVec2 prev, ScribbleVec2 cur, ScribbleVec2 next) {
+    const double ax = cur.x - prev.x, ay = cur.y - prev.y;
+    const double bx = next.x - cur.x, by = next.y - cur.y;
+    const double la = std::hypot(ax, ay);
+    const double lb = std::hypot(bx, by);
+    if (la < 1e-6 || lb < 1e-6) return 1.0;
+    return (ax * bx + ay * by) / (la * lb);
+}
 
 const char* toolName(ScribbleTool t) {
     switch (t) {
@@ -96,66 +144,77 @@ std::optional<std::string> flateDecompress(const unsigned char* data, size_t len
 
 void appendNum(std::string& out, double v) {
     char buf[32];
-    const double rounded = std::round(v * 10.0) / 10.0;
-    if (std::abs(rounded - std::round(rounded)) < 0.01) {
-        std::snprintf(buf, sizeof buf, "%.0f", rounded);
-    } else {
-        std::snprintf(buf, sizeof buf, "%.1f", rounded);
+    const double rounded = std::round(v * 100.0) / 100.0;
+    std::snprintf(buf, sizeof buf, "%.2f", rounded);
+    std::string s(buf);
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
     }
-    out += buf;
+    if (s == "-0") s = "0";
+    out += s;
 }
 
 std::string buildPageStream(const ScribblePage& page, int pageNum1Based) {
+    const ScribblePageDims dims = scribblePageDims(page.size);
+    const double pageW = dims.widthPt;
+    const double pageH = dims.heightPt;
+    const double drawTop = dims.drawHeightPt();  // PDF y-axis points up
+
     std::string s;
     s.reserve(4096);
 
-    // Subtle page header ("Scribbles · p. N") + hairline divider.
+    // Subtle page header ("Scribbles - p. N") + hairline divider.
     s += "q 0.55 g BT /F1 8 Tf 16 ";
-    appendNum(s, kPageH - 14.0);
+    appendNum(s, pageH - (dims.headerPt * 0.64));
     s += " Td (Scribbles - p. " + std::to_string(pageNum1Based) + ") Tj ET ";
     s += "0.85 G 0.5 w 0 ";
-    appendNum(s, kDrawTop);
+    appendNum(s, drawTop);
     s += " m ";
-    appendNum(s, kPageW);
+    appendNum(s, pageW);
     s += " ";
-    appendNum(s, kDrawTop);
+    appendNum(s, drawTop);
     s += " l S Q\n";
 
-    // Optional light dot-grid or ruled background.
+    // Optional light dot-grid or ruled background matching screen coordinates.
     if (page.grid == ScribbleGrid::Dots) {
-        s += "q 0.80 G 1.1 w 1 J\n";
-        for (double y = kDrawTop - 18.0; y >= 14.0; y -= 18.0) {
-            for (double x = 18.0; x <= kPageW - 14.0; x += 18.0) {
-                appendNum(s, x);
-                s += " ";
-                appendNum(s, y);
-                s += " m ";
-                appendNum(s, x);
-                s += " ";
-                appendNum(s, y);
-                s += " l S\n";
-            }
+        // Round-cap zero-length dashes draw each row of dots in a single segment (15x smaller & faster PDFs).
+        s += "q 0.80 G 1.1 w 1 J [0 ";
+        appendNum(s, dims.dotStepPt);
+        s += "] 0 d\n";
+        const double step = dims.dotStepPt;
+        const double xEnd = pageW - 14.0;
+        for (double y = drawTop - step; y >= 14.0; y -= step) {
+            appendNum(s, step);
+            s += " ";
+            appendNum(s, y);
+            s += " m ";
+            appendNum(s, xEnd);
+            s += " ";
+            appendNum(s, y);
+            s += " l\n";
         }
-        s += "Q\n";
+        s += "S Q\n";
     } else if (page.grid == ScribbleGrid::Ruled) {
         s += "q 0.86 G 0.45 w\n";
-        for (double y = kDrawTop - 24.0; y >= 16.0; y -= 24.0) {
+        const double step = dims.ruleStepPt;
+        for (double y = drawTop - step; y >= 16.0; y -= step) {
             s += "16 ";
             appendNum(s, y);
             s += " m ";
-            appendNum(s, kPageW - 16.0);
+            appendNum(s, pageW - 16.0);
             s += " ";
             appendNum(s, y);
-            s += " l S\n";
+            s += " l\n";
         }
-        s += "Q\n";
+        s += "S Q\n";
     }
 
     auto emitStroke = [&](const ScribbleStroke& st) {
         if (st.pts.empty()) return;
         double r = 0, g = 0, b = 0;
         parseHexRgb(st.color, r, g, b);
-        const double wPt = std::clamp(static_cast<double>(st.width) * (kPageW / 1000.0), 0.4, 36.0);
+        const double wPt = std::clamp(static_cast<double>(st.width) * (pageW / 1000.0), 0.4, 36.0);
         s += "q ";
         if (st.tool == ScribbleTool::Highlighter) s += "/GS1 gs 0 J 1 j ";
         else s += "1 J 1 j ";
@@ -165,24 +224,45 @@ std::string buildPageStream(const ScribblePage& page, int pageNum1Based) {
         appendNum(s, wPt);
         s += " w\n";
 
-        auto px = [](float nx) { return std::clamp(static_cast<double>(nx), 0.0, 1.0) * kPageW; };
-        auto py = [](float ny) { return (1.0 - std::clamp(static_cast<double>(ny), 0.0, 1.0)) * kDrawTop; };
+        std::vector<ScribbleVec2> pts;
+        pts.reserve(st.pts.size());
+        for (const auto& pt : st.pts) {
+            const double x = std::clamp(static_cast<double>(pt.x), 0.0, 1.0) * pageW;
+            const double y = (1.0 - std::clamp(static_cast<double>(pt.y), 0.0, 1.0)) * drawTop;
+            pts.push_back({x, y});
+        }
 
-        appendNum(s, px(st.pts[0].x));
+        appendNum(s, pts[0].x);
         s += " ";
-        appendNum(s, py(st.pts[0].y));
+        appendNum(s, pts[0].y);
         s += " m\n";
-        if (st.pts.size() == 1) {
-            appendNum(s, px(st.pts[0].x) + 0.1);
+        if (pts.size() == 1) {
+            appendNum(s, pts[0].x + 0.1);
             s += " ";
-            appendNum(s, py(st.pts[0].y));
+            appendNum(s, pts[0].y);
             s += " l\n";
         } else {
-            for (size_t i = 1; i < st.pts.size(); ++i) {
-                appendNum(s, px(st.pts[i].x));
-                s += " ";
-                appendNum(s, py(st.pts[i].y));
-                s += " l\n";
+            const auto segs = buildSmoothStrokePath(pts);
+            for (const auto& seg : segs) {
+                if (seg.line) {
+                    appendNum(s, seg.end.x);
+                    s += " ";
+                    appendNum(s, seg.end.y);
+                    s += " l\n";
+                } else {
+                    appendNum(s, seg.c1.x);
+                    s += " ";
+                    appendNum(s, seg.c1.y);
+                    s += " ";
+                    appendNum(s, seg.c2.x);
+                    s += " ";
+                    appendNum(s, seg.c2.y);
+                    s += " ";
+                    appendNum(s, seg.end.x);
+                    s += " ";
+                    appendNum(s, seg.end.y);
+                    s += " c\n";
+                }
             }
         }
         s += "S Q\n";
@@ -199,6 +279,118 @@ std::string buildPageStream(const ScribblePage& page, int pageNum1Based) {
 
 }  // namespace
 
+ScribblePageDims scribblePageDims(ScribblePageSize size) {
+    switch (size) {
+        case ScribblePageSize::A4: return {595.28, 841.89, 22.0, 18.0, 24.0};
+        case ScribblePageSize::Letter: return {612.0, 792.0, 22.0, 18.0, 24.0};
+        case ScribblePageSize::A5: return {419.53, 595.28, 18.0, 14.0, 18.0};
+        case ScribblePageSize::HalfLetter: return {612.0, 396.0, 22.0, 18.0, 24.0};
+    }
+    return {595.28, 841.89, 22.0, 18.0, 24.0};
+}
+
+const char* scribblePageSizeLabel(ScribblePageSize size) {
+    switch (size) {
+        case ScribblePageSize::A4: return "A4";
+        case ScribblePageSize::Letter: return "Letter";
+        case ScribblePageSize::A5: return "A5";
+        case ScribblePageSize::HalfLetter: return "Wide";
+    }
+    return "A4";
+}
+
+ScribblePageSize scribblePageSizeFromInt(int v) {
+    switch (v) {
+        case 1: return ScribblePageSize::Letter;
+        case 2: return ScribblePageSize::A5;
+        case 3: return ScribblePageSize::HalfLetter;
+        default: return ScribblePageSize::A4;
+    }
+}
+
+int scribbleLastModifiedPageIndex(const ScribbleDoc& doc) {
+    if (doc.pages.empty()) return 0;
+    int bestIdx = -1;
+    int64_t bestMs = 0;
+    for (size_t i = 0; i < doc.pages.size(); ++i) {
+        if (doc.pages[i].modifiedMs > bestMs) {
+            bestMs = doc.pages[i].modifiedMs;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    if (bestIdx >= 0) return bestIdx;
+    // Legacy documents without timestamps: open the last non-empty page (or page 0 if all empty).
+    for (int i = static_cast<int>(doc.pages.size()) - 1; i >= 0; --i) {
+        if (!doc.pages[static_cast<size_t>(i)].strokes.empty()) return i;
+    }
+    return 0;
+}
+
+std::vector<ScribbleVec2> smoothStrokePoints(const std::vector<ScribbleVec2>& raw, double dpTolerancePx) {
+    if (raw.size() <= 2) return raw;
+    // Step 1: drop consecutive duplicate/near-duplicate points (< 0.5 px) so stylus jitter clusters don't kink curves.
+    std::vector<ScribbleVec2> dedup;
+    dedup.reserve(raw.size());
+    dedup.push_back(raw.front());
+    for (size_t i = 1; i + 1 < raw.size(); ++i) {
+        const double dx = raw[i].x - dedup.back().x;
+        const double dy = raw[i].y - dedup.back().y;
+        if (dx * dx + dy * dy >= 0.25) dedup.push_back(raw[i]);
+    }
+    if (std::hypot(raw.back().x - dedup.back().x, raw.back().y - dedup.back().y) > 1e-4 || dedup.size() == 1) {
+        dedup.push_back(raw.back());
+    }
+    if (dedup.size() <= 2) return dedup;
+
+    // Step 2: 1-pass corner-preserving [0.25, 0.5, 0.25] smoothing (keeps endpoints & sharp cusps crisp).
+    std::vector<ScribbleVec2> sm = dedup;
+    for (size_t i = 1; i + 1 < dedup.size(); ++i) {
+        if (turnCosine(dedup[i - 1], dedup[i], dedup[i + 1]) < 0.2) continue;  // preserve sharp corners (v, z, 7, M)
+        sm[i].x = 0.25 * dedup[i - 1].x + 0.5 * dedup[i].x + 0.25 * dedup[i + 1].x;
+        sm[i].y = 0.25 * dedup[i - 1].y + 0.5 * dedup[i].y + 0.25 * dedup[i + 1].y;
+    }
+
+    // Step 3: gentle Douglas-Peucker simplification to stay compact while preserving curved fidelity.
+    if (dpTolerancePx <= 0.0 || sm.size() <= 2) return sm;
+    std::vector<bool> keep(sm.size(), false);
+    keep.front() = keep.back() = true;
+    dpSimplifyVec(sm, 0, sm.size() - 1, dpTolerancePx * dpTolerancePx, keep);
+    std::vector<ScribbleVec2> out;
+    out.reserve(sm.size());
+    for (size_t i = 0; i < sm.size(); ++i)
+        if (keep[i]) out.push_back(sm[i]);
+    return out;
+}
+
+std::vector<ScribbleCubic> buildSmoothStrokePath(const std::vector<ScribbleVec2>& pts) {
+    std::vector<ScribbleCubic> out;
+    if (pts.size() < 2) return out;
+    if (pts.size() == 2) {
+        out.push_back({pts[0], pts[1], pts[1], true});
+        return out;
+    }
+    out.reserve(pts.size());
+    ScribbleVec2 cur = pts[0];
+    for (size_t i = 1; i + 1 < pts.size(); ++i) {
+        const ScribbleVec2 q = pts[i];
+        const ScribbleVec2 next = pts[i + 1];
+        // Preserve genuine sharp cusps (> ~99° turn) as crisp vertices.
+        if (turnCosine(pts[i - 1], q, next) < -0.15) {
+            out.push_back({cur, q, q, true});
+            cur = q;
+            continue;
+        }
+        const ScribbleVec2 mid{(q.x + next.x) * 0.5, (q.y + next.y) * 0.5};
+        // Exact degree elevation of quadratic Bézier (cur, q, mid) to cubic Bézier (cur, c1, c2, mid).
+        const ScribbleVec2 c1{cur.x + (2.0 / 3.0) * (q.x - cur.x), cur.y + (2.0 / 3.0) * (q.y - cur.y)};
+        const ScribbleVec2 c2{mid.x + (2.0 / 3.0) * (q.x - mid.x), mid.y + (2.0 / 3.0) * (q.y - mid.y)};
+        out.push_back({c1, c2, mid, false});
+        cur = mid;
+    }
+    out.push_back({cur, pts.back(), pts.back(), true});
+    return out;
+}
+
 std::string serializeScribbleDoc(const ScribbleDoc& doc) {
     json j;
     j["v"] = doc.version;
@@ -207,6 +399,8 @@ std::string serializeScribbleDoc(const ScribbleDoc& doc) {
         json pj;
         pj["id"] = p.id;
         pj["grid"] = gridName(p.grid);
+        pj["size"] = sizeName(p.size);
+        if (p.modifiedMs > 0) pj["m"] = p.modifiedMs;
         json strokes = json::array();
         for (const auto& st : p.strokes) {
             json sj;
@@ -240,6 +434,10 @@ std::optional<ScribbleDoc> parseScribbleDoc(const std::string& raw) {
         ScribblePage page;
         page.id = pj.value("id", "sc-" + std::to_string(++seq));
         page.grid = parseGrid(pj.value("grid", "dots"));
+        // Legacy v1 pages had no "size" key and used landscape Half-Letter (612 x 396 pt).
+        page.size = pj.contains("size") && pj["size"].is_string() ? parseSize(pj["size"].get<std::string>())
+                                                                   : ScribblePageSize::HalfLetter;
+        page.modifiedMs = pj.value("m", int64_t{0});
         if (pj.contains("strokes") && pj["strokes"].is_array()) {
             for (const auto& sj : pj["strokes"]) {
                 if (!sj.is_object() || !sj.contains("p") || !sj["p"].is_array()) continue;
@@ -263,7 +461,7 @@ std::optional<ScribbleDoc> parseScribbleDoc(const std::string& raw) {
 
 std::string encodeScribblePdf(const ScribbleDoc& docIn) {
     ScribbleDoc doc = docIn;
-    if (doc.pages.empty()) doc.pages.push_back({"sc-1", ScribbleGrid::Dots, {}});
+    if (doc.pages.empty()) doc.pages.push_back({"sc-1", ScribbleGrid::Dots, {}, ScribblePageSize::A4, 0});
 
     // Object numbering:
     //   1 = Catalog
@@ -333,11 +531,12 @@ std::string encodeScribblePdf(const ScribbleDoc& docIn) {
         const bool compressed = !compStream.empty();
         const std::string& body = compressed ? compStream : rawStream;
 
+        const ScribblePageDims dims = scribblePageDims(doc.pages[i].size);
         startObj(pageObj);
         pdf += "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ";
-        appendNum(pdf, kPageW);
+        appendNum(pdf, dims.widthPt);
         pdf += " ";
-        appendNum(pdf, kPageH);
+        appendNum(pdf, dims.heightPt);
         pdf += "] /Resources << /Font << /F1 3 0 R >> /ExtGState << /GS1 4 0 R >> >> /Contents " +
                std::to_string(contentObj) + " 0 R >>\n";
         endObj();

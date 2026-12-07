@@ -13,7 +13,8 @@ class GoToPageScreen final : public Screen {
 public:
     // `go` gets the page index (0-based) once a valid one is entered; the pad closes itself first.
     // reading: part of the reader (turns to landscape with it); the Library's isn't.
-    GoToPageScreen(int pageCount, int currentPage, std::function<void(int page)> go, bool reading = true);
+    GoToPageScreen(int pageCount, int currentPage, std::function<void(int page)> go, bool reading = true,
+                   std::string title = "Go to", bool allowPercent = true);
     void draw(Canvas&) override;
     void onGesture(const Gesture&, Nav&) override;
     bool showsTabBar() const override { return false; }
@@ -30,6 +31,8 @@ private:
     std::function<void(int)> go_;
     std::string entry_, error_;
     bool reading_;
+    std::string title_;
+    bool allowPercent_;
 };
 
 }  // namespace zk

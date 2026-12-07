@@ -19,6 +19,7 @@ struct AppSettings {
     int pdfContrast = 2;            // PDF e-ink darkening: 0 Off (1.0), 1 Light (1.35), 2 Medium (1.75), 3 Dark (2.3)
     int uiScale = 0;                // Text & UI size: 0 Auto (Kindle), 1 Standard (1.0×), 2 Large (1.2×), 3 Larger (1.35×)
     bool fullscreenReading = false; // Hide Kindle system top bar while reading; shown again when menus open
+    int scribblePageSize = 0;       // Scratchpad page size: 0 A4, 1 Letter, 2 A5, 3 Wide (Half-Letter)
     std::string homeScreen;         // Home's body (Settings → Home): "" built-in, else "<pluginId>/<screenId>"
 };
 

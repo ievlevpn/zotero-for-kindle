@@ -58,7 +58,7 @@ void setHexColor(cairo_t* cr, const std::string& hex, bool color, double alpha =
     cairo_set_source_rgba(cr, rv / 255.0, gv / 255.0, bv / 255.0, alpha);
 }
 
-// Douglas-Peucker polyline simplification in screen pixels (1.2 px tolerance).
+// Distance squared from point p to segment ab (used for eraser hit-testing).
 double pointSegDistSq(Point p, Point a, Point b) {
     const double dx = b.x - a.x, dy = b.y - a.y;
     const double len2 = dx * dx + dy * dy;
@@ -66,36 +66,6 @@ double pointSegDistSq(Point p, Point a, Point b) {
     const double t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0);
     const double px = a.x + t * dx, py = a.y + t * dy;
     return (p.x - px) * (p.x - px) + (p.y - py) * (p.y - py);
-}
-
-void dpSimplify(const std::vector<Point>& pts, size_t a, size_t b, double tolSq, std::vector<bool>& keep) {
-    if (b <= a + 1) return;
-    double best = -1.0;
-    size_t idx = a;
-    for (size_t i = a + 1; i < b; ++i) {
-        const double d = pointSegDistSq(pts[i], pts[a], pts[b]);
-        if (d > best) {
-            best = d;
-            idx = i;
-        }
-    }
-    if (best > tolSq) {
-        keep[idx] = true;
-        dpSimplify(pts, a, idx, tolSq, keep);
-        dpSimplify(pts, idx, b, tolSq, keep);
-    }
-}
-
-std::vector<Point> simplifyPts(const std::vector<Point>& pts) {
-    if (pts.size() <= 2) return pts;
-    std::vector<bool> keep(pts.size(), false);
-    keep.front() = keep.back() = true;
-    dpSimplify(pts, 0, pts.size() - 1, 0.8 * 0.8, keep);
-    std::vector<Point> out;
-    out.reserve(pts.size());
-    for (size_t i = 0; i < pts.size(); ++i)
-        if (keep[i]) out.push_back(pts[i]);
-    return out;
 }
 
 void drawActivePill(cairo_t* cr, Rect r, bool active) {
@@ -128,6 +98,34 @@ void setHighlighterTint(cairo_t* cr, const std::string& hex, bool color) {
     const double g = (gv * mix + 255.0 * (1.0 - mix)) / 255.0;
     const double b = (bv * mix + 255.0 * (1.0 - mix)) / 255.0;
     cairo_set_source_rgb(cr, r, g, b);
+}
+
+void drawStrokeSmooth(cairo_t* cr, const std::vector<ScribbleVec2>& pts, ScribbleTool tool, const std::string& hex,
+                      double widthPx, bool color) {
+    if (pts.empty()) return;
+    cairo_save(cr);
+    const bool hl = tool == ScribbleTool::Highlighter;
+    if (hl) {
+        cairo_set_operator(cr, CAIRO_OPERATOR_DARKEN);
+        setHighlighterTint(cr, hex, color);
+    } else {
+        setHexColor(cr, hex, color, 1.0);
+    }
+    cairo_set_line_width(cr, std::max(1.5, widthPx));
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, pts[0].x, pts[0].y);
+    if (pts.size() == 1) {
+        cairo_line_to(cr, pts[0].x + 0.5, pts[0].y);
+    } else {
+        const auto segs = buildSmoothStrokePath(pts);
+        for (const auto& seg : segs) {
+            if (seg.line) cairo_line_to(cr, seg.end.x, seg.end.y);
+            else cairo_curve_to(cr, seg.c1.x, seg.c1.y, seg.c2.x, seg.c2.y, seg.end.x, seg.end.y);
+        }
+    }
+    cairo_stroke(cr);
+    cairo_restore(cr);
 }
 
 void drawStrokePolyline(cairo_t* cr, const std::vector<Point>& pts, ScribbleTool tool, const std::string& hex,
@@ -311,9 +309,11 @@ void drawExpandIcon(cairo_t* cr, Rect r, uint8_t shade) {
 
 }  // namespace
 
-ScribbleDrawer::ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw)
-    : doc_(std::move(doc)), cb_(std::move(cb)), color_(color), allowFingerDraw_(allowFingerDraw) {
-    if (doc_.pages.empty()) doc_.pages.push_back({"sc-1", ScribbleGrid::Dots, {}});
+ScribbleDrawer::ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw, ScribblePageSize defaultSize)
+    : doc_(std::move(doc)), cb_(std::move(cb)), color_(color), allowFingerDraw_(allowFingerDraw), defaultSize_(defaultSize) {
+    if (doc_.pages.empty()) doc_.pages.push_back({"sc-1", ScribbleGrid::Dots, {}, defaultSize_, 0});
+    page_ = scribbleLastModifiedPageIndex(doc_);
+    scrollY_ = 0;
 }
 
 Rect ScribbleDrawer::rect() const {
@@ -331,10 +331,52 @@ Rect ScribbleDrawer::canvasRect() const {
     return {r.x, r.y + kBarH, r.w, std::max(1, r.h - kBarH)};
 }
 
+int ScribbleDrawer::pagePixelHeight() const {
+    const Rect c = canvasRect();
+    const ScribblePageDims dims = scribblePageDims(currentPage().size);
+    return std::max(1, static_cast<int>(std::lround(c.w * dims.aspect())));
+}
+
+int ScribbleDrawer::maxScrollY() const { return std::max(0, pagePixelHeight() - canvasRect().h); }
+
+int ScribbleDrawer::scrollY() const { return std::clamp(scrollY_, 0, maxScrollY()); }
+
+Rect ScribbleDrawer::pageSheetRect() const {
+    const Rect c = canvasRect();
+    const int visH = std::clamp(pagePixelHeight() - scrollY(), 1, c.h);
+    return {c.x, c.y, c.w, visH};
+}
+
+Rect ScribbleDrawer::scrollTrackRect() const {
+    if (maxScrollY() <= 0) return {};
+    const Rect c = canvasRect();
+    const int w = 56;
+    return {c.x + c.w - w, c.y, w, c.h};
+}
+
+bool ScribbleDrawer::scrollBy(int deltaPx, Nav& nav) {
+    const int maxY = maxScrollY();
+    if (maxY <= 0) return false;
+    const int before = scrollY();
+    const int next = std::clamp(before + deltaPx, 0, maxY);
+    if (next == before) return false;
+    scrollY_ = next;
+    pendingSettleRect_ = {};
+    pendingSettleColored_ = false;
+    nav.damage(canvasRect(), Waveform::Quality);
+    return true;
+}
+
 // Compact proportional toolbar layout so both PW5 (1236 px) and Scribe (1860/1986 px) stay balanced.
 Rect ScribbleDrawer::prevRect() const {
     const Rect b = barRect();
     return {b.x + 12, b.y, 68, b.h};
+}
+Rect ScribbleDrawer::pageNumRect() const {
+    const Rect b = barRect();
+    const Rect pr = prevRect();
+    const Rect nr = nextRect();
+    return {pr.x + pr.w, b.y, nr.x - (pr.x + pr.w), b.h};
 }
 Rect ScribbleDrawer::nextRect() const {
     const Rect b = barRect();
@@ -397,14 +439,14 @@ Rect ScribbleDrawer::thicknessRect(int i) const {
 
 Rect ScribbleDrawer::overflowMenuRect() const {
     if (!menuOpen_) return {};
-    const int w = 390, h = 280;
+    const int w = 410, h = 348;
     return {W() - 24 - w, barRect().y + kBarH + 8, w, h};
 }
 
 Rect ScribbleDrawer::overflowRowRect(int i) const {
     const Rect m = overflowMenuRect();
     if (m.empty()) return {};
-    // Row 0 is the quiet info header (56 px); interactive rows 0..2 sit under it.
+    // Top strip is the quiet info header (56 px); interactive rows 0..3 sit under it.
     return {m.x + 12, m.y + 64 + i * 68, m.w - 24, 64};
 }
 
@@ -433,6 +475,7 @@ bool ScribbleDrawer::goToPage(int page1Based) {
     pendingSettleRect_ = {};
     pendingSettleColored_ = false;
     page_ = page1Based - 1;
+    scrollY_ = 0;
     closePopovers();
     return true;
 }
@@ -444,19 +487,35 @@ bool ScribbleDrawer::wantsSystemInk() const {
 int ScribbleDrawer::systemInkWidthPx() const { return activeWidthPx(); }
 
 bool ScribbleDrawer::dragsAtOnceFrom(Point p) const {
-    return allowFingerDraw_ && !pinArmed_ && !hasModal() && canvasRect().contains(p);
+    if (!allowFingerDraw_ || pinArmed_ || hasModal() || !pageSheetRect().contains(p)) return false;
+    // Leave the thin right-edge scroll track free for Swipe Up/Down on finger-only devices.
+    if (maxScrollY() > 0 && scrollTrackRect().contains(p)) return false;
+    return true;
 }
 
 ScribblePoint ScribbleDrawer::toNorm(Point p) const {
+    return toNormVec({static_cast<double>(p.x), static_cast<double>(p.y)});
+}
+
+ScribblePoint ScribbleDrawer::toNormVec(ScribbleVec2 p) const {
     const Rect c = canvasRect();
-    const float nx = std::clamp(static_cast<float>(p.x - c.x) / std::max(1, c.w), 0.0f, 1.0f);
-    const float ny = std::clamp(static_cast<float>(p.y - c.y) / std::max(1, c.h), 0.0f, 1.0f);
+    const int ph = pagePixelHeight();
+    const int sy = scrollY();
+    const float nx = std::clamp(static_cast<float>((p.x - c.x) / std::max(1, c.w)), 0.0f, 1.0f);
+    const float ny = std::clamp(static_cast<float>((p.y - c.y + sy) / std::max(1, ph)), 0.0f, 1.0f);
     return {nx, ny};
 }
 
-Point ScribbleDrawer::toPx(ScribblePoint pt) const {
+ScribbleVec2 ScribbleDrawer::toPxVec(ScribblePoint pt) const {
     const Rect c = canvasRect();
-    return {c.x + static_cast<int>(std::lround(pt.x * c.w)), c.y + static_cast<int>(std::lround(pt.y * c.h))};
+    const int ph = pagePixelHeight();
+    const int sy = scrollY();
+    return {c.x + static_cast<double>(pt.x) * c.w, c.y + static_cast<double>(pt.y) * ph - sy};
+}
+
+Point ScribbleDrawer::toPx(ScribblePoint pt) const {
+    const ScribbleVec2 v = toPxVec(pt);
+    return {static_cast<int>(std::lround(v.x)), static_cast<int>(std::lround(v.y))};
 }
 
 Rect ScribbleDrawer::strokeBounds(const ScribbleStroke& st) const {
@@ -547,12 +606,15 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
         fillRect(cr, {r.x, r.y, r.w, 4}, kInk);
         fillRect(cr, {b.x, b.y + b.h - 2, b.w, 2}, kRule);
 
-        // Left: pager ‹ 1/3 › +
+        // Left: pager ‹ 1/3 › + (tap page counter to jump by number when > 1 page)
         const bool hasPrev = page_ > 0;
         const bool hasNext = page_ + 1 < static_cast<int>(doc_.pages.size());
         centredText(cr, "‹", {kSans, 10, 500, false, hasPrev ? kInk : kRule}, prevRect());
-        const Rect numRect{prevRect().x + prevRect().w, b.y, nextRect().x - (prevRect().x + prevRect().w), b.h};
+        const Rect numRect = pageNumRect();
         centredText(cr, std::to_string(page_ + 1) + "/" + std::to_string(doc_.pages.size()), {kSans, 7.5, 700, false, kInk}, numRect);
+        if (doc_.pages.size() > 1) {
+            fillRect(cr, {numRect.x + 18, numRect.y + numRect.h - 14, numRect.w - 36, 2}, kSecondary);
+        }
         centredText(cr, "›", {kSans, 10, 500, false, hasNext ? kInk : kRule}, nextRect());
         centredText(cr, "+", {kSans, 9.5, 500, false, kInk}, addPageRect());
 
@@ -608,32 +670,68 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
 
         double cx0 = c.x, cy0 = c.y, cx1 = c.x + c.w, cy1 = c.y + c.h;
         cairo_clip_extents(cr, &cx0, &cy0, &cx1, &cy1);
-        fillRect(cr,
-                 {static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
-                  std::max(1, static_cast<int>(std::ceil(cx1 - cx0))),
-                  std::max(1, static_cast<int>(std::ceil(cy1 - cy0)))},
-                 255);
+        const Rect sheet = pageSheetRect();
+        const int sy = scrollY();
+        const int ph = pagePixelHeight();
+        const ScribblePageDims dims = scribblePageDims(pg.size);
 
+        // Fill visible page sheet white; if a short legacy page ends before the bottom of the
+        // expanded drawer, draw a subtle gray backdrop below it instead of stretching the page.
+        fillRect(cr,
+                 Rect{static_cast<int>(std::floor(cx0)), static_cast<int>(std::floor(cy0)),
+                      std::max(1, static_cast<int>(std::ceil(cx1 - cx0))),
+                      std::max(1, static_cast<int>(std::ceil(cy1 - cy0)))}
+                     .intersected(sheet),
+                 255);
+        if (sheet.y + sheet.h < c.y + c.h) {
+            fillRect(cr, {c.x, sheet.y + sheet.h, c.w, 2}, kRule);
+            fillRect(cr, {c.x, sheet.y + sheet.h + 2, c.w, std::max(0, (c.y + c.h) - (sheet.y + sheet.h + 2))}, 238);
+        }
+
+        // Clip grid and ink strictly to the visible page sheet.
+        cairo_save(cr);
+        cairo_rectangle(cr, sheet.x, sheet.y, sheet.w, sheet.h);
+        cairo_clip(cr);
+
+        const double ptToPx = static_cast<double>(c.w) / dims.widthPt;
         if (pg.grid == ScribbleGrid::Dots) {
             gray(cr, 200);
-            const int xStart = c.x + 42 + std::max(0, static_cast<int>(std::floor((cx0 - 4 - (c.x + 42)) / 48.0))) * 48;
-            const int yStart = c.y + 42 + std::max(0, static_cast<int>(std::floor((cy0 - 4 - (c.y + 42)) / 48.0))) * 48;
-            const int xEnd = std::min(c.x + c.w - 16, static_cast<int>(std::ceil(cx1 + 4)));
-            const int yEnd = std::min(c.y + c.h - 16, static_cast<int>(std::ceil(cy1 + 4)));
-            for (int y = yStart; y < yEnd; y += 48) {
-                for (int x = xStart; x < xEnd; x += 48) {
-                    cairo_rectangle(cr, x - 2, y - 2, 4, 4);
+            const double stepPx = std::max(18.0, dims.dotStepPt * ptToPx);
+            const double xMargin = stepPx;
+            const double xMax = c.x + c.w - 14.0 * ptToPx;
+            const double yMaxPage = ph - 14.0 * ptToPx;
+            const int kx0 = std::max(1, static_cast<int>(std::floor((cx0 - 4.0 - c.x) / stepPx)));
+            const int ky0 = std::max(1, static_cast<int>(std::floor((cy0 - 4.0 - c.y + sy) / stepPx)));
+            for (int ky = ky0;; ++ky) {
+                const double yp = ky * stepPx;
+                if (yp > yMaxPage) break;
+                const double ys = c.y + yp - sy;
+                if (ys > cy1 + 4.0) break;
+                if (ys < cy0 - 4.0) continue;
+                for (int kx = kx0;; ++kx) {
+                    const double xs = c.x + kx * stepPx;
+                    if (xs > xMax || xs > cx1 + 4.0) break;
+                    if (xs < c.x + xMargin - 0.5 || xs < cx0 - 4.0) continue;
+                    cairo_rectangle(cr, xs - 2.0, ys - 2.0, 4.0, 4.0);
                 }
             }
             cairo_fill(cr);
         } else if (pg.grid == ScribbleGrid::Ruled) {
             gray(cr, 222);
             cairo_set_line_width(cr, 1.5);
-            const int yStart = c.y + 64 + std::max(0, static_cast<int>(std::floor((cy0 - 4 - (c.y + 64)) / 64.0))) * 64;
-            const int yEnd = std::min(c.y + c.h - 16, static_cast<int>(std::ceil(cy1 + 4)));
-            for (int y = yStart; y < yEnd; y += 64) {
-                cairo_move_to(cr, c.x + 36, y);
-                cairo_line_to(cr, c.x + c.w - 36, y);
+            const double stepPx = std::max(24.0, dims.ruleStepPt * ptToPx);
+            const double yMaxPage = ph - 16.0 * ptToPx;
+            const double x0 = c.x + 16.0 * ptToPx;
+            const double x1 = c.x + c.w - 16.0 * ptToPx;
+            const int ky0 = std::max(1, static_cast<int>(std::floor((cy0 - 4.0 - c.y + sy) / stepPx)));
+            for (int ky = ky0;; ++ky) {
+                const double yp = ky * stepPx;
+                if (yp > yMaxPage) break;
+                const double ys = c.y + yp - sy;
+                if (ys > cy1 + 4.0) break;
+                if (ys < cy0 - 4.0) continue;
+                cairo_move_to(cr, x0, ys);
+                cairo_line_to(cr, x1, ys);
             }
             cairo_stroke(cr);
         }
@@ -646,12 +744,12 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
                 if ((st.tool == ScribbleTool::Highlighter) != highlighters) continue;
                 if (st.pts.empty()) continue;
                 const double wPx = std::max(1.5, static_cast<double>(st.width) * c.w / 1000.0);
-                const int pad = static_cast<int>(std::ceil(wPx / 2.0)) + 2;
-                int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
-                std::vector<Point> pts;
+                const int pad = static_cast<int>(std::ceil(wPx / 2.0)) + 4;
+                double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+                std::vector<ScribbleVec2> pts;
                 pts.reserve(st.pts.size());
                 for (const auto& pt : st.pts) {
-                    const Point px = toPx(pt);
+                    const ScribbleVec2 px = toPxVec(pt);
                     minX = std::min(minX, px.x);
                     minY = std::min(minY, px.y);
                     maxX = std::max(maxX, px.x);
@@ -661,7 +759,7 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
                 if (maxX + pad < clipR.x || minX - pad > clipR.x + clipR.w || maxY + pad < clipR.y ||
                     minY - pad > clipR.y + clipR.h)
                     continue;
-                drawStrokePolyline(cr, pts, st.tool, st.color, wPx, color_);
+                drawStrokeSmooth(cr, pts, st.tool, st.color, wPx, color_);
             }
         };
         drawSaved(true);
@@ -671,6 +769,22 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
                                    : tool_ == Tool::Marker    ? ScribbleTool::Marker
                                                               : ScribbleTool::Pen;
             drawStrokePolyline(cr, livePts_, t, activeColor(), activeWidthPx(), color_);
+        }
+        cairo_restore(cr);
+
+        // Subtle vertical page-scroll indicator on the right edge whenever the fixed page is taller than the drawer.
+        if (const int maxY = maxScrollY(); maxY > 0 && cx1 >= c.x + c.w - 22) {
+            const int trackTop = c.y + 16;
+            const int trackH = std::max(40, c.h - 32);
+            const int thumbH = std::clamp(trackH * c.h / std::max(1, ph), 36, trackH);
+            const int thumbY = trackTop + (trackH - thumbH) * sy / maxY;
+            const int barX = c.x + c.w - 14;
+            roundedRect(cr, barX, trackTop, 6, trackH, 3);
+            gray(cr, 232);
+            cairo_fill(cr);
+            roundedRect(cr, barX, thumbY, 6, thumbH, 3);
+            gray(cr, kSecondary);
+            cairo_fill(cr);
         }
         cairo_restore(cr);
     }
@@ -741,11 +855,16 @@ void ScribbleDrawer::draw(cairo_t* cr, bool currentPagePinned, const std::string
         centredText(cr, gLabel, {kSans, 7.5, 500, false, kSecondary}, {r0.x + r0.w / 2, r0.y, r0.w / 2 - 12, r0.h}, Align::Right);
 
         const Rect r1 = overflowRowRect(1);
-        centredText(cr, "Clear page", {kSans, 7.5, 400, false, kInk}, {r1.x + 12, r1.y, r1.w - 24, r1.h}, Align::Left);
+        centredText(cr, "Page size", {kSans, 7.5, 400, false, kInk}, {r1.x + 12, r1.y, r1.w / 2, r1.h}, Align::Left);
+        centredText(cr, scribblePageSizeLabel(pg.size), {kSans, 7.5, 500, false, kSecondary},
+                    {r1.x + r1.w / 2, r1.y, r1.w / 2 - 12, r1.h}, Align::Right);
 
-        fillRect(cr, {m.x + 16, r1.y + r1.h + 1, m.w - 32, 2}, kRule);
         const Rect r2 = overflowRowRect(2);
-        centredText(cr, "Delete page…", {kSans, 7.5, 700, false, kInk}, {r2.x + 12, r2.y, r2.w - 24, r2.h}, Align::Left);
+        centredText(cr, "Clear page", {kSans, 7.5, 400, false, kInk}, {r2.x + 12, r2.y, r2.w - 24, r2.h}, Align::Left);
+
+        fillRect(cr, {m.x + 16, r2.y + r2.h + 1, m.w - 32, 2}, kRule);
+        const Rect r3 = overflowRowRect(3);
+        centredText(cr, "Delete page…", {kSans, 7.5, 700, false, kInk}, {r3.x + 12, r3.y, r3.w - 24, r3.h}, Align::Left);
     }
 
     // Delete-page confirmation dialog
@@ -831,19 +950,23 @@ void ScribbleDrawer::endStroke(Nav& nav) {
     drawing_ = false;
     if (!livePts_.empty()) {
         const bool wasEmpty = currentPage().strokes.empty();
-        const auto simp = simplifyPts(livePts_);
+        std::vector<ScribbleVec2> raw;
+        raw.reserve(livePts_.size());
+        for (const Point& pt : livePts_) raw.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y)});
+        const auto smoothed = smoothStrokePoints(raw, 0.45);
         ScribbleStroke st;
         st.tool = tool_ == Tool::Highlighter ? ScribbleTool::Highlighter
                   : tool_ == Tool::Marker    ? ScribbleTool::Marker
                                              : ScribbleTool::Pen;
         st.color = activeColor();
         st.width = activeLogicalWidth();
-        st.pts.reserve(simp.size());
-        for (const Point& pt : simp) st.pts.push_back(toNorm(pt));
+        st.pts.reserve(smoothed.size());
+        for (const ScribbleVec2& pt : smoothed) st.pts.push_back(toNormVec(pt));
         const bool coloredSettle = st.tool == ScribbleTool::Highlighter ||
                                    (st.color != "#000000" && (color_ || nav.systemInk()));
         const bool anySettle = coloredSettle || !nav.systemInk();
         currentPage().strokes.push_back(std::move(st));
+        currentPage().modifiedMs = nav.nowMs();
         livePts_.clear();
 
         // Debounce disk/SQLite persistence so rapid strokes never stall on pen lift.
@@ -928,6 +1051,7 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
                                  }),
                   strokes.end());
     if (strokes.size() != before) {
+        currentPage().modifiedMs = nav.nowMs();
         dirtySave_ = true;
         lastStrokeEndMs_ = nav.nowMs();
         nav.wakeAt(lastStrokeEndMs_ + kSaveDebounceMs);
@@ -960,8 +1084,9 @@ bool ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     doc_.pages.erase(doc_.pages.begin() + page_);
     if (doc_.pages.empty()) {
         // Deleting the last page removes the entire scratchpad instead of leaving a stuck empty page 1.
-        doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), ScribbleGrid::Dots, {}});
+        doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), ScribbleGrid::Dots, {}, defaultSize_, 0});
         page_ = 0;
+        scrollY_ = 0;
         dirtySave_ = false;
         if (cb_.onPageDeleted) cb_.onPageDeleted(deletedPage1Based, adjustPins);
         if (cb_.onDeletedAll) cb_.onDeletedAll();
@@ -970,6 +1095,7 @@ bool ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     if (page_ >= static_cast<int>(doc_.pages.size())) {
         page_ = static_cast<int>(doc_.pages.size()) - 1;
     }
+    scrollY_ = 0;
     if (cb_.onPageDeleted) cb_.onPageDeleted(deletedPage1Based, adjustPins);
     persist(true);
     nav.redrawAll(Waveform::Quality);
@@ -994,7 +1120,7 @@ bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
     if (p.type == PenEvent::Type::Near) return false;
     if (pinArmed_ || hasModal()) return false;
     if (p.type == PenEvent::Type::Down) {
-        if (!canvasRect().contains(p.pos)) return false;
+        if (!pageSheetRect().contains(p.pos)) return false;
         if (p.eraser || tool_ == Tool::Eraser) {
             erasing_ = true;
             hasLastErase_ = false;
@@ -1006,11 +1132,11 @@ bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
     }
     if (p.type == PenEvent::Type::Move) {
         if (erasing_) {
-            if (canvasRect().contains(p.pos)) eraseAt(p.pos, nav);
+            if (pageSheetRect().contains(p.pos)) eraseAt(p.pos, nav);
             return true;
         }
         if (drawing_) {
-            extendStroke(p.pos, nav);
+            if (pageSheetRect().contains(p.pos)) extendStroke(p.pos, nav);
             return true;
         }
     }
@@ -1047,9 +1173,19 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         return Result::Open;
     }
 
-    // Finger drawing inside canvasRect() (disabled on pen-enabled Kindles so hands/fingers never draw).
+    // Vertical swipe inside the scratchpad scrolls along the fixed-size page (e.g. A4).
+    if (g.type == GestureType::Swipe && !hasModal() && !pinArmed_) {
+        if (g.dir == Direction::Up || g.dir == Direction::Down) {
+            const int step = std::max(120, canvasRect().h * 70 / 100);
+            scrollBy(g.dir == Direction::Up ? +step : -step, nav);
+        }
+        return Result::Open;
+    }
+
+    // Finger drawing inside pageSheetRect() (disabled on pen-enabled Kindles so hands/fingers never draw).
     if (allowFingerDraw_ && !hasModal() && !pinArmed_) {
-        if (g.type == GestureType::DragStart && canvasRect().contains(g.start)) {
+        if (g.type == GestureType::DragStart && pageSheetRect().contains(g.start) &&
+            !(maxScrollY() > 0 && scrollTrackRect().contains(g.start))) {
             fingerDrawing_ = true;
             if (tool_ == Tool::Eraser) {
                 erasing_ = true;
@@ -1063,8 +1199,11 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             return Result::Open;
         }
         if (fingerDrawing_ && g.type == GestureType::DragMove) {
-            if (erasing_) eraseAt(g.pos, nav);
-            else extendStroke(g.pos, nav);
+            if (erasing_) {
+                if (pageSheetRect().contains(g.pos)) eraseAt(g.pos, nav);
+            } else if (pageSheetRect().contains(g.pos)) {
+                extendStroke(g.pos, nav);
+            }
             return Result::Open;
         }
         if (fingerDrawing_ && (g.type == GestureType::DragEnd || g.type == GestureType::LongPressUp)) {
@@ -1122,22 +1261,48 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
                 pendingSettleColored_ = false;
                 auto& gr = currentPage().grid;
                 gr = gr == ScribbleGrid::Dots ? ScribbleGrid::Ruled : gr == ScribbleGrid::Ruled ? ScribbleGrid::Blank : ScribbleGrid::Dots;
+                currentPage().modifiedMs = nav.nowMs();
                 persist(true);
                 nav.damage(rect(), Waveform::Quality);
                 return Result::Open;
             }
             if (overflowRowRect(1).contains(g.pos)) {
+                pendingSettleRect_ = {};
+                pendingSettleColored_ = false;
+                const ScribblePageSize oldSize = currentPage().size;
+                const ScribblePageSize nextSize =
+                    oldSize == ScribblePageSize::A4        ? ScribblePageSize::Letter
+                    : oldSize == ScribblePageSize::Letter  ? ScribblePageSize::A5
+                    : oldSize == ScribblePageSize::A5      ? ScribblePageSize::HalfLetter
+                                                           : ScribblePageSize::A4;
+                const double scaleY = scribblePageDims(oldSize).aspect() / scribblePageDims(nextSize).aspect();
+                for (auto& st : currentPage().strokes) {
+                    for (auto& pt : st.pts) {
+                        pt.y = std::clamp(static_cast<float>(pt.y * scaleY), 0.0f, 1.0f);
+                    }
+                }
+                currentPage().size = nextSize;
+                defaultSize_ = nextSize;
+                currentPage().modifiedMs = nav.nowMs();
+                scrollY_ = std::clamp(scrollY_, 0, maxScrollY());
+                if (cb_.onDefaultSizeChanged) cb_.onDefaultSizeChanged(nextSize);
+                persist(true);
+                nav.damage(rect(), Waveform::Quality);
+                return Result::Open;
+            }
+            if (overflowRowRect(2).contains(g.pos)) {
                 menuOpen_ = false;
                 pendingSettleRect_ = {};
                 pendingSettleColored_ = false;
                 if (!currentPage().strokes.empty()) {
                     currentPage().strokes.clear();
+                    currentPage().modifiedMs = nav.nowMs();
                     persist(true);
                 }
                 nav.damage(rect(), Waveform::Quality);
                 return Result::Open;
             }
-            if (overflowRowRect(2).contains(g.pos)) {
+            if (overflowRowRect(3).contains(g.pos)) {
                 menuOpen_ = false;
                 deleteOnThis_ = deleteAfter_ = 0;
                 if (cb_.countPinRefs) {
@@ -1169,6 +1334,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             pendingSettleRect_ = {};
             pendingSettleColored_ = false;
             expanded_ = !expanded_;
+            scrollY_ = std::clamp(scrollY_, 0, maxScrollY());
             nav.redrawAll(Waveform::Quality);
             return Result::Open;
         }
@@ -1177,15 +1343,24 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             pendingSettleRect_ = {};
             pendingSettleColored_ = false;
             --page_;
+            scrollY_ = 0;
             pinArmed_ = false;
             nav.damage(rect(), Waveform::Quality);
             return Result::Open;
+        }
+        if (pageNumRect().contains(g.pos) && doc_.pages.size() > 1) {
+            flushPersist();
+            pendingSettleRect_ = {};
+            pendingSettleColored_ = false;
+            pinArmed_ = false;
+            return Result::RequestGoToPage;
         }
         if (nextRect().contains(g.pos) && page_ + 1 < static_cast<int>(doc_.pages.size())) {
             flushPersist();
             pendingSettleRect_ = {};
             pendingSettleColored_ = false;
             ++page_;
+            scrollY_ = 0;
             pinArmed_ = false;
             nav.damage(rect(), Waveform::Quality);
             return Result::Open;
@@ -1193,8 +1368,10 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         if (addPageRect().contains(g.pos)) {
             pendingSettleRect_ = {};
             pendingSettleColored_ = false;
-            doc_.pages.push_back({"sc-" + std::to_string(nav.nowMs()), currentPage().grid, {}});
+            doc_.pages.push_back(
+                {"sc-" + std::to_string(nav.nowMs()), currentPage().grid, {}, defaultSize_, nav.nowMs()});
             page_ = static_cast<int>(doc_.pages.size()) - 1;
+            scrollY_ = 0;
             pinArmed_ = false;
             persist(true);
             nav.damage(rect(), Waveform::Quality);
@@ -1230,6 +1407,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             const Rect dirty = strokeBounds(removed);
             const bool colored = removed.tool == ScribbleTool::Highlighter || (color_ && removed.color != "#000000");
             currentPage().strokes.pop_back();
+            currentPage().modifiedMs = nav.nowMs();
             persist(true);
             if (!dirty.empty()) nav.damage(dirty, colored ? Waveform::Quality : Waveform::Ui);
             if (currentPage().strokes.empty()) {
@@ -1251,8 +1429,16 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         }
     }
 
-    // Tap inside canvas with Eraser erases a single stroke; with Pen/Marker draws a dot (finger-only devices).
-    if (allowFingerDraw_ && canvasRect().contains(g.pos) && !pinArmed_) {
+    // Tapping the right-edge scroll track scrolls up/down on finger-only devices too.
+    if (maxScrollY() > 0 && scrollTrackRect().contains(g.pos) && !pinArmed_) {
+        const Rect c = canvasRect();
+        const int step = std::max(120, c.h * 70 / 100);
+        scrollBy(g.pos.y < c.y + c.h / 2 ? -step : +step, nav);
+        return Result::Open;
+    }
+
+    // Tap inside pageSheetRect with Eraser erases a single stroke; with Pen/Marker draws a dot (finger-only devices).
+    if (allowFingerDraw_ && pageSheetRect().contains(g.pos) && !pinArmed_) {
         if (tool_ == Tool::Eraser) {
             eraseAt(g.pos, nav);
         } else {

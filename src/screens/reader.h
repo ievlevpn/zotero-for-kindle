@@ -221,14 +221,20 @@ public:
     // follows) or Highlight (a stroke over text highlights it in the current colour on lift).
     bool penButtonHighlights() const { return penButtonHighlights_; }
     void setPenButtonHighlights(bool on, Nav&);
-    // Pen controls in the footer (PDF, on a Kindle where a pen was used): a colour chip (the
-    // highlight colour and the ink colour; tapped, a palette of both) and Undo (the last stroke
-    // on this page, while there is one written here).
+    // Pen & Highlight controls in the footer (on a Kindle where a pen was used): a colour chip
+    // (highlight + ink on PDF, highlight on EPUB; tapped, opens the unified Pen & Highlight popover)
+    // and Undo (PDF: the last ink stroke on this page).
     bool penControls() const;
     Rect colourChipRect() const;
     Rect undoRect() const;
     static Rect paletteRect();
-    static Rect paletteDot(int row, int i);  // row 0: highlight, 8 colours; row 1: ink, black then the 8
+    static Rect paletteDot(int row, int i);  // PDF: row 0 highlight (8), row 1 ink (black + 8)
+    Rect paletteBounds() const;
+    Rect paletteDotRect(int row, int i) const;
+    Rect paletteSideButtonRect(int i) const;  // 0 Select, 1 Highlight
+    Rect palettePenModeRect(int i) const;     // PDF: 0 Write, 1 Tap
+    Rect palettePenWidthRect(int i) const;    // PDF: 0 Thin, 1 Medium, 2 Thick
+    void choosePaletteColour(int row, int i, Nav&);
     bool paletteOpen() const { return paletteOpen_; }
     const std::string& inkColour() const { return inkColour_; }
     const std::string& highlightColour() const { return colour_; }
@@ -496,7 +502,6 @@ private:
     };
     std::vector<UndoInk> inkUndo_;
     uint64_t inkSeq_ = 0;
-    void choosePaletteColour(int row, int i, Nav&);
     bool penSelecting_ = false;      // a side-button stroke selecting (Highlight)
     bool fingerSelecting_ = false;   // a finger's long press selecting where the palm may be
     bool selAutoHighlight_ = false;  // the selection is saved as a highlight when it's done

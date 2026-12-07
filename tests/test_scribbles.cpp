@@ -15,6 +15,7 @@
 #include "fake_http.h"
 #include "fake_nav.h"
 #include "net/write_guard.h"
+#include "screens/goto_page.h"
 #include "screens/reader.h"
 #include "screens/scribble_drawer.h"
 #include "store/db.h"
@@ -1204,7 +1205,7 @@ TEST_CASE("scribble drawer: deleting the only page clears badge to 0, closes dra
 
     // Open overflow menu (⋯) -> Delete page -> confirm Delete page.
     reader->onGesture(tapAt(drawer->moreRect().center()), nav);
-    reader->onGesture(tapAt(drawer->overflowRowRect(2).center()), nav);
+    reader->onGesture(tapAt(drawer->overflowRowRect(3).center()), nav);
     REQUIRE(drawer->deleteModalOpen());
     reader->onGesture(tapAt(drawer->deleteButtonRect(0).center()), nav);
 
@@ -1289,4 +1290,181 @@ TEST_CASE("attachment trash: WriteGuard enforces queued version and SyncEngine s
     CHECK(raw.seen[0].url == "https://api.zotero.org/users/1/items/SCRIB001");
     CHECK(lib.pendingAttachmentTrashes().empty());
     CHECK(engine.pendingChanges() == 0);
+}
+
+TEST_CASE("scribble drawer: fixed A4 page does not stretch on Expand and scrolls via Swipe Up/Down") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+
+    ScribbleDoc doc;
+    doc.pages.push_back(ScribblePage{"p1", ScribbleGrid::Dots, {}, ScribblePageSize::A4, 100});
+    ScribblePageSize changedTo = ScribblePageSize::A4;
+    ScribbleDrawer::Callbacks cb;
+    cb.onDefaultSizeChanged = [&](ScribblePageSize sz) { changedTo = sz; };
+
+    ScribbleDrawer drawer(doc, std::move(cb), true, false, ScribblePageSize::A4);
+    const int pageHBefore = drawer.pagePixelHeight();
+    CHECK(pageHBefore > drawer.canvasRect().h);
+    CHECK(drawer.maxScrollY() > 0);
+    CHECK(drawer.scrollY() == 0);
+
+    // Draw a vertical stroke near the top of the A4 page.
+    const Rect cv = drawer.canvasRect();
+    const Point p0{cv.x + 200, cv.y + 100};
+    const Point p1{cv.x + 200, cv.y + 300};
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Down, p0), nav));
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Move, p1), nav));
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Up, p1), nav));
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 1);
+    const float y0Before = drawer.doc().pages[0].strokes[0].pts.front().y;
+    const float y1Before = drawer.doc().pages[0].strokes[0].pts.back().y;
+
+    // Expand drawer (↕): fixed page height stays identical (no stretching!) while more of the page becomes visible.
+    const int canvasHBefore = drawer.canvasRect().h;
+    drawer.onGesture(tapAt(drawer.expandRect().center()), nav);
+    CHECK(drawer.expanded());
+    CHECK(drawer.canvasRect().h > canvasHBefore);
+    CHECK(drawer.pagePixelHeight() == pageHBefore);
+    CHECK(drawer.doc().pages[0].strokes[0].pts.front().y == doctest::Approx(y0Before));
+    CHECK(drawer.doc().pages[0].strokes[0].pts.back().y == doctest::Approx(y1Before));
+
+    // Swipe Up scrolls down the fixed A4 page; Swipe Down scrolls back up.
+    const Point mid = drawer.canvasRect().center();
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x, mid.y - 200}, mid, Direction::Up}, nav);
+    CHECK(drawer.scrollY() > 0);
+    const int scrolledY = drawer.scrollY();
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x, mid.y + 200}, mid, Direction::Down}, nav);
+    CHECK(drawer.scrollY() < scrolledY);
+
+    // Overflow menu Row 1 cycles Page size (A4 -> Letter), re-projects strokes without stretching, and notifies callback.
+    drawer.onGesture(tapAt(drawer.moreRect().center()), nav);
+    drawer.onGesture(tapAt(drawer.overflowRowRect(1).center()), nav);
+    CHECK(drawer.currentPageSize() == ScribblePageSize::Letter);
+    CHECK(changedTo == ScribblePageSize::Letter);
+    const double a4Aspect = scribblePageDims(ScribblePageSize::A4).aspect();
+    const double letterAspect = scribblePageDims(ScribblePageSize::Letter).aspect();
+    CHECK(drawer.doc().pages[0].strokes[0].pts.back().y ==
+          doctest::Approx(static_cast<float>(y1Before * (a4Aspect / letterAspect))).epsilon(0.01));
+}
+
+TEST_CASE("scribble drawer: opens last modified page by default and jumps to page by number via GoToPageScreen") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord paper;
+    paper.key = "PAPERJMP";
+    paper.itemType = "journalArticle";
+    paper.title = "Multi-page Scratchpad Paper";
+    lib.upsertItem(paper);
+    AttachmentRecord att;
+    att.key = "PDFJMP01";
+    att.parentKey = "PAPERJMP";
+    att.contentType = "application/pdf";
+    att.filename = "paper.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+
+    ScribbleDoc doc;
+    for (int i = 1; i <= 6; ++i) {
+        ScribblePage pg;
+        pg.id = "p" + std::to_string(i);
+        pg.size = ScribblePageSize::A4;
+        pg.modifiedMs = (i == 4) ? 900000 : (1000 * i);  // page 4 was edited most recently!
+        pg.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.1f}, {0.3f, 0.2f}}});
+        doc.pages.push_back(std::move(pg));
+    }
+    lib.saveScribbleDoc("PAPERJMP", "SCRIBJMP", kMyLibrary, serializeScribbleDoc(doc), false, 900000);
+
+    auto row = lib.rowFor("PAPERJMP");
+    REQUIRE(row);
+    FakeNav nav(lib);
+    auto reader = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 3;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    reader->onShow(nav);
+    for (int i = 0; i < 40 && !reader->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        reader->onTick(nav);
+    }
+    REQUIRE(reader->ready());
+
+    // Opening Scratch without a pin jumps straight to last modified page (page 4 of 6).
+    reader->onGesture(tapAt(reader->scratchRect().center()), nav);
+    REQUIRE(reader->scribbleOpen());
+    REQUIRE(reader->scribbleDrawer()->currentPage1Based() == 4);
+
+    // Tapping the "4/6" counter pushes GoToPageScreen; entering "2" + Go jumps to page 2!
+    const size_t pushedBefore = nav.pushed.size();
+    reader->onGesture(tapAt(reader->scribbleDrawer()->pageNumRect().center()), nav);
+    REQUIRE(nav.pushed.size() == pushedBefore + 1);
+    auto* goScreen = dynamic_cast<GoToPageScreen*>(nav.pushed.back().get());
+    REQUIRE(goScreen != nullptr);
+    goScreen->onGesture(tapAt(GoToPageScreen::keyRect("2").center()), nav);
+    goScreen->onGesture(tapAt(GoToPageScreen::keyRect("Go").center()), nav);
+    CHECK(reader->scribbleDrawer()->currentPage1Based() == 2);
+}
+
+TEST_CASE("scribble_pdf: smooth cubic Bezier curves, legacy v1 Half-Letter compatibility, and A4 MediaBox") {
+    // Legacy v1 JSON without "size" key parses cleanly as HalfLetter (612 x 396 pt).
+    const std::string legacyJson = R"({"v":1,"pages":[{"id":"old","grid":"dots","strokes":[{"t":"pen","c":"#000000","w":3,"p":[0.1,0.2,0.5,0.6]}]}]})";
+    const auto legacy = parseScribbleDoc(legacyJson);
+    REQUIRE(legacy.has_value());
+    REQUIRE(legacy->pages.size() == 1);
+    CHECK(legacy->pages[0].size == ScribblePageSize::HalfLetter);
+
+    // Curved stroke exports as smooth PDF cubic Bezier curves ('c') on an A4 MediaBox.
+    ScribbleDoc doc;
+    ScribblePage pg;
+    pg.id = "curve1";
+    pg.size = ScribblePageSize::A4;
+    pg.modifiedMs = 55555;
+    ScribbleStroke st;
+    st.tool = ScribbleTool::Pen;
+    st.color = "#000000";
+    st.width = 2.8f;
+    for (int i = 0; i <= 20; ++i) {
+        const float t = static_cast<float>(i) / 20.0f;
+        st.pts.push_back({0.15f + 0.70f * t, 0.30f + 0.12f * std::sin(t * 6.283185f)});
+    }
+    pg.strokes.push_back(st);
+    doc.pages.push_back(pg);
+
+    const std::string pdf = encodeScribblePdf(doc);
+    CHECK(pdf.find("/MediaBox [0 0 595.28 841.89]") != std::string::npos);
+
+    // Decode lossless JSON back and verify size & modifiedMs survive round-trip.
+    const auto decoded = decodeScribblePdf(pdf);
+    REQUIRE(decoded.has_value());
+    REQUIRE(decoded->pages.size() == 1);
+    CHECK(decoded->pages[0].size == ScribblePageSize::A4);
+    CHECK(decoded->pages[0].modifiedMs == 55555);
+
+    // Smooth path builder emits cubic curves for smooth arcs and preserves sharp cusps.
+    std::vector<ScribbleVec2> arc;
+    for (int i = 0; i <= 10; ++i) {
+        const double a = i * 0.25;
+        arc.push_back({100.0 + 40.0 * std::cos(a), 100.0 + 40.0 * std::sin(a)});
+    }
+    const auto segs = buildSmoothStrokePath(arc);
+    int cubics = 0;
+    for (const auto& seg : segs)
+        if (!seg.line) ++cubics;
+    CHECK(cubics >= 8);
+
+    // Sharp V cusp preserves its apex as a crisp line segment.
+    const std::vector<ScribbleVec2> sharpV = {{0, 0}, {50, 100}, {100, 0}};
+    const auto vSegs = buildSmoothStrokePath(sharpV);
+    REQUIRE(vSegs.size() == 2);
+    CHECK(vSegs[0].line);
+    CHECK(vSegs[0].end.x == doctest::Approx(50.0));
+    CHECK(vSegs[0].end.y == doctest::Approx(100.0));
 }

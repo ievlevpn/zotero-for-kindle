@@ -31,6 +31,7 @@ constexpr int kIntervals[4] = {0, 5, 10, 30};
 constexpr const char* kIntervalLabels[4] = {"Off", "5 min", "10 min", "30 min"};
 constexpr const char* kUiScaleLabels[4] = {"Auto", "Standard", "Large", "Larger"};
 constexpr const char* kPdfContrastLabels[4] = {"Off", "Light", "Medium", "Dark"};
+constexpr const char* kScribblePageLabels[4] = {"A4", "Letter", "A5", "Wide"};
 
 struct SyncRows {
     int account, webDav, readTag, interval, highlights, storage, rule;
@@ -47,10 +48,10 @@ constexpr DisplayRows kDisplayCompact{248, 504, 760, 910, 26};
 const DisplayRows& displayRows() { return H() < 1450 ? kDisplayCompact : kDisplayRows; }
 
 struct AppRows {
-    int plugins, home, about, rowH, rule;
+    int plugins, home, scribble, about, rowH, rule;
 };
-constexpr AppRows kAppRows{256, 386, 526, 120, 24};
-constexpr AppRows kAppNoHome{256, 0, 396, 120, 24};
+constexpr AppRows kAppRows{256, 386, 516, 756, 120, 24};
+constexpr AppRows kAppNoHome{256, 0, 386, 626, 120, 24};
 const AppRows& appRows(bool home) { return home ? kAppRows : kAppNoHome; }
 
 Rect fourButtonRect(int i, int y) {
@@ -112,6 +113,7 @@ Rect SettingsScreen::homeRect() const {
     const AppRows& r = appRows(homeRow_);
     return {kMargin, r.home - r.rule, W() - 2 * kMargin, r.rowH};
 }
+Rect SettingsScreen::scribblePageSizeRect(int i) const { return fourButtonRect(i, appRows(homeRow_).scribble + 114); }
 Rect SettingsScreen::aboutTextRect() const { return {kMargin, appRows(homeRow_).about + 54, W() - 2 * kMargin - 460, 96}; }
 Rect SettingsScreen::updateRect() const { return {W() - kMargin - 420, appRows(homeRow_).about + 20, 420, 80}; }
 
@@ -166,6 +168,7 @@ void SettingsScreen::load(Nav& nav) {
     uiScale_ = s.uiScale;
     pdfContrast_ = s.pdfContrast;
     fullscreen_ = s.fullscreenReading;
+    scribblePageSize_ = s.scribblePageSize;
     autoUiScale_ = nav.autoUiScale();
     allOffline_ = lib.allAnnotationsOffline();
     readTag_ = lib.readTag();
@@ -324,6 +327,11 @@ void SettingsScreen::draw(Canvas& canvas) {
         centredText(cr, homeLine_, value, {home.x + 300, home.y, home.w - 350, home.h}, Align::Right);
         centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {home.x + home.w - 30, home.y, 30, home.h}, Align::Right);
     }
+    hRule(cr, r.scribble - r.rule, kMargin, W() - kMargin);
+    drawText(cr, "Scratchpad page", label, {kMargin, r.scribble, w, 50}, 1);
+    drawText(cr, "Fixed page size for new Scribbles.pdf pages. Swipe up/down to scroll.", value,
+             {kMargin, r.scribble + 52, w, 56}, 1);
+    for (int i = 0; i < 4; ++i) drawButton(cr, scribblePageSizeRect(i), kScribblePageLabels[i], i == scribblePageSize_);
     hRule(cr, r.about - r.rule, kMargin, W() - kMargin);
 
     drawText(cr, "Zotero for Kindle", label, {kMargin, r.about, w - 460, 50}, 1);
@@ -483,6 +491,17 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
     }
 
     // Tab::App
+    for (int i = 0; i < 4; ++i) {
+        if (scribblePageSizeRect(i).contains(g.pos)) {
+            if (i != scribblePageSize_) {
+                AppSettings st = loadSettings(nav.library(), nav.device());
+                st.scribblePageSize = scribblePageSize_ = i;
+                saveSettings(nav.library(), nav.device(), st);
+                nav.damage({0, appRows(homeRow_).scribble, W(), 210}, Waveform::Ui);
+            }
+            return;
+        }
+    }
     if (updateRect().contains(g.pos)) {
         if (!updater_ || checking_) return;
         if (hasReadyUpdate()) {

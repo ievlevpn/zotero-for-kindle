@@ -24,7 +24,7 @@ namespace zk {
 class ScribbleDrawer {
 public:
     enum class Tool { Pen, Marker, Highlighter, Eraser };
-    enum class Result { Open, Closed, RequestPin };
+    enum class Result { Open, Closed, RequestPin, RequestGoToPage };
 
     struct Callbacks {
         std::function<void(const ScribbleDoc&, bool dirty)> save;
@@ -34,18 +34,28 @@ public:
         std::function<void(int page1Based, bool adjustPins)> onPageDeleted;
         // Called when the user deletes the last remaining page (scratchpad is now empty and should be removed).
         std::function<void()> onDeletedAll;
+        // Called when the user changes the page size in the drawer overflow menu (persist as default).
+        std::function<void(ScribblePageSize)> onDefaultSizeChanged;
     };
 
-    ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw = true);
+    ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw = true,
+                   ScribblePageSize defaultSize = ScribblePageSize::A4);
     void setAllowFingerDraw(bool allow) { allowFingerDraw_ = allow; }
     bool allowFingerDraw() const { return allowFingerDraw_; }
 
     Rect rect() const;        // full drawer bounds
     Rect barRect() const;     // lean single icon bar at top of drawer
-    Rect canvasRect() const;  // drawing canvas below the bar
+    Rect canvasRect() const;  // drawing canvas viewport below the bar
+    Rect pageSheetRect() const;  // visible portion of the fixed-size page inside canvasRect()
+    int pagePixelHeight() const;  // full fixed-size page drawable height in screen pixels
+    int scrollY() const;          // clamped vertical scroll offset inside the current page
+    int maxScrollY() const;       // maximum vertical scroll offset (0 if whole page fits)
+    bool scrollBy(int deltaPx, Nav& nav);
+    ScribblePageSize currentPageSize() const { return doc_.pages[page_].size; }
 
     // Toolbar icon hit targets (in window coordinates).
     Rect prevRect() const;
+    Rect pageNumRect() const;
     Rect nextRect() const;
     Rect addPageRect() const;
     Rect penRect() const;
@@ -100,7 +110,10 @@ private:
     ScribblePage& currentPage() { return doc_.pages[page_]; }
     const ScribblePage& currentPage() const { return doc_.pages[page_]; }
     ScribblePoint toNorm(Point p) const;
+    ScribblePoint toNormVec(ScribbleVec2 p) const;
     Point toPx(ScribblePoint pt) const;
+    ScribbleVec2 toPxVec(ScribblePoint pt) const;
+    Rect scrollTrackRect() const;
     Rect strokeBounds(const ScribbleStroke& st) const;
     std::string activeColor() const;
     float activeLogicalWidth() const;
@@ -120,7 +133,9 @@ private:
     Callbacks cb_;
     bool color_ = false;
     bool allowFingerDraw_ = true;
+    ScribblePageSize defaultSize_ = ScribblePageSize::A4;
     int page_ = 0;
+    int scrollY_ = 0;
     bool expanded_ = false;
     bool pinArmed_ = false;
     Tool tool_ = Tool::Pen;

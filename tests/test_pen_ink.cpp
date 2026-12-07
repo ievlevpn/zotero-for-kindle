@@ -11,6 +11,7 @@
 #include "fake_sync.h"
 #include "fixture_library.h"
 #include "screens/reader.h"
+#include "screens/reader_menus.h"
 #include "store/db.h"
 #include "ui/canvas.h"
 #include "ui/metrics.h"
@@ -1273,4 +1274,67 @@ TEST_CASE("palm: a finger's long press lifted before selection arrives is droppe
     CHECK_FALSE(rig.reader->selection());
     CHECK_FALSE(rig.reader->annotationBar());
     CHECK(rig.reader->onPen(pen(PenEvent::Type::Down, {600, 900}), rig.nav));
+}
+
+TEST_CASE("pen & highlight footer popover: mode toggles stay open, colour dots apply and close; EPUB shows highlight only") {
+    {
+        InkRig rig(DocType::Pdf);
+        rig.reader->onPen(pen(PenEvent::Type::Near, {600, 600}), rig.nav);
+        rig.reader->onPen(pen(PenEvent::Type::Leave, {600, 600}), rig.nav);
+        REQUIRE(rig.reader->penControls());
+
+        rig.reader->onGesture(tapAt(rig.reader->colourChipRect().center()), rig.nav);
+        REQUIRE(rig.reader->paletteOpen());
+        CHECK(rig.reader->paletteBounds() == ReaderScreen::paletteRect());
+
+        // Mode & width toggles apply immediately and keep the popover open.
+        rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(1).center()), rig.nav);
+        CHECK(rig.reader->penButtonHighlights());
+        CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->palettePenModeRect(1).center()), rig.nav);
+        CHECK_FALSE(rig.reader->penWrites());
+        CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->palettePenWidthRect(2).center()), rig.nav);
+        CHECK(rig.reader->penWidth() == 2);
+        CHECK(rig.reader->paletteOpen());
+
+        // Tapping a colour dot picks it and closes the popover.
+        rig.reader->onGesture(tapAt(rig.reader->paletteDotRect(0, 2).center()), rig.nav);
+        CHECK(rig.reader->highlightColour() == "#5fb236");
+        CHECK_FALSE(rig.reader->paletteOpen());
+    }
+
+    {
+        InkRig rig(DocType::Epub);
+        rig.reader->onPen(pen(PenEvent::Type::Near, {600, 600}), rig.nav);
+        rig.reader->onPen(pen(PenEvent::Type::Leave, {600, 600}), rig.nav);
+        REQUIRE(rig.reader->penControls());
+
+        // EPUB footer popover is compact (Highlight section only: no Pen rows).
+        rig.reader->onGesture(tapAt(rig.reader->colourChipRect().center()), rig.nav);
+        REQUIRE(rig.reader->paletteOpen());
+        CHECK(rig.reader->paletteBounds().h < ReaderScreen::paletteRect().h);
+        CHECK(rig.reader->palettePenModeRect(0).empty());
+        CHECK(rig.reader->palettePenWidthRect(0).empty());
+        CHECK(rig.reader->paletteDotRect(1, 0).empty());
+
+        rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(1).center()), rig.nav);
+        CHECK(rig.reader->penButtonHighlights());
+        CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->paletteDotRect(0, 1).center()), rig.nav);
+        CHECK(rig.reader->highlightColour() == "#ff6666");
+        CHECK_FALSE(rig.reader->paletteOpen());
+
+        // Top-bar Pen icon also works on EPUB and opens the Highlight-only docked panel.
+        rig.reader->onGesture(tapAt({618, 700}), rig.nav);
+        REQUIRE(rig.reader->menus());
+        REQUIRE(rig.reader->menus()->showsPenOptions());
+        rig.reader->onGesture(tapAt(ReaderMenus::penIconRect().center()), rig.nav);
+        REQUIRE(rig.reader->menus()->penOpen());
+        CHECK(rig.reader->menus()->penRect(0).empty());
+        rig.reader->onGesture(tapAt(rig.reader->menus()->penButtonRect(0).center()), rig.nav);
+        CHECK_FALSE(rig.reader->penButtonHighlights());
+        Canvas c(metrics().width, metrics().height);
+        rig.reader->draw(c);
+    }
 }

@@ -34,6 +34,7 @@ public:
     static Rect topBarRect();
     static Rect panelRect();
     static Rect backRect();
+    static Rect penIconRect();   // top bar: opens Pen & Highlight panel (pen-enabled Kindles)
     static Rect searchRect();
     static Rect syncIconRect();
     static Rect contentsIconRect();
@@ -59,21 +60,29 @@ public:
     static Rect lightPanelRect();
     static Rect lightSliderRect();
     static Rect displayPanelRect();
-    Rect displayPanelBounds() const;    // taller by one row on PDF with pen (Contrast row)
-    Rect pdfContrastRect(int i) const;  // PDF: 0 Off, 1 Light, 2 Medium, 3 Dark
+    Rect displayPanelBounds() const;    // PDF: 3-4 pure display rows; EPUB: 5-6 typography/layout rows
+    static Rect pdfContrastRect(int i);  // PDF Display: 0 Off, 1 Light, 2 Medium, 3 Dark
     static Rect fontRowRect();  // "Font  Bookerly ›": opens the font pop-up
     static Rect sizeMinusRect();
     static Rect sizePlusRect();
     static Rect marginRect(int i);   // EPUB: Narrow, Normal, Wide, Extra wide (a share of the page width)
-    static Rect pdfViewRect(int i);  // PDF, same row: 0 the Page, 1 Trim its margins, 2 Columns
+    static Rect pdfViewRect(int i);  // PDF Display: 0 Page, 1 Trim, 2 Columns
     static Rect spacingRect(int i);  // 100, 120, 140 %
     static Rect orientationRect(int i);  // 0 Portrait, 1 Landscape, 2 Two columns (EPUB in landscape)
+    Rect displayOrientationRect(int i) const;  // active Display panel's Orientation row (PDF or EPUB)
     // Color panels (Metrics::colorPanel): a Color row below Orientation, 0 On, 1 Off (empty if not shown).
     static bool colorRowShown();
     static Rect colorRect(int i);
-    static Rect penRect(int i);
-    Rect penButtonRect(int i) const;  // Pen button: Select, Highlight (PDF: below Contrast when pen shown)
-    static Rect penWidthRect(int i);     // PDF once a pen was used: 0 Thin, 1 Medium, 2 Thick          // PDF once a pen was used: 0 Write, 1 Tap
+    Rect displayColorRect(int i) const;  // active Display panel's Color row (PDF or EPUB)
+
+    // Pen & Highlight panel (separate from Display; opened via top-bar pen icon).
+    bool penOpen() const { return penOpen_; }
+    Rect penPanelBounds() const;
+    Rect penButtonRect(int i) const;   // Highlight: Side button 0 Select, 1 Highlight
+    Rect penHighlightDot(int i) const; // Highlight: 8 Zotero colours
+    Rect penRect(int i) const;         // PDF Pen: 0 Write, 1 Tap
+    Rect penWidthRect(int i) const;    // PDF Pen: 0 Thin, 1 Medium, 2 Thick
+    Rect penInkDot(int i) const;       // PDF Pen: 0 Black, 1..8 Zotero colours
 
     bool displayOpen() const { return displayOpen_; }
     bool showsTextOptions() const;
@@ -112,6 +121,7 @@ private:
     bool lightOpen_ = false;
     bool lightDragging_ = false;
     bool displayOpen_ = false;
+    bool penOpen_ = false;
     std::optional<size_t> picker_;  // the font pop-up's page
     // A page of the pop-up: its fonts, fonts()[from, to).
     struct PickerPage {
@@ -127,6 +137,8 @@ private:
     void drawPicker(cairo_t*);
     bool onDisplayTap(Point, Nav&);
     void drawDisplay(cairo_t*);
+    bool onPenTap(Point, Nav&);
+    void drawPen(cairo_t*);
     int light_ = -1;
     bool syncing_ = false;
     bool landscape_ = false;  // the setting, read when the menus open and changed by the row

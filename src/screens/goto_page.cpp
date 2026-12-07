@@ -53,8 +53,10 @@ PadLayout padLayout() {
 
 }  // namespace
 
-GoToPageScreen::GoToPageScreen(int pageCount, int currentPage, std::function<void(int)> go, bool reading)
-    : pageCount_(pageCount), current_(currentPage), go_(std::move(go)), reading_(reading) {}
+GoToPageScreen::GoToPageScreen(int pageCount, int currentPage, std::function<void(int)> go, bool reading,
+                               std::string title, bool allowPercent)
+    : pageCount_(pageCount), current_(currentPage), go_(std::move(go)), reading_(reading),
+      title_(title.empty() ? "Go to" : std::move(title)), allowPercent_(allowPercent) {}
 
 Rect GoToPageScreen::keyRect(const std::string& key) {
     const PadLayout l = padLayout();
@@ -68,7 +70,7 @@ Rect GoToPageScreen::keyRect(const std::string& key) {
 void GoToPageScreen::draw(Canvas& canvas) {
     cairo_t* cr = canvas.cr();
     fillRect(cr, {0, 0, W(), metrics().height}, 255);
-    drawHeader(cr, "Go to", true);
+    drawHeader(cr, title_, true);
     const PadLayout l = padLayout();
     // The field.
     const Rect field{l.left, l.fieldY, l.width, l.fieldH};
@@ -80,11 +82,16 @@ void GoToPageScreen::draw(Canvas& canvas) {
     centredText(cr, empty ? "Page " + std::to_string(current_ + 1) : entry_,
                 {kSans, 13, empty ? 400 : 700, false, empty ? kTertiary : kInk},
                 {field.x + 30, field.y, field.w - 60, field.h}, Align::Left);
-    drawText(cr, error_.empty() ? "1–" + std::to_string(pageCount_) + ", or a percentage" : error_,
+    const std::string hint = allowPercent_ ? ("1–" + std::to_string(pageCount_) + ", or a percentage")
+                                           : ("Enter page number 1–" + std::to_string(pageCount_));
+    drawText(cr, error_.empty() ? hint : error_,
              {kSans, 7.5, error_.empty() ? 400 : 700, false, error_.empty() ? kSecondary : kInk},
              {l.left, field.y + field.h + 16, l.width, 50}, 1);
     for (const auto& row : kKeys)
-        for (const char* k : row) drawButton(cr, keyRect(k), k, false);
+        for (const char* k : row) {
+            if (!allowPercent_ && std::string(k) == "%") continue;
+            drawButton(cr, keyRect(k), k, false);
+        }
     drawButton(cr, keyRect("Go"), "Go", true);
 }
 
@@ -94,8 +101,10 @@ void GoToPageScreen::onGesture(const Gesture& g, Nav& nav) {
         nav.pop();
         return;
     }
-    for (const char* k : {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "%", "⌫", "Go"})
+    for (const char* k : {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "%", "⌫", "Go"}) {
+        if (!allowPercent_ && std::string(k) == "%") continue;
         if (keyRect(k).contains(g.pos)) return press(k, nav);
+    }
 }
 
 void GoToPageScreen::press(const std::string& key, Nav& nav) {

@@ -539,9 +539,11 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
     reader->onShow(nav);
     CHECK(reader->layout().pdfContrast == 1);
 
-    // Display panel rows (Contrast vs Side button) must not overlap even on Colorsoft Landscape with pen.
+    // Display panel (pure page appearance) and Pen & Highlight panel (separate top-bar icon) must
+    // fit cleanly without overlapping the top bar, even on Colorsoft Landscape with a pen.
     reader->onPen(PenEvent{PenEvent::Type::Near, {500, 500}}, nav);
     REQUIRE(reader->penSeen());
+    nav.scale = 1.0;
     Metrics csLand = prev;
     csLand.width = 1648;
     csLand.height = 1236;
@@ -550,8 +552,49 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
     nav.caps.panel = true;
     nav.caps.on = true;
     reader->onResize(nav);
-    const Rect contrastRow = reader->menus()->pdfContrastRect(0);
-    const Rect penBtnRow = reader->menus()->penButtonRect(0);
-    CHECK(contrastRow.y + contrastRow.h <= penBtnRow.y);
-    CHECK(reader->menus()->displayPanelBounds().y >= ReaderMenus::topBarRect().h);
+    const Rect dispBounds = reader->menus()->displayPanelBounds();
+    CHECK(dispBounds.y >= ReaderMenus::topBarRect().h);
+    CHECK(ReaderMenus::pdfViewRect(0).y + ReaderMenus::pdfViewRect(0).h <= ReaderMenus::pdfContrastRect(0).y);
+    CHECK(ReaderMenus::pdfContrastRect(0).y + ReaderMenus::pdfContrastRect(0).h <=
+          reader->menus()->displayOrientationRect(0).y);
+    CHECK(reader->menus()->displayOrientationRect(0).y + reader->menus()->displayOrientationRect(0).h <=
+          reader->menus()->displayColorRect(0).y);
+
+    // Tapping the top-bar Pen icon switches from Display to the unified Pen & Highlight panel.
+    REQUIRE(reader->menus()->showsPenOptions());
+    reader->onGesture(tapAt(ReaderMenus::penIconRect().center()), nav);
+    REQUIRE(reader->menus()->penOpen());
+    CHECK_FALSE(reader->menus()->displayOpen());
+    const Rect penBounds = reader->menus()->penPanelBounds();
+    CHECK(penBounds.y >= ReaderMenus::topBarRect().h);
+    CHECK(reader->menus()->penButtonRect(0).y + reader->menus()->penButtonRect(0).h <=
+          reader->menus()->penHighlightDot(0).y);
+    CHECK(reader->menus()->penHighlightDot(0).y + reader->menus()->penHighlightDot(0).h <=
+          reader->menus()->penRect(0).y);
+    CHECK(reader->menus()->penRect(0).y + reader->menus()->penRect(0).h <=
+          reader->menus()->penWidthRect(0).y);
+    CHECK(reader->menus()->penWidthRect(0).y + reader->menus()->penWidthRect(0).h <=
+          reader->menus()->penInkDot(0).y);
+
+    // Every control in Pen & Highlight works and keeps the panel open.
+    reader->onGesture(tapAt(reader->menus()->penButtonRect(1).center()), nav);
+    CHECK(reader->penButtonHighlights());
+    CHECK(reader->menus()->penOpen());
+    reader->onGesture(tapAt(reader->menus()->penHighlightDot(1).center()), nav);
+    CHECK(reader->highlightColour() == "#ff6666");
+    reader->onGesture(tapAt(reader->menus()->penRect(1).center()), nav);
+    CHECK_FALSE(reader->penWrites());
+    reader->onGesture(tapAt(reader->menus()->penWidthRect(2).center()), nav);
+    CHECK(reader->penWidth() == 2);
+    reader->onGesture(tapAt(reader->menus()->penInkDot(4).center()), nav);
+    CHECK(reader->inkColour() == "#2ea8e5");
+    CHECK(reader->menus()->penOpen());
+
+    Canvas landCanvas(csLand.width, csLand.height);
+    reader->draw(landCanvas);
+
+    // Opening Display closes the Pen & Highlight panel.
+    reader->onGesture(tapAt(reader->menus()->cell(2).center()), nav);
+    CHECK(reader->menus()->displayOpen());
+    CHECK_FALSE(reader->menus()->penOpen());
 }

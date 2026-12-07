@@ -15,6 +15,7 @@
 #include "docs/scribble_pdf.h"
 #include "screens/annotation_bar.h"
 #include "screens/book_search.h"
+#include "screens/goto_page.h"
 #include "screens/note_popup.h"
 #include "plugins/events.h"
 #include "plugins/identifiers.h"
@@ -1149,6 +1150,19 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
                 closeScribble(nav);
                 return;
             }
+            if (res == ScribbleDrawer::Result::RequestGoToPage) {
+                nav.push(std::make_unique<GoToPageScreen>(
+                    scribble_->pageCount(), scribble_->currentPage1Based() - 1,
+                    [this, n = &nav](int page0) {
+                        if (!scribble_) return;
+                        if (scribble_->goToPage(page0 + 1)) {
+                            syncScribbleSystemInk(*n);
+                            n->redrawAll(Waveform::Quality);
+                        }
+                    },
+                    true, "Go to scratch page", false));
+                return;
+            }
             if (res == ScribbleDrawer::Result::RequestPin) {
                 scribblePinArmed_ = scribble_->pinArmed();
                 nav.damage(areaBannerRect(), scribblePinArmed_ ? Waveform::Ui : Waveform::Quality);
@@ -1203,13 +1217,43 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         }
         return;
     }
-    if (paletteOpen_) {  // any gesture closes it; a tap on a colour chooses it
-        paletteOpen_ = false;
-        if (g.type == GestureType::Tap)
-            for (int row = 0; row < 2; ++row)
+    if (paletteOpen_) {
+        const Rect bounds = paletteBounds();
+        if (g.type == GestureType::Tap && bounds.contains(g.pos)) {
+            const bool isPdf = type_ == DocType::Pdf;
+            for (int i = 0; i < 2; ++i)
+                if (paletteSideButtonRect(i).contains(g.pos)) {
+                    setPenButtonHighlights(i == 1, nav);
+                    nav.damage(bounds, Waveform::Ui);
+                    return;
+                }
+            if (isPdf) {
+                for (int i = 0; i < 2; ++i)
+                    if (palettePenModeRect(i).contains(g.pos)) {
+                        setPenWrites(i == 0, nav);
+                        nav.damage(bounds, Waveform::Ui);
+                        return;
+                    }
+                for (int i = 0; i < 3; ++i)
+                    if (palettePenWidthRect(i).contains(g.pos)) {
+                        setPenWidth(i, nav);
+                        nav.damage(bounds, Waveform::Ui);
+                        return;
+                    }
+            }
+            for (int row = 0; row < (isPdf ? 2 : 1); ++row)
                 for (int i = 0; i < (row ? 9 : 8); ++i)
-                    if (paletteDot(row, i).contains(g.pos)) choosePaletteColour(row, i, nav);
-        nav.damage(paletteRect(), Waveform::Quality);
+                    if (paletteDotRect(row, i).contains(g.pos)) {
+                        choosePaletteColour(row, i, nav);
+                        paletteOpen_ = false;
+                        nav.damage(bounds, Waveform::Quality);
+                        nav.damage(footerArea(), Waveform::Ui);
+                        return;
+                    }
+            return;  // tap on label/padding inside card: stay open
+        }
+        paletteOpen_ = false;
+        nav.damage(bounds, Waveform::Quality);
         nav.damage(footerArea(), Waveform::Ui);
         return;
     }
@@ -1390,7 +1434,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         }
         if (onUndo) return undoInk(nav);
         paletteOpen_ = true;
-        nav.damage(paletteRect(), Waveform::Ui);
+        nav.damage(paletteBounds(), Waveform::Ui);
         return;
     }
     // A highlight anywhere opens its editor (Pavel); otherwise the outer 30% turns, the middle opens
@@ -1445,7 +1489,7 @@ void ReaderScreen::runPalmTap(Nav& nav) {
     }
     if (t.chip) {
         paletteOpen_ = true;
-        nav.damage(paletteRect(), Waveform::Ui);
+        nav.damage(paletteBounds(), Waveform::Ui);
         return;
     }
     if (t.back && backLabel()) return back(nav);
@@ -1468,7 +1512,7 @@ void ReaderScreen::runPalmTap(Nav& nav) {
 // --- Pen controls: the colour chip, its palette, Undo -------------------------------------------
 
 bool ReaderScreen::penControls() const {
-    return type_ == DocType::Pdf && penOnKindle_ && !readOnly_ && !web_ && !preview_ && image_ && !error_;
+    return (type_ == DocType::Pdf || type_ == DocType::Epub) && penOnKindle_ && !readOnly_ && !web_ && !preview_ && image_ && !error_;
 }
 bool ReaderScreen::scribbleControls() const {
     return type_ == DocType::Pdf && !readOnly_ && !web_ && !preview_ && image_ && !error_ &&
@@ -1476,8 +1520,11 @@ bool ReaderScreen::scribbleControls() const {
 }
 Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 176, H() - kFooterH, 176, kFooterH}; }
 Rect ReaderScreen::colourChipRect() const {
-    const int pageLeft = scribbleControls() ? scratchRect().x - 20 - 180 : W() - kMargin - 260;
-    return {pageLeft - 100, H() - kFooterH, 90, kFooterH};
+    const int pageLeft = scribbleControls() ? scratchRect().x - 20 - 180
+                         : type_ == DocType::Pdf ? W() - kMargin - 260
+                                                 : W() - kMargin - 120;
+    const int w = type_ == DocType::Pdf ? 90 : 50;
+    return {pageLeft - w - 10, H() - kFooterH, w, kFooterH};
 }
 Rect ReaderScreen::undoRect() const { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
 int ReaderScreen::maxScribblePanY() const {
@@ -1499,13 +1546,100 @@ int ReaderScreen::scribblePanY() const {
     const int i = std::clamp(scribbleSlice_, 0, n - 1);
     return (maxScribblePanY() * i) / (n - 1);
 }
-Rect ReaderScreen::paletteRect() {
-    const int w = std::min(W() - 2 * kMargin, 1090);
-    return {W() - kMargin - w, H() - kFooterH - 294, w, 284};
+
+namespace {
+struct FooterPenLayout {
+    Rect bounds;
+    int padX = 30;
+    int labelW = 190;
+    int rowH = 68;
+    int dotRowH = 104;
+    int dotR = 25;
+    int kickerH = 26;
+    int hlKickerY = 0;
+    int sideBtnY = 0;
+    int hlDotsY = 0;
+    int divY = 0;
+    int penKickerY = 0;
+    int penModeY = 0;
+    int penWidthY = 0;
+    int inkDotsY = 0;
+};
+
+FooterPenLayout footerPenLayout(bool isPdf) {
+    FooterPenLayout l;
+    const int w = std::min(W() - 2 * kMargin, 1116);
+    l.padX = 24;
+    l.labelW = std::min(200, std::max(168, (w - 2 * l.padX) / 5));
+    const int gap = 10;
+    int y = 20;
+    l.hlKickerY = y;
+    y += l.kickerH + 6;
+    l.sideBtnY = y;
+    y += l.rowH + gap;
+    l.hlDotsY = y;
+    y += l.dotRowH;
+    if (isPdf) {
+        y += 8;
+        l.divY = y;
+        y += 12;
+        l.penKickerY = y;
+        y += l.kickerH + 6;
+        l.penModeY = y;
+        y += l.rowH + gap;
+        l.penWidthY = y;
+        y += l.rowH + gap;
+        l.inkDotsY = y;
+        y += l.dotRowH;
+    }
+    const int totalH = y + 18;
+    const int x = W() - kMargin - w;
+    const int top = H() - kFooterH - 10 - totalH;
+    l.bounds = {x, top, w, totalH};
+    l.hlKickerY += top;
+    l.sideBtnY += top;
+    l.hlDotsY += top;
+    l.divY += top;
+    l.penKickerY += top;
+    l.penModeY += top;
+    l.penWidthY += top;
+    l.inkDotsY += top;
+    return l;
 }
-Rect ReaderScreen::paletteDot(int row, int i) {
-    const Rect p = paletteRect();
-    return {p.x + 210 + i * 96, p.y + 16 + row * 130, 96, 122};
+
+Rect footerDotAt(const FooterPenLayout& l, int row, int i) {
+    const int left = l.bounds.x + l.padX + l.labelW + 6;
+    const int cellW = (l.bounds.x + l.bounds.w - l.padX - left) / 9;
+    return {left + i * cellW, row ? l.inkDotsY : l.hlDotsY, cellW, l.dotRowH};
+}
+
+Rect footerButtonAt(const FooterPenLayout& l, int y, int count, int i) {
+    const int left = l.bounds.x + l.padX + l.labelW + 20;
+    const int w = (l.bounds.x + l.bounds.w - l.padX - left) / count;
+    return {left + i * w, y, w - 12, l.rowH};
+}
+}  // namespace
+
+Rect ReaderScreen::paletteRect() { return footerPenLayout(true).bounds; }
+Rect ReaderScreen::paletteDot(int row, int i) { return footerDotAt(footerPenLayout(true), row, i); }
+Rect ReaderScreen::paletteBounds() const { return footerPenLayout(type_ == DocType::Pdf).bounds; }
+Rect ReaderScreen::paletteDotRect(int row, int i) const {
+    if (row > 0 && type_ != DocType::Pdf) return {};
+    return footerDotAt(footerPenLayout(type_ == DocType::Pdf), row, i);
+}
+Rect ReaderScreen::paletteSideButtonRect(int i) const {
+    const FooterPenLayout l = footerPenLayout(type_ == DocType::Pdf);
+    return footerButtonAt(l, l.sideBtnY, 2, i);
+}
+Rect ReaderScreen::palettePenModeRect(int i) const {
+    if (type_ != DocType::Pdf) return {};
+    const FooterPenLayout l = footerPenLayout(true);
+    return footerButtonAt(l, l.penModeY, 2, i);
+}
+Rect ReaderScreen::palettePenWidthRect(int i) const {
+    if (type_ != DocType::Pdf) return {};
+    const FooterPenLayout l = footerPenLayout(true);
+    return footerButtonAt(l, l.penWidthY, 3, i);
 }
 Rect ReaderScreen::noteCancelRect(Rect box) { return {box.x + box.w - 30 - 150 - 16 - 160, box.y + 14, 160, 56}; }
 Rect ReaderScreen::noteSaveRect(Rect box) { return {box.x + box.w - 30 - 150, box.y + 14, 150, 56}; }
@@ -2157,10 +2291,14 @@ void ReaderScreen::draw(Canvas& canvas) {
                 cairo_set_line_width(cr, 2);
                 cairo_stroke(cr);
             };
-            const Rect c = colourChipRect();  // the highlight colour, then the ink's
-            dot(c.x + 24, c.y + c.h / 2.0, 17, colour_);
-            dot(c.x + 64, c.y + c.h / 2.0, 17, inkColour_);
-            if (undoShown_) centredText(cr, "Undo", {kSans, 7, 700}, undoRect());
+            const Rect c = colourChipRect();
+            if (type_ == DocType::Pdf) {  // the highlight colour, then the ink's
+                dot(c.x + 24, c.y + c.h / 2.0, 17, colour_);
+                dot(c.x + 64, c.y + c.h / 2.0, 17, inkColour_);
+                if (undoShown_) centredText(cr, "Undo", {kSans, 7, 700}, undoRect());
+            } else {
+                dot(c.x + c.w / 2.0, c.y + c.h / 2.0, 17, colour_);
+            }
         }
         drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {pageX, f.y + 12, pageW, 40}, 1, Align::Right);
     }
@@ -2180,36 +2318,64 @@ void ReaderScreen::draw(Canvas& canvas) {
     }
     if (bar_) bar_->draw(cr, colorOn_);
     if (paletteOpen_ && !menus_) {
-        const Rect p = paletteRect();
+        const bool isPdf = type_ == DocType::Pdf;
+        const FooterPenLayout pl = footerPenLayout(isPdf);
+        const Rect p = pl.bounds;
         roundedRect(cr, p.x + 1.5, p.y + 1.5, p.w - 3, p.h - 3, 18);
         gray(cr, 255);
         cairo_fill_preserve(cr);
         gray(cr, kInk);
         cairo_set_line_width(cr, 3);
         cairo_stroke(cr);
-        for (int row = 0; row < 2; ++row) {
-            const Rect first = paletteDot(row, 0);
-            centredText(cr, row ? "Ink" : "Highlight", {kSans, 7.5, 500}, {p.x + 30, first.y, 175, 80}, Align::Left);
-            for (int i = 0; i < (row ? 9 : 8); ++i) {
-                const std::string hex = row && i == 0 ? "#000000" : zoteroColours()[row ? i - 1 : i].hex;
-                const char* name = row && i == 0 ? "Black" : zoteroColours()[row ? i - 1 : i].name;
-                const Rect d = paletteDot(row, i);
-                const double cx = d.x + d.w / 2.0, cy = d.y + 40;
-                if (colorOn_) rgb(cr, zoteroRgb(hex));
-                else gray(cr, hex == "#000000" ? kInk : shadeOf(hex));
-                cairo_arc(cr, cx, cy, 28, 0, 2 * 3.14159265);
-                cairo_fill_preserve(cr);
-                gray(cr, 120);
-                cairo_set_line_width(cr, 2);
+
+        const TextStyle kicker{kSans, 6, 700, false, kTertiary};
+        const TextStyle label{kSans, 7.5, 500};
+        auto drawDot = [&](const Rect& d, const std::string& hex, const char* name, bool chosen) {
+            const double cx = d.x + d.w / 2.0;
+            const double cy = d.y + pl.dotR + 12;
+            if (colorOn_) rgb(cr, hex == "#000000" ? 0x000000u : zoteroRgb(hex));
+            else gray(cr, hex == "#000000" ? kInk : shadeOf(hex));
+            cairo_arc(cr, cx, cy, pl.dotR, 0, 2 * 3.14159265);
+            cairo_fill_preserve(cr);
+            gray(cr, 120);
+            cairo_set_line_width(cr, 2);
+            cairo_stroke(cr);
+            if (chosen) {
+                gray(cr, kInk);
+                cairo_set_line_width(cr, 4.5);
+                cairo_arc(cr, cx, cy, pl.dotR + 7, 0, 2 * 3.14159265);
                 cairo_stroke(cr);
-                const bool chosen = (row ? inkColour_ : colour_) == hex;
-                if (chosen) {  // the chosen one: a ring
-                    gray(cr, kInk);
-                    cairo_set_line_width(cr, 5);
-                    cairo_arc(cr, cx, cy, 37, 0, 2 * 3.14159265);
-                    cairo_stroke(cr);
-                }
-                centredText(cr, name, {kSans, 5.2, chosen ? 700 : 400, false, kSecondary}, {d.x, d.y + 82, d.w, 36});
+            }
+            const int nameY = static_cast<int>(cy + pl.dotR + 10);
+            const double namePt = d.w < 92 ? 4.8 : 5.2;
+            centredText(cr, name, {kSans, namePt, chosen ? 700 : 400, false, kSecondary},
+                        {d.x - 4, nameY, d.w + 8, std::max(24, d.y + d.h - nameY)});
+        };
+
+        // Highlight section (both PDF and EPUB).
+        drawText(cr, "HIGHLIGHT", kicker, {p.x + pl.padX, pl.hlKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
+        centredText(cr, "Side button", label, {p.x + pl.padX, pl.sideBtnY, pl.labelW, pl.rowH}, Align::Left);
+        for (int i = 0; i < 2; ++i)
+            drawButton(cr, paletteSideButtonRect(i), i ? "Highlight" : "Select", penButtonHighlights_ == (i == 1));
+        centredText(cr, "Colour", label, {p.x + pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
+        for (int i = 0; i < 8; ++i) {
+            const auto& c = zoteroColours()[i];
+            drawDot(paletteDotRect(0, i), c.hex, c.name, colour_ == c.hex);
+        }
+
+        if (isPdf) {
+            hRule(cr, pl.divY, p.x + pl.padX, p.x + p.w - pl.padX, 220);
+            drawText(cr, "PEN", kicker, {p.x + pl.padX, pl.penKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
+            centredText(cr, "Pen", label, {p.x + pl.padX, pl.penModeY, pl.labelW, pl.rowH}, Align::Left);
+            for (int i = 0; i < 2; ++i) drawButton(cr, palettePenModeRect(i), i ? "Tap" : "Write", penWrites_ == (i == 0));
+            static const char* widths[] = {"Thin", "Medium", "Thick"};
+            centredText(cr, "Ink width", label, {p.x + pl.padX, pl.penWidthY, pl.labelW, pl.rowH}, Align::Left);
+            for (int i = 0; i < 3; ++i) drawButton(cr, palettePenWidthRect(i), widths[i], penWidth_ == i);
+            centredText(cr, "Ink colour", label, {p.x + pl.padX, pl.inkDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
+            for (int i = 0; i < 9; ++i) {
+                const std::string hex = i == 0 ? "#000000" : zoteroColours()[i - 1].hex;
+                const char* name = i == 0 ? "Black" : zoteroColours()[i - 1].name;
+                drawDot(paletteDotRect(1, i), hex, name, inkColour_ == hex);
             }
         }
     }
@@ -3369,7 +3535,9 @@ ScribbleDoc ReaderScreen::loadScribbleDoc(Nav& nav) {
         }
     }
     ScribbleDoc doc;
-    doc.pages.push_back(ScribblePage{});
+    ScribblePage first;
+    first.size = scribblePageSizeFromInt(loadSettings(nav.library(), nav.device()).scribblePageSize);
+    doc.pages.push_back(std::move(first));
     return doc;
 }
 
@@ -3418,7 +3586,7 @@ void ReaderScreen::refreshScribbleMeta(Nav& nav) {
 
 void ReaderScreen::syncScribbleSystemInk(Nav& nav) {
     if (scribble_) {
-        nav.setSystemInkRect(scribble_->canvasRect());
+        nav.setSystemInkRect(scribble_->pageSheetRect());
         nav.setSystemInkWidth(scribble_->systemInkWidthPx());
     } else {
         nav.setSystemInkRect({});
@@ -3510,11 +3678,17 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
         scribblePageCount_ = 0;
         n->sync().pushSoon();
     };
+    cb.onDefaultSizeChanged = [n = &nav](ScribblePageSize sz) {
+        AppSettings s = loadSettings(n->library(), n->device());
+        s.scribblePageSize = static_cast<int>(sz);
+        saveSettings(n->library(), n->device(), s);
+    };
 
     // On pen-enabled Kindles (and all Scribe models >= 1800 px), only the stylus draws so resting
     // hands or fingers never leave stray lines on the scratchpad.
     const bool allowFingerDraw = !penOnKindle_ && W() < 1800;
-    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw);
+    const ScribblePageSize defaultSize = scribblePageSizeFromInt(loadSettings(nav.library(), nav.device()).scribblePageSize);
+    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw, defaultSize);
     if (page1Based > 0) scribble_->goToPage(page1Based);
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;
