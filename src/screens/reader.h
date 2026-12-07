@@ -315,6 +315,7 @@ private:
     void refreshHighlights(Nav&);
     void sendAnnotations(Nav&, bool onlyIfChanged);
     void turn(int delta, Nav&);
+    void turnWithZoom(int delta, Nav&, float nx0, float ny0, float nx1, float ny1);
     void openMenus(Nav&);
     bool penAllowed() const;
     void onInk(const RenderEvent&, Nav&);
@@ -523,6 +524,7 @@ private:
         bool menus = false;
         std::optional<Point> link;
         std::optional<Point> edit;
+        Direction zoomPan = Direction::None;
         int64_t dueMs = 0;
     };
     std::optional<PalmTap> palmTap_;

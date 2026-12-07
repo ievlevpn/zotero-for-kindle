@@ -1173,11 +1173,16 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         return Result::Open;
     }
 
-    // Vertical swipe inside the scratchpad scrolls along the fixed-size page (e.g. A4).
+    // Swipes inside the scratchpad: Up/Down scrolls along the fixed-size page (e.g. A4);
+    // Left/Right navigates between existing scratch pages.
     if (g.type == GestureType::Swipe && !hasModal() && !pinArmed_) {
         if (g.dir == Direction::Up || g.dir == Direction::Down) {
             const int step = std::max(120, canvasRect().h * 70 / 100);
             scrollBy(g.dir == Direction::Up ? +step : -step, nav);
+        } else if (g.dir == Direction::Left && page_ + 1 < pageCount()) {
+            if (goToPage(page_ + 2)) nav.damage(rect(), Waveform::Quality);
+        } else if (g.dir == Direction::Right && page_ > 0) {
+            if (goToPage(page_)) nav.damage(rect(), Waveform::Quality);
         }
         return Result::Open;
     }

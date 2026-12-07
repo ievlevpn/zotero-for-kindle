@@ -882,6 +882,19 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
         reader_.turnTo(turnPage / reader_.viewsPerPage() * reader_.viewsPerPage());  // the page, only now
         return;
     }
+    if (g.type == GestureType::Swipe && picker_) {
+        MenuScaleScope scope(uiScale_);
+        const size_t pages = pickerPages().size();
+        const size_t cur = pickerPage();
+        if ((g.dir == Direction::Left || g.dir == Direction::Up) && cur + 1 < pages) {
+            picker_ = cur + 1;
+            damageMenu(nav, fontPickerRect(), Waveform::Ui);
+        } else if ((g.dir == Direction::Right || g.dir == Direction::Down) && cur > 0) {
+            picker_ = cur - 1;
+            damageMenu(nav, fontPickerRect(), Waveform::Ui);
+        }
+        return;
+    }
     if (g.type != GestureType::Tap) return;
     if (picker_) return onPickerTap(g.pos, nav);  // over everything: a tap outside only closes it
     if (displayOpen_ && onDisplayTap(g.pos, nav)) return;

@@ -80,8 +80,11 @@ void NotePopup::draw(cairo_t* cr) const {
 }
 
 NotePopup::Action NotePopup::onGesture(const Gesture& g, Nav& nav) {
-    if (g.type == GestureType::Swipe && (g.dir == Direction::Left || g.dir == Direction::Right)) {
-        const int to = std::clamp(page_ + (g.dir == Direction::Left ? 1 : -1), 0, pages() - 1);
+    if (g.type == GestureType::Swipe) {
+        const int delta = (g.dir == Direction::Left || g.dir == Direction::Up)    ? 1
+                        : (g.dir == Direction::Right || g.dir == Direction::Down) ? -1
+                                                                                  : 0;
+        const int to = std::clamp(page_ + delta, 0, pages() - 1);
         if (to != page_) {
             page_ = to;
             nav.damage(rect_, Waveform::Ui);

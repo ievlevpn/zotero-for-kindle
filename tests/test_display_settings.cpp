@@ -229,6 +229,11 @@ TEST_CASE("font pop-up matches the reviewed golden") {
     r->onGesture(tapAt(r->menus()->fontPickerNextRect().center()), rig.nav);
     r->draw(c);
     test::checkGolden(c, "tests/golden/font-picker-fast.png");
+    // Swipe Right/Down returns to page 1; Swipe Left/Up advances back to page 2.
+    r->onGesture(Gesture{GestureType::Swipe, {900, 500}, {300, 500}, Direction::Right}, rig.nav);
+    CHECK(r->menus()->fontPickerPrevRect().empty());
+    r->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Up}, rig.nav);
+    CHECK(r->menus()->fontPickerNextRect().empty());
 }
 
 TEST_CASE("font pop-up: the Fast fonts as found are in the order Serif, Sans, Mono") {

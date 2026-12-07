@@ -1102,6 +1102,23 @@ TEST_CASE("reader integration: right-aligned Scratch pill, scroll PDF under draw
     CHECK(reader->page() == 0);
     CHECK(reader->scribbleSlice() == reader->scribbleSlices() - 1);
 
+    // Swipes route by g.start (not g.pos): a Swipe Up starting inside the scratchpad that lifts
+    // above its top edge scrolls the scratchpad and NEVER turns the PDF paper above it.
+    const int drawerTop = reader->scribbleDrawer()->rect().y;
+    const int sliceBefore = reader->scribbleSlice();
+    const int scrollBefore = reader->scribbleDrawer()->scrollY();
+    reader->onGesture(Gesture{GestureType::Swipe, {500, drawerTop - 120}, {500, drawerTop + 260}, Direction::Up}, nav);
+    CHECK(reader->scribbleDrawer()->scrollY() > scrollBefore);
+    CHECK(reader->page() == 0);
+    CHECK(reader->scribbleSlice() == sliceBefore);
+
+    // Conversely, a Swipe Down starting in the PDF strip above that lifts inside the scratchpad
+    // scrolls the PDF strip (not the scratchpad).
+    const int scrollAfter = reader->scribbleDrawer()->scrollY();
+    reader->onGesture(Gesture{GestureType::Swipe, {500, drawerTop + 120}, {500, drawerTop - 180}, Direction::Down}, nav);
+    CHECK(reader->scribbleSlice() == sliceBefore - 1);
+    CHECK(reader->scribbleDrawer()->scrollY() == scrollAfter);
+
     // Render smoke test on bottom slice.
     Canvas canvas(kScribe.width, kScribe.height);
     canvas.setPaintRegion({0, 0, kScribe.width, kScribe.height});
@@ -1337,6 +1354,21 @@ TEST_CASE("scribble drawer: fixed A4 page does not stretch on Expand and scrolls
     const int scrolledY = drawer.scrollY();
     drawer.onGesture(Gesture{GestureType::Swipe, {mid.x, mid.y + 200}, mid, Direction::Down}, nav);
     CHECK(drawer.scrollY() < scrolledY);
+
+    // Swipe Left/Right navigates between existing scratch pages (without accidentally creating new ones).
+    drawer.onGesture(tapAt(drawer.addPageRect().center()), nav);  // creates page 2
+    REQUIRE(drawer.pageCount() == 2);
+    CHECK(drawer.currentPage1Based() == 2);
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x + 200, mid.y}, mid, Direction::Right}, nav);
+    CHECK(drawer.currentPage1Based() == 1);
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x - 200, mid.y}, mid, Direction::Left}, nav);
+    CHECK(drawer.currentPage1Based() == 2);
+    // Swipe Left on last page stays on page 2 (does not auto-create page 3).
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x - 200, mid.y}, mid, Direction::Left}, nav);
+    CHECK(drawer.pageCount() == 2);
+    CHECK(drawer.currentPage1Based() == 2);
+    drawer.onGesture(Gesture{GestureType::Swipe, {mid.x + 200, mid.y}, mid, Direction::Right}, nav);
+    CHECK(drawer.currentPage1Based() == 1);
 
     // Overflow menu Row 1 cycles Page size (A4 -> Letter), re-projects strokes without stretching, and notifies callback.
     drawer.onGesture(tapAt(drawer.moreRect().center()), nav);

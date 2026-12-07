@@ -106,6 +106,18 @@ TEST_CASE("pdf columns, reader: Go to page goes to the page's first view") {
     CHECK(rig.waitPage(*r, 12));
 }
 
+TEST_CASE("pdf columns, reader: Swipe Up and Down advance and retreat column slices") {
+    Rig rig;
+    auto r = rig.open();
+    REQUIRE(rig.waitPage(*r, 0));
+    rig.columns(*r);
+    REQUIRE(rig.waitPage(*r, 0));
+    r->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Up}, rig.nav);
+    CHECK(rig.waitPage(*r, 1));
+    r->onGesture(Gesture{GestureType::Swipe, {600, 900}, {600, 300}, Direction::Down}, rig.nav);
+    CHECK(rig.waitPage(*r, 0));
+}
+
 TEST_CASE("pdf columns, reader: a page's bookmark shows on all its views") {
     Rig rig;
     auto r = rig.open();

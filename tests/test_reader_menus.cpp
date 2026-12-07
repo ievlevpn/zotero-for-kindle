@@ -378,6 +378,51 @@ TEST_CASE("reader menus: Zoom area lets user drag a box, pan in 4 directions, an
     reader->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Down}, nav);
     CHECK(reader->layout().zoomY0 < afterUpY0);
 
+    // Edge-swipe page turning in zoom mode: once at an edge, swiping further advances/retreats page
+    // while preserving the zoom box size at the natural entry edge of the new page.
+    auto waitPage = [&](int want) {
+        for (int i = 0; i < 60; ++i) {
+            if (reader->page() == want && !reader->turning()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        return reader->page() == want && !reader->turning();
+    };
+    const float zw = reader->layout().zoomX1 - reader->layout().zoomX0;
+    const float zh = reader->layout().zoomY1 - reader->layout().zoomY0;
+    // Pan right until hitting the right edge on page 0.
+    for (int i = 0; i < 6 && reader->layout().zoomX1 < 0.999f; ++i)
+        reader->onGesture(Gesture{GestureType::Swipe, {300, 600}, {800, 600}, Direction::Left}, nav);
+    REQUIRE(reader->layout().zoomX1 == doctest::Approx(1.0f).epsilon(0.001f));
+    CHECK(reader->page() == 0);
+    // One more Swipe Left at right edge -> advances to page 1 at top-left, staying zoomed!
+    reader->onGesture(Gesture{GestureType::Swipe, {300, 600}, {800, 600}, Direction::Left}, nav);
+    REQUIRE(waitPage(1));
+    CHECK(reader->isZoomed());
+    CHECK(reader->layout().zoomX0 == doctest::Approx(0.0f).epsilon(0.001f));
+    CHECK(reader->layout().zoomY0 == doctest::Approx(0.0f).epsilon(0.001f));
+    CHECK(reader->layout().zoomX1 - reader->layout().zoomX0 == doctest::Approx(zw).epsilon(0.001f));
+    CHECK(reader->layout().zoomY1 - reader->layout().zoomY0 == doctest::Approx(zh).epsilon(0.001f));
+    // Swipe Right at left edge of page 1 -> returns to page 0 at bottom-right!
+    reader->onGesture(Gesture{GestureType::Swipe, {800, 600}, {300, 600}, Direction::Right}, nav);
+    REQUIRE(waitPage(0));
+    CHECK(reader->isZoomed());
+    CHECK(reader->layout().zoomX1 == doctest::Approx(1.0f).epsilon(0.001f));
+    CHECK(reader->layout().zoomY1 == doctest::Approx(1.0f).epsilon(0.001f));
+    // Now at bottom-right of page 0: Swipe Up at bottom edge -> page 1 keeping x0..x1 at top (y0 = 0)!
+    const float keptX0 = reader->layout().zoomX0;
+    reader->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 900}, Direction::Up}, nav);
+    REQUIRE(waitPage(1));
+    CHECK(reader->isZoomed());
+    CHECK(reader->layout().zoomX0 == doctest::Approx(keptX0).epsilon(0.001f));
+    CHECK(reader->layout().zoomY0 == doctest::Approx(0.0f).epsilon(0.001f));
+    // Swipe Down at top edge of page 1 -> returns to page 0 keeping x0..x1 at bottom (y1 = 1)!
+    reader->onGesture(Gesture{GestureType::Swipe, {600, 900}, {600, 300}, Direction::Down}, nav);
+    REQUIRE(waitPage(0));
+    CHECK(reader->isZoomed());
+    CHECK(reader->layout().zoomX0 == doctest::Approx(keptX0).epsilon(0.001f));
+    CHECK(reader->layout().zoomY1 == doctest::Approx(1.0f).epsilon(0.001f));
+
     // Tap "‹ Back to full page" pill (including padded hit area just outside the visual pill) -> exits zoom cleanly.
     const Rect zr = ReaderScreen::zoomResetRect();
     const Rect hit = ReaderScreen::zoomResetHitRect();

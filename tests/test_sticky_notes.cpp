@@ -358,6 +358,10 @@ TEST_CASE("sticky note: the nearest of two notes wins; a long one pages with swi
     CHECK(rig.reader->page() == 0);  // the page didn't turn
     rig.reader->onGesture(Gesture{GestureType::Swipe, {900, 500}, {300, 500}, Direction::Right}, rig.nav);
     CHECK(rig.reader->notePopup()->page() == 0);
+    rig.reader->onGesture(Gesture{GestureType::Swipe, {600, 300}, {600, 800}, Direction::Up}, rig.nav);
+    CHECK(rig.reader->notePopup()->page() == 1);
+    rig.reader->onGesture(Gesture{GestureType::Swipe, {600, 800}, {600, 300}, Direction::Down}, rig.nav);
+    CHECK(rig.reader->notePopup()->page() == 0);
     // A turn closes it.
     rig.reader->turnTo(4);
     CHECK_FALSE(rig.reader->notePopup());

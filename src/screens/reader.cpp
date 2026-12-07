@@ -873,6 +873,51 @@ void ReaderScreen::turn(int delta, Nav& nav) {
     worker_->show(target);
 }
 
+void ReaderScreen::turnWithZoom(int delta, Nav& nav, float nx0, float ny0, float nx1, float ny1) {
+    dropArea();
+    if (!worker_ || page_ < 0) return;
+    linkId_ = 0;
+    commitInk();
+    const int target = (turning_ && turnTarget_ >= 0 ? turnTarget_ : page_) + delta;
+    if (delta > 0 && pageCount_ > 0 && target >= pageCount_ && !finishedSent_ && !preview_) {
+        finishedSent_ = true;
+        plugins::bookEvent(nav.plugins(), nav.library(), "bookFinished", row_.key, row_.attachmentKey);
+    }
+    if (delta > 0 && pageCount_ > 0 && target >= pageCount_ && !endPrompt_ && !preview_ && !nav.library().isRead(row_.key)) {
+        endPrompt_ = true;
+        nav.damage(endPromptRect(), Waveform::Ui);
+    }
+    if (target < 0 || (pageCount_ > 0 && target >= pageCount_)) return;
+    if (linkPopup_) {
+        nav.damage(linkPopupRect(), Waveform::Quality);
+        linkPopup_.reset();
+    }
+    if (editor_) closeEditor(nav);
+    if (selection_ || selecting_ || note_) closeSelection(nav);
+    if (std::abs(layout_.zoomX0 - nx0) > 1e-5f || std::abs(layout_.zoomY0 - ny0) > 1e-5f ||
+        std::abs(layout_.zoomX1 - nx1) > 1e-5f || std::abs(layout_.zoomY1 - ny1) > 1e-5f) {
+        layout_.zoomX0 = nx0;
+        layout_.zoomY0 = ny0;
+        layout_.zoomX1 = nx1;
+        layout_.zoomY1 = ny1;
+        layoutPending_ = true;
+        layoutId_ = worker_->setLayout(layout_, position_);
+    }
+    if (!back_.empty() && ++turnsSinceJump_ >= kBackTurns) back_.clear();
+    if (question_) {
+        answerPosition(false, nav);
+    } else if (!placingAgain_ && (unplaced_ || placeId_ || !placeAfterFirstPage_.empty())) {
+        unplaced_ = false;
+        placeId_ = 0;
+        placeAfterFirstPage_.clear();
+        nav.library().answerRemotePosition(row_.attachmentKey, false, remoteVersion_);
+    }
+    turning_ = true;
+    turnTarget_ = target;
+    turnAskedMs_ = nav.nowMs();
+    worker_->show(target);
+}
+
 void ReaderScreen::clearZoomForNavigation() {
     if (!layout_.hasZoom() || !worker_) return;
     layout_.clearZoom();
@@ -1140,8 +1185,13 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         const Rect vis{0, 0, W(), scribble_->rect().y};
         const bool isDrag = g.type == GestureType::DragStart || g.type == GestureType::DragMove ||
                             g.type == GestureType::DragEnd || g.type == GestureType::LongPressUp;
-        const bool inDrawer = scribble_->hasModal() || scribble_->rect().contains(g.pos) ||
-                              (isDrag && scribble_->rect().contains(g.start));
+        // Swipes belong to whichever pane the finger started in (g.start), so a Swipe Up inside
+        // the scratchpad that lifts above its top edge never scrolls the PDF paper, and a Swipe
+        // Down in the PDF paper that lifts inside the scratchpad never scrolls the scratchpad.
+        const bool inDrawer = scribble_->hasModal() ||
+                              (g.type == GestureType::Swipe ? scribble_->rect().contains(g.start)
+                               : isDrag                     ? (scribble_->rect().contains(g.start) || scribble_->rect().contains(g.pos))
+                                                            : scribble_->rect().contains(g.pos));
         if (inDrawer) {
             const int pageBefore = scribble_->currentPage1Based();
             const bool expandedBefore = scribble_->expanded();
@@ -1402,10 +1452,18 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type == GestureType::Swipe) {
         if (justWrote) return;  // the hand moving between strokes
         if (isZoomed() && ready()) {
+            if (guarded) {
+                PalmTap pt;
+                pt.zoomPan = g.dir;
+                return holdForPalm(nav, pt);
+            }
             panZoom(g.dir, nav);
             return;
         }
-        const int delta = g.dir == Direction::Left ? +1 : g.dir == Direction::Right ? -1 : 0;
+        const bool verticalTurns = type_ == DocType::Pdf && layout_.columnView;
+        const int delta = (g.dir == Direction::Left || (verticalTurns && g.dir == Direction::Up))    ? +1
+                        : (g.dir == Direction::Right || (verticalTurns && g.dir == Direction::Down)) ? -1
+                                                                                                     : 0;
         if (delta != 0 && guarded) {
             PalmTap pt;
             pt.delta = delta;
@@ -1470,6 +1528,7 @@ void ReaderScreen::holdForPalm(Nav& nav, const PalmTap& add) {
     palmTap_->menus |= add.menus;
     if (add.link) palmTap_->link = add.link;
     if (add.edit) palmTap_->edit = add.edit;
+    if (add.zoomPan != Direction::None) palmTap_->zoomPan = add.zoomPan;
     palmTap_->dueMs = nav.nowMs() + kPalmTurnWaitMs;
     nav.wakeAt(palmTap_->dueMs);
 }
@@ -1500,6 +1559,10 @@ void ReaderScreen::runPalmTap(Nav& nav) {
     }
     if (t.link && tapLink(*t.link, nav)) return;
     if (t.edit && editAt(*t.edit, nav)) return;
+    if (t.zoomPan != Direction::None && isZoomed()) {
+        panZoom(t.zoomPan, nav);
+        return;
+    }
     if (t.menus) return openMenus(nav);
     // Quick taps add up, but not past the last page (one more there: the end of the book) or the first.
     const int from = turning_ && turnTarget_ >= 0 ? turnTarget_ : page_;
@@ -2815,9 +2878,29 @@ void ReaderScreen::panZoom(Direction dir, Nav& nav) {
         case Direction::Right: x0 = std::clamp(x0 - stepX, 0.0f, 1.0f - zw); break;
         case Direction::Up: y0 = std::clamp(y0 + stepY, 0.0f, 1.0f - zh); break;
         case Direction::Down: y0 = std::clamp(y0 - stepY, 0.0f, 1.0f - zh); break;
+        case Direction::None: return;
     }
-    if (std::abs(x0 - layout_.zoomX0) > 1e-4f || std::abs(y0 - layout_.zoomY0) > 1e-4f)
+    if (std::abs(x0 - layout_.zoomX0) > 1e-4f || std::abs(y0 - layout_.zoomY0) > 1e-4f) {
         applyZoom(x0, y0, x0 + zw, y0 + zh, nav);
+        return;
+    }
+    // Already at the edge in this direction: turn to the next (Left/Up) or previous (Right/Down)
+    // page, preserving the zoom size at the natural entry edge of the destination page.
+    const int delta = (dir == Direction::Left || dir == Direction::Up) ? +1 : -1;
+    float nx0 = layout_.zoomX0;
+    float ny0 = layout_.zoomY0;
+    if (dir == Direction::Left) {
+        nx0 = 0.0f;
+        ny0 = 0.0f;
+    } else if (dir == Direction::Right) {
+        nx0 = 1.0f - zw;
+        ny0 = 1.0f - zh;
+    } else if (dir == Direction::Up) {
+        ny0 = 0.0f;
+    } else if (dir == Direction::Down) {
+        ny0 = 1.0f - zh;
+    }
+    turnWithZoom(delta, nav, nx0, ny0, nx0 + zw, ny0 + zh);
 }
 
 void ReaderScreen::markArea(Nav& nav) {
@@ -3686,7 +3769,7 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
 
     // On pen-enabled Kindles (and all Scribe models >= 1800 px), only the stylus draws so resting
     // hands or fingers never leave stray lines on the scratchpad.
-    const bool allowFingerDraw = !penOnKindle_ && W() < 1800;
+    const bool allowFingerDraw = !penOnKindle_ && std::max(W(), H()) < 1800;
     const ScribblePageSize defaultSize = scribblePageSizeFromInt(loadSettings(nav.library(), nav.device()).scribblePageSize);
     scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw, defaultSize);
     if (page1Based > 0) scribble_->goToPage(page1Based);
