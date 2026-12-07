@@ -36,7 +36,8 @@ TEST_CASE("update: versions parse and order") {
     CHECK_FALSE(parseVersion(""));
     CHECK_FALSE(parseVersion("v1.2.x"));
     CHECK_FALSE(parseVersion("1..2"));
-    CHECK(appVersion() == *parseVersion(ZK_VERSION));
+    CHECK(appVersion() == *parseVersion(appVersionStr()));
+    CHECK(appVersion() > Version{0, 0, 0});
 }
 
 TEST_CASE("update: base64 round trip") {

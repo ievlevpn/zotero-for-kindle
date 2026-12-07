@@ -22,6 +22,8 @@ std::optional<Version> parseVersion(std::string_view s) {
     return Version{parts[0], parts[1], parts[2]};
 }
 
+const char* appVersionStr() { return ZK_VERSION; }
+
 Version appVersion() {
     static const Version v = parseVersion(ZK_VERSION).value_or(Version{});
     return v;

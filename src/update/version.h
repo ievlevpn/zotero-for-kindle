@@ -15,6 +15,7 @@ struct Version {
 };
 
 std::optional<Version> parseVersion(std::string_view);
-Version appVersion();  // this build's (ZK_VERSION)
+const char* appVersionStr();  // this build's (ZK_VERSION, isolated to version.cpp)
+Version appVersion();         // parsed appVersionStr()
 
 }  // namespace zk

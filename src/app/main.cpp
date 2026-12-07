@@ -43,6 +43,7 @@
 #include "app/stall_watchdog.h"
 #include "platform/device_profile.h"
 #include "ui/metrics.h"
+#include "update/version.h"
 #include "app/startup.h"
 #include "core/log.h"
 #include "net/errors.h"
@@ -397,7 +398,7 @@ double detectSystemUiScale(Lipc& lipc) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    log(LogLevel::Info, "zotero %s starting (backend=%s)", ZK_VERSION, ZK_BACKEND);
+    log(LogLevel::Info, "zotero %s starting (backend=%s)", appVersionStr(), ZK_BACKEND);
     addFontDir(fontDir());
     Paths paths = defaultPaths();
     // A session of days (the Kindle sleeps, the app stays) would otherwise grow the log without
@@ -424,7 +425,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--version")) {
-        std::printf("zotero-for-kindle %s (%s)\n", ZK_VERSION, ZK_BACKEND);
+        std::printf("zotero-for-kindle %s (%s)\n", appVersionStr(), ZK_BACKEND);
         return 0;
     }
     // --device pw5|scribe|kt4: the window to imitate (the desktop; and --screenshot on any build).

@@ -5,8 +5,7 @@ project('zotero-kindle', 'c', 'cpp',
 
 backend = get_option('platform')
 
-add_project_arguments('-DZK_BACKEND="' + backend + '"', '-DZK_VERSION="' + meson.project_version() + '"',
-  language : 'cpp')
+add_project_arguments('-DZK_BACKEND="' + backend + '"', language : 'cpp')
 if backend == 'kindle'
   add_project_arguments('-DZK_KINDLE=1', language : 'cpp')
   # GCC's notes about the GCC 7.1 ARM parameter-passing change; harmless with static libstdc++.
@@ -140,14 +139,21 @@ sync_lib = static_library('zk-sync',
   link_with : monocypher_lib)
 sync_dep = declare_dependency(link_with : [sync_lib, monocypher_lib], dependencies : [zotero_dep, miniz_dep, md5_dep, services_dep, plugin_events_dep])
 
+# Isolated 1-file library for ZK_VERSION so bumping meson.build's version for a release only
+# recompiles version.cpp (~5s) instead of invalidating all ~260 C++ translation units.
+version_lib = static_library('zk-version',
+  'src/update/version.cpp',
+  include_directories : inc,
+  cpp_args : ['-DZK_VERSION="' + meson.project_version() + '"'])
+
 # Updates (Plan 7): versions, signatures (Monocypher), checking, downloading, installing.
 update_lib = static_library('zk-update',
-  'src/update/version.cpp', 'src/update/signature.cpp', 'src/update/manifest.cpp', 'src/update/release_check.cpp',
+  'src/update/signature.cpp', 'src/update/manifest.cpp', 'src/update/release_check.cpp',
   'src/update/download.cpp', 'src/update/install.cpp', 'src/update/updater.cpp',
   include_directories : [inc, include_directories('third_party/monocypher', 'third_party', is_system : true)],
   dependencies : [net_dep, sqlite_dep, miniz_dep],
-  link_with : monocypher_lib)
-update_dep = declare_dependency(link_with : [update_lib, monocypher_lib], include_directories : inc,
+  link_with : [version_lib, monocypher_lib])
+update_dep = declare_dependency(link_with : [update_lib, version_lib, monocypher_lib], include_directories : inc,
   dependencies : [net_dep, sqlite_dep, miniz_dep])
 
 
