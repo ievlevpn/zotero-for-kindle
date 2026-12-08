@@ -523,6 +523,13 @@ public:
                         out.push_back(e);
                     }
                     break;
+                case MappingNotify:
+                    // Amazon's on-screen keyboard (libkb) sends non-ASCII layouts (e.g. Cyrillic)
+                    // by dynamically rebinding a spare keycode via XChangeKeyboardMapping before
+                    // XSendEvent(KeyPress); refresh Xlib's cached keymap so keysymOf() sees it.
+                    if (ev.xmapping.request == MappingKeyboard || ev.xmapping.request == MappingModifier)
+                        XRefreshKeyboardMapping(&ev.xmapping);
+                    break;
                 case VisibilityNotify:
                     expose_.visibilityChanged(ev.xvisibility.state == VisibilityFullyObscured);
                     if (ev.xvisibility.state == VisibilityFullyObscured) setBackground(true, out);
