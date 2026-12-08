@@ -4,6 +4,7 @@
 // from a RenderWorker; the UI thread only blits them. A long-press selects text (drag to extend);
 // the annotation bar over it saves a highlight, underline or note (Plan 5).
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -181,12 +182,27 @@ public:
     void zoomArea(Nav&);                           // the menus' "Zoom area" (closes them)
     bool isZoomed() const { return layout_.hasZoom(); }
     void resetZoom(Nav&);
+    // Manual PDF margin trim editor: opens on the full uncropped page with an auto-suggested box
+    // (or the book's saved box), letting the user drag edges/corners before persisting per book.
+    bool trimEditing() const { return trimEditing_; }
+    bool trimReady() const { return trimEditing_ && !trimWaitingPage_; }
+    void beginTrimEdit(Nav&);
+    void cancelTrimEdit(Nav&);
+    void applyTrimEdit(Nav&);
+    static Rect trimPreviewArea();
+    static Rect trimBarRect();
+    static Rect trimCancelRect();
+    static Rect trimAutoRect();
+    static Rect trimFullRect();
+    static Rect trimApplyRect();
+    Rect trimBoxScreenRect() const;
+    std::array<float, 4> trimBoxNormalized() const { return {trimX0_, trimY0_, trimX1_, trimY1_}; }
     static Rect zoomResetRect();     // floating "‹ Back to full page" pill while zoomed in
     static Rect zoomResetHitRect();  // padded hit target around the pill (finger & stylus friendly)
     bool zoomResetShown() const;     // hidden in fullscreen reading so the page stays chrome-free
     bool dragsAtOnce() const override { return areaArmed_ || zoomArmed_; }
     bool dragsAtOnceFrom(Point at) const override;  // also the menus' page slider: dragged, not swiped
-    bool fastPartsApart() const override { return areaDrawing_; }
+    bool fastPartsApart() const override { return areaDrawing_ || (trimEditing_ && trimDrag_ != TrimHandle::None); }
     bool flashesItself() const override { return true; }  // every flashEvery_ turns, as set
     static Rect areaBannerRect();  // "Drag across the area to mark" while armed, at the top of the page
     static Rect areaCancelRect();
@@ -284,6 +300,7 @@ public:
     static constexpr size_t kMaxInkStrokes = 24, kMaxInkPoints = 2000;
     static constexpr int64_t kMaxInkSpanMs = 10000;
     void onHide(Nav& nav) override {
+        if (trimEditing_) cancelTrimEdit(nav);
         palmTap_.reset();
         penSelecting_ = false;
         scribblePinArmed_ = false;
@@ -472,6 +489,28 @@ private:
     void zoomToScreenRect(Rect r, Nav&);
     void panZoom(Direction dir, Nav&);
     void clearZoomForNavigation();
+    // Manual PDF margin trim editor.
+    enum class TrimHandle { None, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight, Move };
+    bool trimEditing_ = false;
+    bool trimWaitingPage_ = false;
+    bool trimSuggestOnLand_ = false;
+    Layout trimSavedLayout_;
+    float trimX0_ = 0.06f, trimY0_ = 0.06f, trimX1_ = 0.94f, trimY1_ = 0.94f;
+    float trimDrawnX0_ = 0.06f, trimDrawnY0_ = 0.06f, trimDrawnX1_ = 0.94f, trimDrawnY1_ = 0.94f;
+    TrimHandle trimDrag_ = TrimHandle::None;
+    Point trimDragStart_{};
+    float trimDragX0_ = 0, trimDragY0_ = 0, trimDragX1_ = 0, trimDragY1_ = 0;
+    int64_t trimLastDrawMs_ = 0;
+    Rect trimPageRect() const;
+    Rect trimBoxScreenRectFor(float x0, float y0, float x1, float y1) const;
+    TrimHandle hitTestTrimHandle(Point p) const;
+    void applyTrimDragDelta(Point cur);
+    void beginTrimDrag(Point start, Point cur, Nav&);
+    void moveTrimDrag(Point cur, Nav&);
+    void flushTrimMove(Nav&);
+    void endTrimDrag(Point cur, Nav&);
+    void damageTrimTransition(Rect before, Rect now, Waveform w, Nav&);
+    void drawTrimOverlay(cairo_t* cr) const;
     int64_t areaDownMs_ = 0;
     struct SentArea {
         int page = -1;

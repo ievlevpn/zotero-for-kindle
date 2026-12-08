@@ -13,6 +13,7 @@
 #include "app/settings_store.h"
 #include "core/log.h"
 #include "docs/scribble_pdf.h"
+#include "docs/trim_box.h"
 #include "screens/annotation_bar.h"
 #include "screens/book_search.h"
 #include "screens/goto_page.h"
@@ -36,6 +37,8 @@ namespace {
 int W() { return metrics().width; }
 int H() { return metrics().height; }
 constexpr int kFooterH = 60;
+constexpr int kTrimBarH = 164;
+constexpr float kMinTrimFrac = 0.15f;
 constexpr int kWordsPerMinute = 250;
 
 std::string layoutKey(const std::string& itemKey) { return "layout:" + itemKey; }
@@ -62,6 +65,16 @@ Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int tw
         else if (j.contains("marginPx") && j["marginPx"].is_number_integer())  // saved before margins were sizes
             l.marginLevel = marginLevelFor(j["marginPx"].get<int>(), 1236);
         l.trimMargins = j.value("trimMargins", false);
+        const float tx0 = j.value("trimX0", 0.0f);
+        const float ty0 = j.value("trimY0", 0.0f);
+        const float tx1 = j.value("trimX1", 0.0f);
+        const float ty1 = j.value("trimY1", 0.0f);
+        if (tx0 >= 0.0f && ty0 >= 0.0f && tx1 <= 1.0f && ty1 <= 1.0f && tx1 - tx0 >= 0.10f && ty1 - ty0 >= 0.10f) {
+            l.trimX0 = tx0;
+            l.trimY0 = ty0;
+            l.trimX1 = tx1;
+            l.trimY1 = ty1;
+        }
         l.columnView = j.value("columnView", false);
     }
     fitLayout(l, type, twoColumns);
@@ -69,13 +82,20 @@ Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int tw
 }
 
 void saveLayout(Library& lib, const std::string& itemKey, const Layout& l) {
-    lib.setMetaValue(layoutKey(itemKey), nlohmann::json{{"font", l.font},
-                                                        {"sizePt", l.sizePt},
-                                                        {"marginLevel", l.marginLevel},
-                                                        {"lineSpacingPct", l.lineSpacingPct},
-                                                        {"trimMargins", l.trimMargins},
-                                                        {"columnView", l.columnView}}
-                                             .dump());
+    nlohmann::json j{{"font", l.font},
+                     {"sizePt", l.sizePt},
+                     {"marginLevel", l.marginLevel},
+                     {"lineSpacingPct", l.lineSpacingPct},
+                     {"trimMargins", l.trimMargins},
+                     {"columnView", l.columnView}};
+    if (l.hasTrimBox()) {
+        auto r4 = [](float v) { return std::round(static_cast<double>(std::clamp(v, 0.0f, 1.0f)) * 10000.0) / 10000.0; };
+        j["trimX0"] = r4(l.trimX0);
+        j["trimY0"] = r4(l.trimY0);
+        j["trimX1"] = r4(l.trimX1);
+        j["trimY1"] = r4(l.trimY1);
+    }
+    lib.setMetaValue(layoutKey(itemKey), j.dump());
 }
 
 // The page's pixels into the canvas, inside its paint region (and optional clip) only.
@@ -598,6 +618,11 @@ void ReaderScreen::onTick(Nav& nav) {
         if (nav.nowMs() - areaLastDrawMs_ >= kAreaFrameMs) flushAreaMove(nav);
         else nav.wakeAt(areaLastDrawMs_ + kAreaFrameMs);
     }
+    if (trimEditing_ && trimDrag_ != TrimHandle::None &&
+        (trimX0_ != trimDrawnX0_ || trimY0_ != trimDrawnY0_ || trimX1_ != trimDrawnX1_ || trimY1_ != trimDrawnY1_)) {
+        if (nav.nowMs() - trimLastDrawMs_ >= kAreaFrameMs) flushTrimMove(nav);
+        else nav.wakeAt(trimLastDrawMs_ + kAreaFrameMs);
+    }
     pumpEvents(nav, true);
     tickResult(nav);
 }
@@ -789,6 +814,21 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                     inkUndo_.clear();  // its page numbers are views of the old layout
                     inkSaved_.clear();  // its screen coordinates belonged to the old layout
                     areaSaved_.clear();
+                    if (trimEditing_ && trimWaitingPage_) {
+                        trimWaitingPage_ = false;
+                        if (trimSuggestOnLand_ && image_) {
+                            const TrimBox suggested = suggestTrimBox(*image_, pageBox_);
+                            trimX0_ = suggested.x0;
+                            trimY0_ = suggested.y0;
+                            trimX1_ = suggested.x1;
+                            trimY1_ = suggested.y1;
+                            trimSuggestOnLand_ = false;
+                        }
+                        trimDrawnX0_ = trimX0_;
+                        trimDrawnY0_ = trimY0_;
+                        trimDrawnX1_ = trimX1_;
+                        trimDrawnY1_ = trimY1_;
+                    }
                 }
                 if (preview_) {
                     if (preview_->savePosition) preview_->savePosition(position_.value);
@@ -832,6 +872,8 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                 if (!turned && chapterChanged) w = Waveform::Full;
                 if (menus_) {
                     menus_->onPage(nav);
+                } else if (trimEditing_) {
+                    nav.damage({0, 0, W(), H()}, Waveform::Quality);
                 } else if (samePage) {
                     for (const Rect& r : changedBoxes(highlightsBefore, highlights_)) nav.damage(r.intersected(pageArea()), Waveform::Quality);
                     if (marksMoved) nav.damage(bookmarkRect(), Waveform::Quality);
@@ -991,6 +1033,11 @@ void ReaderScreen::jumpToAnnotation(const AnnotationRecord& a) {
 
 void ReaderScreen::onResize(Nav& nav) {
     if (menus_) menus_->onResize(nav);
+    if (trimEditing_) {
+        layout_ = trimSavedLayout_;
+        trimEditing_ = trimWaitingPage_ = trimSuggestOnLand_ = false;
+        trimDrag_ = TrimHandle::None;
+    }
     const Rect pa = pageArea();
     // In fullscreen mode, opening the reader menus brings back the Kindle system status bar
     // (shrinking window height while width stays unchanged); closing menus restores full height.
@@ -1048,8 +1095,9 @@ void ReaderScreen::applyLayout(const Layout& wanted, Nav& nav) {
     }
     linkId_ = 0;
     Layout l = wanted;
-    if (l.trimMargins != layout_.trimMargins || l.columnView != layout_.columnView || l.width != layout_.width ||
-        l.height != layout_.height)
+    if (l.trimMargins != layout_.trimMargins || l.trimX0 != layout_.trimX0 || l.trimY0 != layout_.trimY0 ||
+        l.trimX1 != layout_.trimX1 || l.trimY1 != layout_.trimY1 || l.columnView != layout_.columnView ||
+        l.width != layout_.width || l.height != layout_.height)
         l.clearZoom();
     const Rect pa = pageArea();
     const int keepFullscreenH = (menus_ && fullscreenSetting_ && layout_.width == pa.w && pa.h < layout_.height &&
@@ -1078,8 +1126,8 @@ void ReaderScreen::openMenus(Nav& nav) {
 }
 
 bool ReaderScreen::dragsAtOnceFrom(Point at) const {
-    return areaArmed_ || zoomArmed_ || (menus_ && menus_->dragsFrom(at)) ||
-           (scribble_ && !scribblePinArmed_ && scribble_->dragsAtOnceFrom(at));
+    return areaArmed_ || zoomArmed_ || (trimEditing_ && !trimWaitingPage_ && trimPreviewArea().contains(at)) ||
+           (menus_ && menus_->dragsFrom(at)) || (scribble_ && !scribblePinArmed_ && scribble_->dragsAtOnceFrom(at));
 }
 
 void ReaderScreen::closeMenus(Nav& nav) {
@@ -1146,6 +1194,56 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     if (menus_) {
         menus_->onGesture(g, nav);
         return;
+    }
+    if (trimEditing_) {
+        if (trimWaitingPage_) {
+            if (g.type == GestureType::Tap && trimCancelRect().contains(g.pos)) cancelTrimEdit(nav);
+            return;
+        }
+        switch (g.type) {
+            case GestureType::DragStart:
+                if (trimPreviewArea().contains(g.start)) beginTrimDrag(g.start, g.pos, nav);
+                return;
+            case GestureType::DragMove:
+                if (trimDrag_ != TrimHandle::None) moveTrimDrag(g.pos, nav);
+                return;
+            case GestureType::DragEnd:
+                if (trimDrag_ != TrimHandle::None) endTrimDrag(g.pos, nav);
+                return;
+            case GestureType::LongPressUp:
+                if (trimDrag_ != TrimHandle::None) endTrimDrag(g.pos, nav);
+                return;
+            case GestureType::Tap: {
+                if (trimDrag_ != TrimHandle::None) {
+                    endTrimDrag(g.pos, nav);
+                    return;
+                }
+                if (trimCancelRect().contains(g.pos)) return cancelTrimEdit(nav);
+                if (trimApplyRect().contains(g.pos)) return applyTrimEdit(nav);
+                if (trimAutoRect().contains(g.pos) && image_) {
+                    const Rect before = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+                    const TrimBox s = suggestTrimBox(*image_, pageBox_);
+                    trimX0_ = trimDrawnX0_ = s.x0;
+                    trimY0_ = trimDrawnY0_ = s.y0;
+                    trimX1_ = trimDrawnX1_ = s.x1;
+                    trimY1_ = trimDrawnY1_ = s.y1;
+                    damageTrimTransition(before, trimBoxScreenRect(), Waveform::Ui, nav);
+                    return;
+                }
+                if (trimFullRect().contains(g.pos)) {
+                    const Rect before = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+                    trimX0_ = trimDrawnX0_ = 0.0f;
+                    trimY0_ = trimDrawnY0_ = 0.0f;
+                    trimX1_ = trimDrawnX1_ = 1.0f;
+                    trimY1_ = trimDrawnY1_ = 1.0f;
+                    damageTrimTransition(before, trimBoxScreenRect(), Waveform::Ui, nav);
+                    return;
+                }
+                return;
+            }
+            default:
+                return;
+        }
     }
     if (endPrompt_) {  // any gesture closes it; its button marks the book read
         const bool mark = g.type == GestureType::Tap && endPromptButtonRect().contains(g.pos);
@@ -1835,6 +1933,11 @@ bool ReaderScreen::palmGuarded(const Gesture& g) const {
 }
 
 void ReaderScreen::onKey(const KeyEvent& k, Nav& nav) {
+    if (trimEditing_) {
+        if (k.code == KeyEvent::Code::Escape) cancelTrimEdit(nav);
+        else if (k.code == KeyEvent::Code::Return && !trimWaitingPage_) applyTrimEdit(nav);
+        return;
+    }
     if (editor_) {
         if (editor_->onKey(k, nav) == AnnotationEditor::Result::Closed) closeEditor(nav);
         return;
@@ -2298,7 +2401,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         drawText(cr, "Opening…", {kSerif, 11, 400, false, kSecondary}, {kMargin, 650, W() - 2 * kMargin, 80}, 1, Align::Center);
         return;
     }
-    const Rect pdfClip = scribble_ ? Rect{0, 0, W(), scribble_->rect().y} : pageArea();
+    const Rect pdfClip = trimEditing_ ? trimPreviewArea() : scribble_ ? Rect{0, 0, W(), scribble_->rect().y} : pageArea();
     blit(canvas, *image_, -panY, pdfClip);
     drawHighlights(canvas, highlights_, colorOn_, scribblePinPages_, scribble_ ? scribble_->currentPage1Based() : 0, panY,
                    pdfClip);
@@ -2349,7 +2452,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         gray(cr, 110);
         cairo_fill(cr);
     }
-    if (!scribble_) {
+    if (!scribble_ && !trimEditing_) {
         const Rect f = footerArea();
         const int pageW = scribbleControls() ? 180 : 260;
         const int pageX = scribbleControls() ? scratchRect().x - 20 - pageW : W() - kMargin - pageW;
@@ -2421,7 +2524,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         }
         drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {pageX, f.y + 12, pageW, 40}, 1, Align::Right);
     }
-    if (bookmarked()) {  // a ribbon hanging from the top-right corner
+    if (bookmarked() && !trimEditing_) {  // a ribbon hanging from the top-right corner
         const double x = W() - 110, w = 54, h = 110;
         cairo_move_to(cr, x, 0);
         cairo_line_to(cr, x + w, 0);
@@ -2435,6 +2538,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         gray(cr, 255);
         cairo_stroke(cr);
     }
+    if (trimEditing_) drawTrimOverlay(cr);
     if (bar_) bar_->draw(cr, colorOn_);
     if (paletteOpen_ && !menus_) {
         const bool isPdf = type_ == DocType::Pdf;
@@ -2849,8 +2953,8 @@ Rect ReaderScreen::zoomResetHitRect() {
 }
 
 bool ReaderScreen::zoomResetShown() const {
-    return isZoomed() && !fullscreenSetting_ && image_ && !error_ && !menus_ && !areaArmed_ && !zoomArmed_ && !noteArmed_ &&
-           !scribblePinArmed_ && !question_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ &&
+    return isZoomed() && !fullscreenSetting_ && image_ && !error_ && !menus_ && !trimEditing_ && !areaArmed_ && !zoomArmed_ &&
+           !noteArmed_ && !scribblePinArmed_ && !question_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ &&
            !selection_ && !bar_ && !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ &&
            !(result_ && result_->shown());
 }
@@ -2966,6 +3070,392 @@ void ReaderScreen::panZoom(Direction dir, Nav& nav) {
         ny0 = 1.0f - zh;
     }
     turnWithZoom(delta, nav, nx0, ny0, nx0 + zw, ny0 + zh);
+}
+
+// --- Manual PDF margin trim editor -----------------------------------------------------------
+
+namespace {
+
+Rect trimButtonRect(int index) {
+    const Rect bar = ReaderScreen::trimBarRect();
+    constexpr int kGap = 18;
+    const int avail = W() - 2 * kMargin - 3 * kGap;
+    const int bw = avail / 4;
+    const int x = kMargin + index * (bw + kGap);
+    return {x, bar.y + 58, index == 3 ? (W() - kMargin - x) : bw, 86};
+}
+
+}  // namespace
+
+Rect ReaderScreen::trimPreviewArea() { return {0, 0, W(), std::max(1, H() - kTrimBarH)}; }
+Rect ReaderScreen::trimBarRect() { return {0, H() - kTrimBarH, W(), kTrimBarH}; }
+Rect ReaderScreen::trimCancelRect() { return trimButtonRect(0); }
+Rect ReaderScreen::trimAutoRect() { return trimButtonRect(1); }
+Rect ReaderScreen::trimFullRect() { return trimButtonRect(2); }
+Rect ReaderScreen::trimApplyRect() { return trimButtonRect(3); }
+
+Rect ReaderScreen::trimPageRect() const {
+    const Rect area = trimPreviewArea();
+    if (pageBox_.empty()) return area;
+    const Rect p = pageBox_.intersected(area);
+    return p.empty() ? area : p;
+}
+
+Rect ReaderScreen::trimBoxScreenRectFor(float x0, float y0, float x1, float y1) const {
+    const Rect pb = trimPageRect();
+    const int sx0 = pb.x + static_cast<int>(std::lround(std::clamp(x0, 0.0f, 1.0f) * pb.w));
+    const int sy0 = pb.y + static_cast<int>(std::lround(std::clamp(y0, 0.0f, 1.0f) * pb.h));
+    const int sx1 = pb.x + static_cast<int>(std::lround(std::clamp(x1, 0.0f, 1.0f) * pb.w));
+    const int sy1 = pb.y + static_cast<int>(std::lround(std::clamp(y1, 0.0f, 1.0f) * pb.h));
+    return {sx0, sy0, std::max(2, sx1 - sx0), std::max(2, sy1 - sy0)};
+}
+
+Rect ReaderScreen::trimBoxScreenRect() const {
+    return trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+}
+
+ReaderScreen::TrimHandle ReaderScreen::hitTestTrimHandle(Point p) const {
+    const Rect r = trimBoxScreenRectFor(trimX0_, trimY0_, trimX1_, trimY1_);
+    const int x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+    const int cornerReach = std::min(68, std::max(24, std::min(r.w, r.h) / 3));
+
+    auto distSqPt = [](Point a, int bx, int by) {
+        const int dx = a.x - bx, dy = a.y - by;
+        return dx * dx + dy * dy;
+    };
+    struct Corner {
+        TrimHandle h;
+        int x, y;
+    };
+    const Corner corners[4] = {{TrimHandle::TopLeft, x0, y0},
+                               {TrimHandle::TopRight, x1, y0},
+                               {TrimHandle::BottomLeft, x0, y1},
+                               {TrimHandle::BottomRight, x1, y1}};
+    int bestCornerDist = cornerReach * cornerReach;
+    TrimHandle bestCorner = TrimHandle::None;
+    for (const Corner& c : corners) {
+        const int d2 = distSqPt(p, c.x, c.y);
+        if (d2 <= bestCornerDist) {
+            bestCornerDist = d2;
+            bestCorner = c.h;
+        }
+    }
+    if (bestCorner != TrimHandle::None) return bestCorner;
+
+    // Outer corner quadrants outside the crop box map to their respective corner.
+    if (p.x < x0 && p.y < y0) return TrimHandle::TopLeft;
+    if (p.x > x1 && p.y < y0) return TrimHandle::TopRight;
+    if (p.x < x0 && p.y > y1) return TrimHandle::BottomLeft;
+    if (p.x > x1 && p.y > y1) return TrimHandle::BottomRight;
+
+    // Outer side margins map directly to that edge so grabbing from the margin never misses.
+    if (p.x < x0) return TrimHandle::Left;
+    if (p.x > x1) return TrimHandle::Right;
+    if (p.y < y0) return TrimHandle::Top;
+    if (p.y > y1) return TrimHandle::Bottom;
+
+    // Inside the box: grab the nearest edge if close, otherwise pan the entire box.
+    const int edgeReach = std::min(60, std::max(20, std::min(r.w, r.h) / 4));
+    const int dL = p.x - x0, dR = x1 - p.x, dT = p.y - y0, dB = y1 - p.y;
+    const int minD = std::min({dL, dR, dT, dB});
+    if (minD <= edgeReach) {
+        if (minD == dL) return TrimHandle::Left;
+        if (minD == dR) return TrimHandle::Right;
+        if (minD == dT) return TrimHandle::Top;
+        return TrimHandle::Bottom;
+    }
+    return TrimHandle::Move;
+}
+
+void ReaderScreen::beginTrimEdit(Nav& nav) {
+    closeMenus(nav);
+    if (type_ != DocType::Pdf || !ready()) return;
+    commitInk();
+    if (linkPopup_) linkPopup_.reset();
+    if (editor_) closeEditor(nav);
+    if (selection_ || selecting_ || note_) closeSelection(nav);
+    dropArea();
+    paletteOpen_ = false;
+    linkId_ = 0;
+
+    trimSavedLayout_ = layout_;
+    trimEditing_ = true;
+    trimDrag_ = TrimHandle::None;
+    if (trimSavedLayout_.hasTrimBox()) {
+        trimX0_ = trimSavedLayout_.trimX0;
+        trimY0_ = trimSavedLayout_.trimY0;
+        trimX1_ = trimSavedLayout_.trimX1;
+        trimY1_ = trimSavedLayout_.trimY1;
+        trimSuggestOnLand_ = false;
+    } else {
+        trimX0_ = 0.06f;
+        trimY0_ = 0.06f;
+        trimX1_ = 0.94f;
+        trimY1_ = 0.94f;
+        trimSuggestOnLand_ = true;
+    }
+    trimDrawnX0_ = trimX0_;
+    trimDrawnY0_ = trimY0_;
+    trimDrawnX1_ = trimX1_;
+    trimDrawnY1_ = trimY1_;
+
+    Layout preview = layout_;
+    preview.trimMargins = false;
+    preview.columnView = false;
+    preview.clearZoom();
+    preview.width = trimPreviewArea().w;
+    preview.height = trimPreviewArea().h;
+    layout_ = preview;
+    layoutPending_ = true;
+    trimWaitingPage_ = true;
+    turnTarget_ = -1;
+    layoutId_ = worker_->setLayout(preview, position_);
+    if (nav.systemInk()) nav.setSystemInk(false);
+    nav.damage(trimBarRect(), Waveform::Ui);
+}
+
+void ReaderScreen::cancelTrimEdit(Nav& nav) {
+    if (!trimEditing_) return;
+    trimEditing_ = false;
+    trimWaitingPage_ = false;
+    trimSuggestOnLand_ = false;
+    trimDrag_ = TrimHandle::None;
+    Layout restored = trimSavedLayout_;
+    fitLayout(restored, type_, twoColumnsSetting_);
+    layout_ = restored;
+    if (worker_ && ready()) {
+        layoutPending_ = true;
+        turnTarget_ = -1;
+        layoutId_ = worker_->setLayout(restored, position_);
+    }
+    if (nav.systemInk() != wantsSystemInk()) nav.setSystemInk(wantsSystemInk());
+    nav.damage({0, 0, W(), H()}, Waveform::Quality);
+}
+
+void ReaderScreen::applyTrimEdit(Nav& nav) {
+    if (!trimEditing_) return;
+    trimEditing_ = false;
+    trimWaitingPage_ = false;
+    trimSuggestOnLand_ = false;
+    trimDrag_ = TrimHandle::None;
+    Layout next = trimSavedLayout_;
+    next.trimMargins = true;
+    next.columnView = false;
+    next.clearZoom();
+    next.trimX0 = std::clamp(trimX0_, 0.0f, 1.0f);
+    next.trimY0 = std::clamp(trimY0_, 0.0f, 1.0f);
+    next.trimX1 = std::clamp(trimX1_, next.trimX0 + 0.10f, 1.0f);
+    next.trimY1 = std::clamp(trimY1_, next.trimY0 + 0.10f, 1.0f);
+    fitLayout(next, type_, twoColumnsSetting_);
+    layout_ = next;
+    if (!preview_) saveLayout(nav.library(), row_.key, next);
+    if (worker_ && ready()) {
+        layoutPending_ = true;
+        turnTarget_ = -1;
+        for (auto& b : back_) b.page = -1;
+        placeRemoteAgain();
+        layoutId_ = worker_->setLayout(next, position_);
+    }
+    if (nav.systemInk() != wantsSystemInk()) nav.setSystemInk(wantsSystemInk());
+}
+
+void ReaderScreen::damageTrimTransition(Rect before, Rect now, Waveform w, Nav& nav) {
+    const Rect area = trimPreviewArea();
+    std::vector<Rect> edges;
+    for (const Rect& r : frameEdges(before, 12))
+        if (const Rect c = r.intersected(area); !c.empty()) edges.push_back(c);
+    for (const Rect& r : frameEdges(now, 12))
+        if (const Rect c = r.intersected(area); !c.empty()) edges.push_back(c);
+    mergeEdges(edges);
+    for (const Rect& r : edges) nav.damage(r, w);
+}
+
+void ReaderScreen::beginTrimDrag(Point start, Point cur, Nav& nav) {
+    trimDrag_ = hitTestTrimHandle(start);
+    trimDragStart_ = start;
+    trimDragX0_ = trimX0_;
+    trimDragY0_ = trimY0_;
+    trimDragX1_ = trimX1_;
+    trimDragY1_ = trimY1_;
+    trimLastDrawMs_ = 0;
+    moveTrimDrag(cur, nav);
+}
+
+void ReaderScreen::applyTrimDragDelta(Point cur) {
+    const Rect pb = trimPageRect();
+    const float dx = static_cast<float>(cur.x - trimDragStart_.x) / std::max(1, pb.w);
+    const float dy = static_cast<float>(cur.y - trimDragStart_.y) / std::max(1, pb.h);
+    switch (trimDrag_) {
+        case TrimHandle::Left:
+            trimX0_ = std::clamp(trimDragX0_ + dx, 0.0f, trimDragX1_ - kMinTrimFrac);
+            break;
+        case TrimHandle::Right:
+            trimX1_ = std::clamp(trimDragX1_ + dx, trimDragX0_ + kMinTrimFrac, 1.0f);
+            break;
+        case TrimHandle::Top:
+            trimY0_ = std::clamp(trimDragY0_ + dy, 0.0f, trimDragY1_ - kMinTrimFrac);
+            break;
+        case TrimHandle::Bottom:
+            trimY1_ = std::clamp(trimDragY1_ + dy, trimDragY0_ + kMinTrimFrac, 1.0f);
+            break;
+        case TrimHandle::TopLeft:
+            trimX0_ = std::clamp(trimDragX0_ + dx, 0.0f, trimDragX1_ - kMinTrimFrac);
+            trimY0_ = std::clamp(trimDragY0_ + dy, 0.0f, trimDragY1_ - kMinTrimFrac);
+            break;
+        case TrimHandle::TopRight:
+            trimX1_ = std::clamp(trimDragX1_ + dx, trimDragX0_ + kMinTrimFrac, 1.0f);
+            trimY0_ = std::clamp(trimDragY0_ + dy, 0.0f, trimDragY1_ - kMinTrimFrac);
+            break;
+        case TrimHandle::BottomLeft:
+            trimX0_ = std::clamp(trimDragX0_ + dx, 0.0f, trimDragX1_ - kMinTrimFrac);
+            trimY1_ = std::clamp(trimDragY1_ + dy, trimDragY0_ + kMinTrimFrac, 1.0f);
+            break;
+        case TrimHandle::BottomRight:
+            trimX1_ = std::clamp(trimDragX1_ + dx, trimDragX0_ + kMinTrimFrac, 1.0f);
+            trimY1_ = std::clamp(trimDragY1_ + dy, trimDragY0_ + kMinTrimFrac, 1.0f);
+            break;
+        case TrimHandle::Move: {
+            const float bw = trimDragX1_ - trimDragX0_;
+            const float bh = trimDragY1_ - trimDragY0_;
+            trimX0_ = std::clamp(trimDragX0_ + dx, 0.0f, 1.0f - bw);
+            trimY0_ = std::clamp(trimDragY0_ + dy, 0.0f, 1.0f - bh);
+            trimX1_ = trimX0_ + bw;
+            trimY1_ = trimY0_ + bh;
+            break;
+        }
+        case TrimHandle::None:
+            break;
+    }
+}
+
+void ReaderScreen::moveTrimDrag(Point cur, Nav& nav) {
+    if (trimDrag_ == TrimHandle::None) return;
+    applyTrimDragDelta(cur);
+    const int64_t now = nav.nowMs();
+    if (now > 0 && trimLastDrawMs_ > 0 && now - trimLastDrawMs_ < kAreaFrameMs) {
+        nav.wakeAt(trimLastDrawMs_ + kAreaFrameMs);
+        return;
+    }
+    flushTrimMove(nav);
+}
+
+void ReaderScreen::flushTrimMove(Nav& nav) {
+    const Rect before = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+    trimDrawnX0_ = trimX0_;
+    trimDrawnY0_ = trimY0_;
+    trimDrawnX1_ = trimX1_;
+    trimDrawnY1_ = trimY1_;
+    trimLastDrawMs_ = nav.nowMs();
+    const Rect now = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+    if (now == before) return;
+    damageTrimTransition(before, now, Waveform::Fast, nav);
+}
+
+void ReaderScreen::endTrimDrag(Point cur, Nav& nav) {
+    if (trimDrag_ == TrimHandle::None) return;
+    const Rect before = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+    applyTrimDragDelta(cur);
+    trimDrawnX0_ = trimX0_;
+    trimDrawnY0_ = trimY0_;
+    trimDrawnX1_ = trimX1_;
+    trimDrawnY1_ = trimY1_;
+    trimDrag_ = TrimHandle::None;
+    const Rect now = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+    damageTrimTransition(before, now, Waveform::Ui, nav);
+}
+
+void ReaderScreen::drawTrimOverlay(cairo_t* cr) const {
+    const Rect area = trimPreviewArea();
+    if (!trimWaitingPage_) {
+        cairo_save(cr);
+        cairo_rectangle(cr, area.x, area.y, area.w, area.h);
+        cairo_clip(cr);
+
+        const Rect pb = trimPageRect();
+        if (pb != area) {
+            gray(cr, kRule);
+            cairo_set_line_width(cr, 2);
+            cairo_rectangle(cr, pb.x + 1, pb.y + 1, std::max(1, pb.w - 2), std::max(1, pb.h - 2));
+            cairo_stroke(cr);
+        }
+
+        const Rect raw = trimBoxScreenRectFor(trimDrawnX0_, trimDrawnY0_, trimDrawnX1_, trimDrawnY1_);
+        const double x0 = std::clamp(static_cast<double>(raw.x), area.x + 4.0, area.x + area.w - 6.0);
+        const double y0 = std::clamp(static_cast<double>(raw.y), area.y + 4.0, area.y + area.h - 6.0);
+        const double x1 = std::clamp(static_cast<double>(raw.x + raw.w), x0 + 2.0, area.x + area.w - 4.0);
+        const double y1 = std::clamp(static_cast<double>(raw.y + raw.h), y0 + 2.0, area.y + area.h - 4.0);
+        const double rw = x1 - x0, rh = y1 - y0;
+
+        // White contrast halo + crisp black frame (readable over white margins and dark scans alike).
+        gray(cr, 255);
+        cairo_set_line_width(cr, 7);
+        cairo_rectangle(cr, x0, y0, rw, rh);
+        cairo_stroke(cr);
+        gray(cr, kInk);
+        cairo_set_line_width(cr, 3.5);
+        cairo_rectangle(cr, x0, y0, rw, rh);
+        cairo_stroke(cr);
+
+        // Bold L-shaped corner brackets.
+        const double arm = std::min(36.0, std::min(rw, rh) / 3.0);
+        auto drawCorners = [&](uint8_t shade, double width) {
+            gray(cr, shade);
+            cairo_set_line_width(cr, width);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+            // Top-left
+            cairo_move_to(cr, x0, y0 + arm);
+            cairo_line_to(cr, x0, y0);
+            cairo_line_to(cr, x0 + arm, y0);
+            // Top-right
+            cairo_move_to(cr, x1 - arm, y0);
+            cairo_line_to(cr, x1, y0);
+            cairo_line_to(cr, x1, y0 + arm);
+            // Bottom-left
+            cairo_move_to(cr, x0, y1 - arm);
+            cairo_line_to(cr, x0, y1);
+            cairo_line_to(cr, x0 + arm, y1);
+            // Bottom-right
+            cairo_move_to(cr, x1 - arm, y1);
+            cairo_line_to(cr, x1, y1);
+            cairo_line_to(cr, x1, y1 - arm);
+            cairo_stroke(cr);
+        };
+        drawCorners(255, 11);
+        drawCorners(kInk, 7);
+
+        // Centered edge grip pills on all 4 sides.
+        auto drawPill = [&](double px, double py, double pw, double ph) {
+            roundedRect(cr, px, py, pw, ph, std::min(pw, ph) / 2.0);
+            gray(cr, kInk);
+            cairo_fill_preserve(cr);
+            gray(cr, 255);
+            cairo_set_line_width(cr, 2.5);
+            cairo_stroke(cr);
+        };
+        const double hPill = std::min(52.0, std::max(22.0, rw / 4.0));
+        const double vPill = std::min(52.0, std::max(22.0, rh / 4.0));
+        if (rw >= 2.5 * arm) {
+            drawPill((x0 + x1 - hPill) / 2.0, y0 - 5.0, hPill, 10.0);
+            drawPill((x0 + x1 - hPill) / 2.0, y1 - 5.0, hPill, 10.0);
+        }
+        if (rh >= 2.5 * arm) {
+            drawPill(x0 - 5.0, (y0 + y1 - vPill) / 2.0, 10.0, vPill);
+            drawPill(x1 - 5.0, (y0 + y1 - vPill) / 2.0, 10.0, vPill);
+        }
+        cairo_restore(cr);
+    }
+
+    // Bottom control bar (clean white strip below the preview area).
+    const Rect bar = trimBarRect();
+    fillRect(cr, bar, 255);
+    hRule(cr, bar.y, 0, W(), 190);
+    const char* hint = trimWaitingPage_ ? "Preparing page…" : "Drag edges or corners to crop";
+    centredText(cr, hint, {kSans, 6.5, 400, false, kSecondary}, {kMargin, bar.y + 12, W() - 2 * kMargin, 36}, Align::Center);
+    drawButton(cr, trimCancelRect(), "Cancel", false);
+    drawButton(cr, trimAutoRect(), "Auto", false);
+    drawButton(cr, trimFullRect(), "Full", false);
+    drawButton(cr, trimApplyRect(), "Apply", true);
 }
 
 void ReaderScreen::markArea(Nav& nav) {
@@ -3277,7 +3767,7 @@ std::vector<std::string> ReaderScreen::selectionChips(Nav& nav, const std::strin
 // --- Handwriting -----------------------------------------------------------------------------
 
 bool ReaderScreen::penAllowed() const {
-    return worker_ && image_ && !error_ && !menus_ && !selecting_ && !selection_ && !editor_ && !note_ &&
+    return worker_ && image_ && !error_ && !menus_ && !trimEditing_ && !selecting_ && !selection_ && !editor_ && !note_ &&
            !areaArmed_ && !zoomArmed_ && !areaDrawing_ && !noteArmed_ && !notePopup_ && !scribble_ &&
            !layoutPending_ && !turning_ && !linkPopup_ && !paletteOpen_ && !(result_ && result_->shown());
 }
@@ -3328,7 +3818,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     if (!penOnKindle_) {
         penOnKindle_ = true;
         nav.device().set(kPenOnKindleKey, "1");
-        if (!menus_) nav.damage(footerArea(), Waveform::Ui);  // the pen controls come
+        if (!menus_ && !trimEditing_) nav.damage(footerArea(), Waveform::Ui);  // the pen controls come
     }
     const bool eraserNear = p.eraser && p.type != PenEvent::Type::Leave;
     const bool buttonHeld = p.button && p.type != PenEvent::Type::Leave;
@@ -3337,6 +3827,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         buttonHeld_ = buttonHeld;
         if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
     }
+    if (trimEditing_) return false;  // stylus drags crop handles and taps bar buttons like a finger
     if (scribble_) {
         scribble_->setAllowFingerDraw(false);
         if (scribblePinArmed_) return false;  // pen tap places the sticky-note pin

@@ -1,6 +1,7 @@
 #include "docs/pdf/pdf_engine.h"
 
 #include "docs/annotation_text.h"
+#include "docs/trim_box.h"
 
 extern "C" {
 #include <mupdf/fitz.h>
@@ -349,11 +350,22 @@ bool PdfEngine::fit(int page, double& scale, double& dx, double& dy) {
     fz_always(ctx_) { fz_drop_page(ctx_, p); }
     fz_catch(ctx_) { ok = false; }
     if (!ok || r.x1 <= r.x0 || r.y1 <= r.y0) return false;
-    float c[4];
-    if (layout_.trimMargins && contentBox(page, c)) {
-        // The inked area plus a little white around it (2% of the page), never beyond the page.
-        const float pad = 0.02f * std::max(r.x1 - r.x0, r.y1 - r.y0);
-        r = fz_intersect_rect(r, fz_make_rect(c[0] - pad, c[1] - pad, c[2] + pad, c[3] + pad));
+    if (layout_.trimMargins) {
+        if (layout_.hasTrimBox()) {
+            const float pw = r.x1 - r.x0, ph = r.y1 - r.y0;
+            const float tx0 = r.x0 + std::clamp(layout_.trimX0, 0.0f, 1.0f) * pw;
+            const float ty0 = r.y0 + std::clamp(layout_.trimY0, 0.0f, 1.0f) * ph;
+            const float tx1 = r.x0 + std::clamp(layout_.trimX1, 0.0f, 1.0f) * pw;
+            const float ty1 = r.y0 + std::clamp(layout_.trimY1, 0.0f, 1.0f) * ph;
+            if (tx1 > tx0 && ty1 > ty0) r = fz_make_rect(tx0, ty0, tx1, ty1);
+        } else {
+            float c[4];
+            if (contentBox(page, c)) {
+                // The inked area plus a little white around it (2% of the page), never beyond the page.
+                const float pad = 0.02f * std::max(r.x1 - r.x0, r.y1 - r.y0);
+                r = fz_intersect_rect(r, fz_make_rect(c[0] - pad, c[1] - pad, c[2] + pad, c[3] + pad));
+            }
+        }
     }
     const double w = r.x1 - r.x0, h = r.y1 - r.y0;
     scale = std::min(layout_.width / w, layout_.height / h);
@@ -367,26 +379,50 @@ bool PdfEngine::contentBox(int page, float box[4]) {
         std::copy(it->second.begin(), it->second.end(), box);
         return it->second[2] > it->second[0];
     }
-    fz_rect bbox = fz_empty_rect;
+    // Render a small grayscale thumbnail (~320 px max dim) and detect actual inked pixels so pages
+    // with full-page white background fills or scanned white borders crop cleanly too.
+    fz_rect pageRect = fz_empty_rect;
     fz_page* p = nullptr;
+    fz_pixmap* pix = nullptr;
     fz_device* dev = nullptr;
     fz_var(p);
+    fz_var(pix);
     fz_var(dev);
+    std::vector<uint8_t> gray;
+    int pw = 0, ph = 0;
     bool ok = true;
     fz_try(ctx_) {
         p = fz_load_page(ctx_, doc_, page);
-        dev = fz_new_bbox_device(ctx_, &bbox);
-        fz_run_page(ctx_, p, dev, fz_identity, nullptr);
-        fz_close_device(ctx_, dev);
+        pageRect = fz_bound_page(ctx_, p);
+        const float rw = pageRect.x1 - pageRect.x0;
+        const float rh = pageRect.y1 - pageRect.y0;
+        if (rw > 0 && rh > 0) {
+            const float s = 320.0f / std::max(rw, rh);
+            pw = std::max(1, static_cast<int>(std::lround(rw * s)));
+            ph = std::max(1, static_cast<int>(std::lround(rh * s)));
+            gray.assign(static_cast<size_t>(pw) * ph, 255);
+            const fz_matrix ctm = fz_concat(fz_translate(-pageRect.x0, -pageRect.y0), fz_scale(s, s));
+            pix = fz_new_pixmap_with_bbox_and_data(ctx_, fz_device_gray(ctx_), fz_make_irect(0, 0, pw, ph), nullptr, 0,
+                                                   gray.data());
+            dev = fz_new_draw_device(ctx_, fz_identity, pix);
+            fz_run_page(ctx_, p, dev, ctm, nullptr);
+            fz_close_device(ctx_, dev);
+        }
     }
     fz_always(ctx_) {
         fz_drop_device(ctx_, dev);
+        fz_drop_pixmap(ctx_, pix);
         fz_drop_page(ctx_, p);
     }
     fz_catch(ctx_) { ok = false; }
-    const bool found = ok && !fz_is_empty_rect(bbox) && bbox.x1 > bbox.x0 && bbox.y1 > bbox.y0;
-    const std::array<float, 4> v = found ? std::array<float, 4>{bbox.x0, bbox.y0, bbox.x1, bbox.y1}
-                                         : std::array<float, 4>{0, 0, 0, 0};
+    TrimBox norm;
+    const bool found = ok && pw > 0 && ph > 0 && detectInkBox(gray.data(), pw, ph, 1, {0, 0, pw, ph}, norm);
+    const std::array<float, 4> v =
+        found ? std::array<float, 4>{pageRect.x0 + norm.x0 * (pageRect.x1 - pageRect.x0),
+                                     pageRect.y0 + norm.y0 * (pageRect.y1 - pageRect.y0),
+                                     pageRect.x0 + norm.x1 * (pageRect.x1 - pageRect.x0),
+                                     pageRect.y0 + norm.y1 * (pageRect.y1 - pageRect.y0)}
+              : std::array<float, 4>{0, 0, 0, 0};
     contentBoxes_[page] = v;
     std::copy(v.begin(), v.end(), box);
     return found;
@@ -410,10 +446,12 @@ PageImage PdfEngine::render(int page) {
     fz_var(pg);
     fz_var(dev);
     bool ok = true;
+    fz_rect pageBounds = fz_empty_rect;
     fz_try(ctx_) {
         const fz_matrix ctm = fz_concat(fz_scale(static_cast<float>(scale), static_cast<float>(scale)),
                                         fz_translate(static_cast<float>(dx), static_cast<float>(dy)));
         pg = fz_load_page(ctx_, doc_, src(page));
+        pageBounds = fz_bound_page(ctx_, pg);
         pix = fz_new_pixmap_with_bbox_and_data(ctx_, color_ ? fz_device_rgb(ctx_) : fz_device_gray(ctx_),
                                                fz_make_irect(0, 0, img.width, img.height), nullptr, 0, out.data());
         dev = fz_new_draw_device(ctx_, fz_identity, pix);
@@ -429,6 +467,30 @@ PageImage PdfEngine::render(int page) {
     if (!ok) {
         std::fill(out.begin(), out.end(), 255);  // half-drawn: a blank page, as before
         return img;
+    }
+    // Manual trim: mask everything outside the chosen crop box to white so cropped headers,
+    // footers, or scanner borders never bleed into letterbox bands.
+    if (layout_.trimMargins && layout_.hasTrimBox() && !layout_.hasZoom() && !columnsOn() &&
+        pageBounds.x1 > pageBounds.x0 && pageBounds.y1 > pageBounds.y0) {
+        const float pw = pageBounds.x1 - pageBounds.x0, ph = pageBounds.y1 - pageBounds.y0;
+        const float tx0 = pageBounds.x0 + std::clamp(layout_.trimX0, 0.0f, 1.0f) * pw;
+        const float ty0 = pageBounds.y0 + std::clamp(layout_.trimY0, 0.0f, 1.0f) * ph;
+        const float tx1 = pageBounds.x0 + std::clamp(layout_.trimX1, 0.0f, 1.0f) * pw;
+        const float ty1 = pageBounds.y0 + std::clamp(layout_.trimY1, 0.0f, 1.0f) * ph;
+        const int cx0 = std::clamp(static_cast<int>(std::floor(tx0 * scale + dx)), 0, img.width);
+        const int cy0 = std::clamp(static_cast<int>(std::floor(ty0 * scale + dy)), 0, img.height);
+        const int cx1 = std::clamp(static_cast<int>(std::ceil(tx1 * scale + dx)), 0, img.width);
+        const int cy1 = std::clamp(static_cast<int>(std::ceil(ty1 * scale + dy)), 0, img.height);
+        const size_t rowBytes = static_cast<size_t>(img.width) * n;
+        if (cy0 > 0) std::fill(out.begin(), out.begin() + static_cast<size_t>(cy0) * rowBytes, 255);
+        if (cy1 < img.height) std::fill(out.begin() + static_cast<size_t>(cy1) * rowBytes, out.end(), 255);
+        if (cx0 > 0 || cx1 < img.width) {
+            for (int y = cy0; y < cy1; ++y) {
+                uint8_t* row = out.data() + static_cast<size_t>(y) * rowBytes;
+                if (cx0 > 0) std::fill(row, row + static_cast<size_t>(cx0) * n, 255);
+                if (cx1 < img.width) std::fill(row + static_cast<size_t>(cx1) * n, row + rowBytes, 255);
+            }
+        }
     }
     // E-ink contrast/gamma darkening: thin LaTeX/serif stems anti-alias to pale gray on reflective
     // 16-level e-ink; pulling mid-tones down keeps pure white (255) clean while making text crisp.
@@ -1150,6 +1212,13 @@ Rect PdfEngine::pageBox(int page) {
     fz_always(ctx_) { fz_drop_page(ctx_, p); }
     fz_catch(ctx_) { ok = false; }
     if (!ok) return {};
+    if (layout_.trimMargins && layout_.hasTrimBox() && !layout_.hasZoom() && !columnsOn() && b.x1 > b.x0 && b.y1 > b.y0) {
+        const float pw = b.x1 - b.x0, ph = b.y1 - b.y0;
+        b = fz_make_rect(b.x0 + std::clamp(layout_.trimX0, 0.0f, 1.0f) * pw,
+                         b.y0 + std::clamp(layout_.trimY0, 0.0f, 1.0f) * ph,
+                         b.x0 + std::clamp(layout_.trimX1, 0.0f, 1.0f) * pw,
+                         b.y0 + std::clamp(layout_.trimY1, 0.0f, 1.0f) * ph);
+    }
     const int x0 = static_cast<int>(std::ceil(b.x0 * scale + dx)), y0 = static_cast<int>(std::ceil(b.y0 * scale + dy));
     const int x1 = static_cast<int>(std::floor(b.x1 * scale + dx)), y1 = static_cast<int>(std::floor(b.y1 * scale + dy));
     return Rect{x0, y0, x1 - x0, y1 - y0}.intersected({0, 0, layout_.width, layout_.height});

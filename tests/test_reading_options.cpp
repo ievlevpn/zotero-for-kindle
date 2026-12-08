@@ -6,6 +6,8 @@
 #include "test_paths.h"
 #include "docs/document.h"
 #include "docs/engine_factory.h"
+#include "docs/trim_box.h"
+#include "ui/canvas.h"
 
 using namespace zk;
 
@@ -225,8 +227,185 @@ TEST_CASE("reader: a PDF never gets columns; its Display panel trims page margin
     rig.reader->onResize(rig.nav);
     REQUIRE(rig.waitFor([&] { return rig.engineLayout().width == 1236; }));
     rig.openDisplay();
-    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);  // Trim
+    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);  // Trim -> opens editor
+    REQUIRE(rig.reader->trimEditing());
+    REQUIRE(rig.waitFor([&] { return rig.reader->trimReady(); }));
+    rig.reader->onGesture(test::tapAt(ReaderScreen::trimApplyRect().center()), rig.nav);
     REQUIRE(rig.waitFor([&] { return rig.engineLayout().trimMargins; }));
+    rig.openDisplay();
     rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(0).center()), rig.nav);  // Page
     REQUIRE(rig.waitFor([&] { return !rig.engineLayout().trimMargins; }));
+}
+
+TEST_CASE("trim box suggestion: detects ink margins on white, RGB, tinted scan, and blank pages") {
+    // 1. Grayscale page with generous white margins and dark content in [0.20..0.80] x [0.15..0.85].
+    PageImage img;
+    img.width = 400;
+    img.height = 500;
+    img.gray.assign(static_cast<size_t>(img.width) * img.height, 255);
+    for (int y = 75; y < 425; ++y)
+        for (int x = 80; x < 320; ++x) img.gray[static_cast<size_t>(y) * img.width + x] = 30;
+    const TrimBox g = suggestTrimBox(img);
+    CHECK(g.x0 == doctest::Approx(0.185f).epsilon(0.02));
+    CHECK(g.x1 == doctest::Approx(0.815f).epsilon(0.02));
+    CHECK(g.y0 == doctest::Approx(0.135f).epsilon(0.02));
+    CHECK(g.y1 == doctest::Approx(0.865f).epsilon(0.02));
+
+    // 2. Scanned tinted paper (background = 228) with darker text inside [0.25..0.75] x [0.20..0.80].
+    PageImage scan;
+    scan.width = 400;
+    scan.height = 500;
+    scan.gray.assign(static_cast<size_t>(scan.width) * scan.height, 228);
+    for (int y = 100; y < 400; ++y)
+        for (int x = 100; x < 300; ++x) scan.gray[static_cast<size_t>(y) * scan.width + x] = 40;
+    const TrimBox s = suggestTrimBox(scan);
+    CHECK(s.x0 == doctest::Approx(0.235f).epsilon(0.02));
+    CHECK(s.x1 == doctest::Approx(0.765f).epsilon(0.02));
+    CHECK(s.y0 == doctest::Approx(0.185f).epsilon(0.02));
+    CHECK(s.y1 == doctest::Approx(0.815f).epsilon(0.02));
+
+    // 3. RGB page with content inside a sub-region pageBox.
+    PageImage rgb;
+    rgb.width = 500;
+    rgb.height = 500;
+    rgb.rgb.assign(static_cast<size_t>(rgb.width) * rgb.height * 3, 255);
+    const Rect pageBox{50, 0, 400, 500};
+    for (int y = 100; y < 400; ++y)
+        for (int x = 130; x < 370; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * rgb.width + x) * 3;
+            rgb.rgb[idx] = 20;
+            rgb.rgb[idx + 1] = 20;
+            rgb.rgb[idx + 2] = 60;
+        }
+    const TrimBox r = suggestTrimBox(rgb, pageBox);
+    CHECK(r.x0 == doctest::Approx(0.185f).epsilon(0.02));
+    CHECK(r.x1 == doctest::Approx(0.815f).epsilon(0.02));
+
+    // 4. Blank page falls back cleanly to default [0.06..0.94].
+    PageImage blank;
+    blank.width = 400;
+    blank.height = 500;
+    blank.gray.assign(static_cast<size_t>(blank.width) * blank.height, 255);
+    const TrimBox b = suggestTrimBox(blank);
+    CHECK(b.x0 == doctest::Approx(0.06f));
+    CHECK(b.y0 == doctest::Approx(0.06f));
+    CHECK(b.x1 == doctest::Approx(0.94f));
+    CHECK(b.y1 == doctest::Approx(0.94f));
+}
+
+TEST_CASE("pdf: manual trim box scales to chosen crop and masks outside margins cleanly") {
+    auto pdf = open(DocType::Pdf, "tests/data/pdf/sample.pdf");
+    Layout l;
+    pdf->setLayout(l);
+    const Rect plain = inkBox(pdf->render(1));
+    REQUIRE_FALSE(plain.empty());
+
+    // Crop tightly around the upper-left text region.
+    l.trimMargins = true;
+    l.trimX0 = 0.10f;
+    l.trimY0 = 0.08f;
+    l.trimX1 = 0.65f;
+    l.trimY1 = 0.55f;
+    pdf->setLayout(l);
+    const PageImage cropped = pdf->render(1);
+    const Rect trimmed = inkBox(cropped);
+    REQUIRE_FALSE(trimmed.empty());
+    CHECK(trimmed.w > plain.w);
+    // Content outside the chosen crop box must be masked white (pageBox matches the trimmed region).
+    const Rect pb = pdf->pageBox(1);
+    REQUIRE_FALSE(pb.empty());
+    CHECK(trimmed.x >= pb.x - 2);
+    CHECK(trimmed.y >= pb.y - 2);
+    CHECK(trimmed.x + trimmed.w <= pb.x + pb.w + 2);
+    CHECK(trimmed.y + trimmed.h <= pb.y + pb.h + 2);
+}
+
+TEST_CASE("reader: manual trim editor drags edges, persists per book, and re-opens for adjustment") {
+    ReaderRig rig(DocType::Pdf);
+
+    // 1. Open Display -> Trim for the first time: enters interactive trim editor on full preview page.
+    rig.openDisplay();
+    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);
+    REQUIRE(rig.reader->trimEditing());
+    REQUIRE_FALSE(rig.reader->menusOpen());
+    REQUIRE(rig.waitFor([&] { return rig.reader->trimReady(); }));
+
+    // Draw once to verify overlay rendering doesn't crash on PW5 and Scribe.
+    {
+        Canvas c(kPw5.width, kPw5.height);
+        rig.reader->draw(c);
+    }
+
+    // 2. Full resets to [0, 0, 1, 1], then drag left & top edges inward with relative deltas.
+    rig.reader->onGesture(test::tapAt(ReaderScreen::trimFullRect().center()), rig.nav);
+    auto box = rig.reader->trimBoxNormalized();
+    CHECK(box[0] == doctest::Approx(0.0f));
+    CHECK(box[1] == doctest::Approx(0.0f));
+    CHECK(box[2] == doctest::Approx(1.0f));
+    CHECK(box[3] == doctest::Approx(1.0f));
+
+    const Rect fullScreen = rig.reader->trimBoxScreenRect();
+    const Point leftMid{fullScreen.x + 10, fullScreen.y + fullScreen.h / 2};
+    const Point leftMoved{leftMid.x + fullScreen.w / 5, leftMid.y};
+    rig.reader->onGesture(Gesture{GestureType::DragStart, leftMid, leftMid}, rig.nav);
+    rig.reader->onGesture(Gesture{GestureType::DragMove, leftMoved, leftMid}, rig.nav);
+    rig.reader->onGesture(Gesture{GestureType::DragEnd, leftMoved, leftMid}, rig.nav);
+
+    const Point topMid{fullScreen.x + fullScreen.w / 2, fullScreen.y + 10};
+    const Point topMoved{topMid.x, topMid.y + fullScreen.h / 10};
+    rig.reader->onGesture(Gesture{GestureType::DragStart, topMid, topMid}, rig.nav);
+    rig.reader->onGesture(Gesture{GestureType::DragEnd, topMoved, topMid}, rig.nav);
+
+    const auto edited = rig.reader->trimBoxNormalized();
+    CHECK(edited[0] == doctest::Approx(0.20f).epsilon(0.02));
+    CHECK(edited[1] == doctest::Approx(0.10f).epsilon(0.02));
+    CHECK(edited[2] == doctest::Approx(1.00f).epsilon(0.02));
+    CHECK(edited[3] == doctest::Approx(1.00f).epsilon(0.02));
+
+    // 3. Apply saves trimMargins + exact crop box per book in library DB.
+    rig.reader->onGesture(test::tapAt(ReaderScreen::trimApplyRect().center()), rig.nav);
+    CHECK_FALSE(rig.reader->trimEditing());
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().trimMargins && rig.engineLayout().hasTrimBox(); }));
+    CHECK(rig.engineLayout().trimX0 == doctest::Approx(edited[0]).epsilon(0.01));
+    CHECK(rig.engineLayout().trimY0 == doctest::Approx(edited[1]).epsilon(0.01));
+
+    const auto savedJson = nlohmann::json::parse(rig.lib.metaValue("layout:IT000003"));
+    CHECK(savedJson["trimMargins"] == true);
+    CHECK(savedJson["trimX0"].get<float>() == doctest::Approx(edited[0]).epsilon(0.01));
+    CHECK(savedJson["trimY0"].get<float>() == doctest::Approx(edited[1]).epsilon(0.01));
+
+    // 4. Switching to Page turns trim off while preserving the saved box; tapping Trim restores it in 1 tap.
+    rig.openDisplay();
+    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(0).center()), rig.nav);
+    REQUIRE(rig.waitFor([&] { return !rig.engineLayout().trimMargins; }));
+    CHECK(rig.reader->layout().hasTrimBox());
+
+    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);
+    CHECK_FALSE(rig.reader->trimEditing());  // saved box already exists -> instant restore!
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().trimMargins; }));
+    CHECK(rig.engineLayout().trimX0 == doctest::Approx(edited[0]).epsilon(0.01));
+
+    // 5. Tapping Trim again while already active ("Trim · Edit") opens the editor with the saved box;
+    // Cancel leaves the saved box untouched.
+    rig.reader->onGesture(test::tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);
+    REQUIRE(rig.reader->trimEditing());
+    REQUIRE(rig.waitFor([&] { return rig.reader->trimReady(); }));
+    CHECK(rig.reader->trimBoxNormalized()[0] == doctest::Approx(edited[0]).epsilon(0.01));
+
+    rig.reader->onGesture(test::tapAt(ReaderScreen::trimFullRect().center()), rig.nav);
+    CHECK(rig.reader->trimBoxNormalized()[0] == doctest::Approx(0.0f));
+    rig.reader->onGesture(test::tapAt(ReaderScreen::trimCancelRect().center()), rig.nav);
+    CHECK_FALSE(rig.reader->trimEditing());
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().trimMargins; }));
+    CHECK(rig.engineLayout().trimX0 == doctest::Approx(edited[0]).epsilon(0.01));
+
+    // 6. Reopening the same book restores the persisted trim box; a different book starts untrimmed.
+    ReaderRig reopened(DocType::Pdf, rig.lib.metaValue("layout:IT000003"));
+    CHECK(reopened.engineLayout().trimMargins);
+    CHECK(reopened.engineLayout().trimX0 == doctest::Approx(edited[0]).epsilon(0.01));
+    CHECK(reopened.engineLayout().trimY0 == doctest::Approx(edited[1]).epsilon(0.01));
+
+    ReaderRig otherBook(DocType::Pdf);
+    CHECK_FALSE(otherBook.engineLayout().trimMargins);
+    CHECK_FALSE(otherBook.engineLayout().hasTrimBox());
 }

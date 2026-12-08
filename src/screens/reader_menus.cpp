@@ -503,6 +503,7 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
     std::optional<bool> setColor;
     std::optional<bool> setLandscape;
     std::optional<int> setContrast;
+    bool openTrimEdit = false;
     Rect panelDev;
     {
         MenuScaleScope scope(uiScale_);
@@ -541,9 +542,13 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
         } else {
             for (int i = 0; i < 3; ++i)
                 if (pdfViewRect(i).contains(p)) {
-                    l.trimMargins = i == 1;
-                    l.columnView = i == 2;
-                    applyLayout = true;
+                    if (i == 1 && (l.trimMargins || !l.hasTrimBox())) {
+                        openTrimEdit = true;
+                    } else {
+                        l.trimMargins = i == 1;
+                        l.columnView = i == 2;
+                        applyLayout = true;
+                    }
                 }
             for (int i = 0; i < 4; ++i)
                 if (pdfContrastRect(i).contains(p)) setContrast = i;
@@ -553,6 +558,10 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
             if (displayColorRect(i).contains(p)) setColor = (i == 0);
         for (int i = 0; i < 2; ++i)
             if (displayOrientationRect(i).contains(p)) setLandscape = (i == 1);
+    }
+    if (openTrimEdit) {
+        reader_.beginTrimEdit(nav);  // closes menus (destroys `this`), so return immediately
+        return true;
     }
     if (setContrast) {
         if (*setContrast == l.pdfContrast) return true;
@@ -618,7 +627,7 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
     } else {
         centredText(cr, "View", label, {kMargin, pdfViewRect(0).y, 220, pdfViewRect(0).h}, Align::Left);
         const int view = l.columnView ? 2 : l.trimMargins ? 1 : 0;
-        const char* names[] = {"Page", "Trim", "Columns"};
+        const char* names[] = {"Page", view == 1 ? "Trim · Edit" : "Trim", "Columns"};
         for (int i = 0; i < 3; ++i) drawButton(cr, pdfViewRect(i), names[i], view == i);
         static const char* contrasts[] = {"Off", "Light", "Medium", "Dark"};
         const Rect c0 = pdfContrastRect(0);

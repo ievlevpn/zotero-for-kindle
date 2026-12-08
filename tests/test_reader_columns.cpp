@@ -80,6 +80,9 @@ TEST_CASE("pdf columns, reader: Page and Trim turn it off") {
     rig.columns(*r);
     rig.openDisplay(*r);
     r->onGesture(tapAt(ReaderMenus::pdfViewRect(1).center()), rig.nav);
+    REQUIRE(r->trimEditing());
+    REQUIRE(rig.until(*r, [&] { return r->trimReady(); }));
+    r->onGesture(tapAt(ReaderScreen::trimApplyRect().center()), rig.nav);
     CHECK(r->layout().trimMargins);
     CHECK_FALSE(r->layout().columnView);
 }

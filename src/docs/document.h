@@ -74,6 +74,10 @@ struct Layout {
     int width = 1236, height = 1547 - 60;  // the page area: set by the reader from the window
     int marginLevel = 1;    // 0 Narrow, 1 Normal, 2 Wide, 3 Extra wide (EPUB)
     bool trimMargins = false;  // PDF: crop the page's white border so the text is larger
+    // PDF: manual trim box in normalized page space [0..1] (persisted per book; active when trimMargins && hasTrimBox()).
+    float trimX0 = 0, trimY0 = 0, trimX1 = 0, trimY1 = 0;
+    bool hasTrimBox() const { return trimX1 > trimX0 && trimY1 > trimY0; }
+    void clearTrimBox() { trimX0 = trimY0 = trimX1 = trimY1 = 0; }
     bool columnView = false;   // PDF: one column at a time, fitted to the width, in slices
     int pdfContrast = 0;       // PDF: e-ink darkening (0 Off, 1 Light, 2 Medium, 3 Dark; Reader sets from settings)
     // PDF: ephemeral zoomed viewport in normalized page space [0..1] (inactive when zoomX1 <= zoomX0).
