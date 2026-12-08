@@ -1022,6 +1022,32 @@ TEST_CASE("scribble drawer: smooth ink avoids full-canvas refresh on lift and de
     CHECK(nav.damages[0].rect.h < cv.h / 2);
     CHECK(nav.damages[0].rect.contains(h0));
     CHECK(nav.damages[0].rect.contains(h1));
+
+    // Disjoint strokes in opposite corners settle as separate small rects, never a full-canvas union.
+    drawer.onGesture(tapAt(drawer.penRect().center()), nav);
+    nav.damages.clear();
+    const Point c0{cv.x + 80, cv.y + 80}, c1{cv.x + 160, cv.y + 110};
+    const Point d0{cv.x + cv.w - 180, cv.y + cv.h - 140}, d1{cv.x + cv.w - 80, cv.y + cv.h - 90};
+    drawer.onPen(penEv(PenEvent::Type::Down, c0), nav);
+    drawer.onPen(penEv(PenEvent::Type::Move, c1), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, c1), nav);
+    drawer.onPen(penEv(PenEvent::Type::Down, d0), nav);
+    drawer.onPen(penEv(PenEvent::Type::Move, d1), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, d1), nav);
+    nav.damages.clear();
+    nav.now += ScribbleDrawer::kColorSettleMs + 50;
+    drawer.onTick(nav);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].rect.w < cv.w / 2);
+    CHECK(nav.damages[0].rect.h < cv.h / 2);
+    nav.damages.clear();
+    drawer.onTick(nav);
+    REQUIRE(nav.damages.size() == 1);
+    CHECK(nav.damages[0].rect.w < cv.w / 2);
+    CHECK(nav.damages[0].rect.h < cv.h / 2);
+    nav.damages.clear();
+    drawer.onTick(nav);
+    CHECK(nav.damages.empty());
 }
 
 TEST_CASE("reader integration: right-aligned Scratch pill, scroll PDF under drawer, tap outside closes") {

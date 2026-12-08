@@ -48,7 +48,11 @@ public:
     }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }
-    bool wantsFullscreen() const override { return fullscreenSetting_ && !menus_ && !error_; }
+    // Keep fullscreen active while reader menus are open too: toggling PC:N <-> PC:T on menu
+    // open/close makes the Kindle WM shift and resize the X11 window by ~100 px, causing a full-
+    // screen shifted redraw on every menu tap. Leaving the reader pops ReaderScreen and restores
+    // the status bar cleanly.
+    bool wantsFullscreen() const override { return fullscreenSetting_ && !error_; }
     bool usesNativeScale() const override { return true; }
     void onResize(Nav&) override;  // turned: the book is laid out for the new page area
     bool landscape() const { return pageArea().w > pageArea().h; }
@@ -178,6 +182,7 @@ public:
     void resetZoom(Nav&);
     static Rect zoomResetRect();     // floating "‹ Back to full page" pill while zoomed in
     static Rect zoomResetHitRect();  // padded hit target around the pill (finger & stylus friendly)
+    bool zoomResetShown() const;     // hidden in fullscreen reading so the page stays chrome-free
     bool dragsAtOnce() const override { return areaArmed_ || zoomArmed_; }
     bool dragsAtOnceFrom(Point at) const override;  // also the menus' page slider: dragged, not swiped
     bool fastPartsApart() const override { return areaDrawing_; }
@@ -218,9 +223,15 @@ public:
     bool penWrites() const { return penWrites_; }
     void setPenWrites(bool on, Nav&);
     // The pen's side button held: Select (the pen is a finger: a long press selects, the bar
-    // follows) or Highlight (a stroke over text highlights it in the current colour on lift).
-    bool penButtonHighlights() const { return penButtonHighlights_; }
-    void setPenButtonHighlights(bool on, Nav&);
+    // follows), Highlight (a stroke over text saves a highlight in the current colour on lift),
+    // or Underline (a stroke over text saves an underline in the current colour on lift).
+    enum class PenButtonMode { Select = 0, Highlight = 1, Underline = 2 };
+    PenButtonMode penButtonMode() const { return penButtonMode_; }
+    void setPenButtonMode(PenButtonMode m, Nav&);
+    bool penButtonHighlights() const { return penButtonMode_ == PenButtonMode::Highlight; }
+    void setPenButtonHighlights(bool on, Nav& nav) {
+        setPenButtonMode(on ? PenButtonMode::Highlight : PenButtonMode::Select, nav);
+    }
     // Pen & Highlight controls in the footer (on a Kindle where a pen was used): a colour chip
     // (highlight + ink on PDF, highlight on EPUB; tapped, opens the unified Pen & Highlight popover)
     // and Undo (PDF: the last ink stroke on this page).
@@ -231,7 +242,7 @@ public:
     static Rect paletteDot(int row, int i);  // PDF: row 0 highlight (8), row 1 ink (black + 8)
     Rect paletteBounds() const;
     Rect paletteDotRect(int row, int i) const;
-    Rect paletteSideButtonRect(int i) const;  // 0 Select, 1 Highlight
+    Rect paletteSideButtonRect(int i) const;  // 0 Select, 1 Highlight, 2 Underline
     Rect palettePenModeRect(int i) const;     // PDF: 0 Write, 1 Tap
     Rect palettePenWidthRect(int i) const;    // PDF: 0 Thin, 1 Medium, 2 Thick
     void choosePaletteColour(int row, int i, Nav&);
@@ -451,7 +462,6 @@ private:
     Rect pageBox_;      // where the page is drawn (an area stays on it); empty: the whole page area
     PageView pageView_; // current PDF-to-screen transform for Zoom to area
     bool zoomResetPending_ = false;
-    bool zoomResetShown() const;
     Rect areaRectFor(Point to) const;
     void flushAreaMove(Nav&);
     void applyZoom(float x0, float y0, float x1, float y1, Nav&);
@@ -492,7 +502,7 @@ private:
     bool eraserNear_ = false;  // the system's wet ink pauses: its own eraser would draw
     bool buttonHeld_ = false;  // the side button: the pen taps, no ink
     bool penWrites_ = true, penSeen_ = false;
-    bool penButtonHighlights_ = false;
+    PenButtonMode penButtonMode_ = PenButtonMode::Select;
     std::string inkColour_ = "#000000";
     bool paletteOpen_ = false;
     bool undoShown_ = false;  // the footer shows Undo (repainted when that changes)
@@ -503,9 +513,9 @@ private:
     };
     std::vector<UndoInk> inkUndo_;
     uint64_t inkSeq_ = 0;
-    bool penSelecting_ = false;      // a side-button stroke selecting (Highlight)
-    bool fingerSelecting_ = false;   // a finger's long press selecting where the palm may be
-    bool selAutoHighlight_ = false;  // the selection is saved as a highlight when it's done
+    bool penSelecting_ = false;     // a side-button stroke selecting (Highlight or Underline)
+    bool fingerSelecting_ = false;  // a finger's long press selecting where the palm may be
+    std::string selAutoKind_;       // non-empty ("highlight" or "underline"): saved immediately on lift
     void selectionDone(Nav&);        // the bar, or that highlight
     // Palm rejection on PDF pages taking handwriting (a hand settling to write lands before the
     // pen is near enough to be seen): a finger's tap turns the page only if the pen doesn't come

@@ -532,7 +532,12 @@ void ReaderScreen::onShow(Nav& nav) {
     if (type_ == DocType::Pdf) layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
     penWrites_ = nav.device().get(kPenModeKey).value_or("") != "tap";
-    penButtonHighlights_ = nav.device().get(kPenButtonKey).value_or("") == "highlight";
+    {
+        const std::string btn = nav.device().get(kPenButtonKey).value_or("");
+        penButtonMode_ = btn == "highlight"   ? PenButtonMode::Highlight
+                         : btn == "underline" ? PenButtonMode::Underline
+                                              : PenButtonMode::Select;
+    }
     if (const std::string c = nav.device().get(kInkColourKey).value_or(""); !c.empty()) inkColour_ = c;
     penOnKindle_ = nav.device().get(kPenOnKindleKey).value_or("") == "1";
     if (const std::string w = nav.device().get(kPenWidthKey).value_or(""); w == "0" || w == "2") penWidth_ = w[0] - '0';
@@ -616,7 +621,7 @@ void ReaderScreen::dropSelection() {
     selecting_ = selDragging_ = false;
     selection_.reset();
     selTouched_ = {};
-    selAutoHighlight_ = false;
+    selAutoKind_.clear();
     bar_.reset();
     selTags_.clear();
     note_.reset();
@@ -1271,9 +1276,9 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         const Rect bounds = paletteBounds();
         if (g.type == GestureType::Tap && bounds.contains(g.pos)) {
             const bool isPdf = type_ == DocType::Pdf;
-            for (int i = 0; i < 2; ++i)
+            for (int i = 0; i < 3; ++i)
                 if (paletteSideButtonRect(i).contains(g.pos)) {
-                    setPenButtonHighlights(i == 1, nav);
+                    setPenButtonMode(static_cast<PenButtonMode>(i), nav);
                     nav.damage(bounds, Waveform::Ui);
                     return;
                 }
@@ -1633,7 +1638,7 @@ FooterPenLayout footerPenLayout(bool isPdf) {
     FooterPenLayout l;
     const int w = std::min(W() - 2 * kMargin, 1116);
     l.padX = 24;
-    l.labelW = std::min(200, std::max(168, (w - 2 * l.padX) / 5));
+    l.labelW = 200;
     const int gap = 10;
     int y = 20;
     l.hlKickerY = y;
@@ -1677,7 +1682,7 @@ Rect footerDotAt(const FooterPenLayout& l, int row, int i) {
 }
 
 Rect footerButtonAt(const FooterPenLayout& l, int y, int count, int i) {
-    const int left = l.bounds.x + l.padX + l.labelW + 20;
+    const int left = l.bounds.x + l.padX + l.labelW + 14;
     const int w = (l.bounds.x + l.bounds.w - l.padX - left) / count;
     return {left + i * w, y, w - 12, l.rowH};
 }
@@ -1692,7 +1697,7 @@ Rect ReaderScreen::paletteDotRect(int row, int i) const {
 }
 Rect ReaderScreen::paletteSideButtonRect(int i) const {
     const FooterPenLayout l = footerPenLayout(type_ == DocType::Pdf);
-    return footerButtonAt(l, l.sideBtnY, 2, i);
+    return footerButtonAt(l, l.sideBtnY, 3, i);
 }
 Rect ReaderScreen::palettePenModeRect(int i) const {
     if (type_ != DocType::Pdf) return {};
@@ -1955,7 +1960,7 @@ void ReaderScreen::startSelection(Point at, Nav&) {
     linkId_ = 0;
     selecting_ = true;
     selDragging_ = selReleased_ = false;
-    selAutoHighlight_ = false;  // a side-button stroke sets it again after this
+    selAutoKind_.clear();  // a side-button stroke sets it again after this
     selAnchor_ = selLast_ = at;
     requestSelection(at);
     selShown_ = selPending_ - 1;  // answers to an earlier selection's requests are older still
@@ -2008,9 +2013,10 @@ void ReaderScreen::onSelection(const RenderEvent& e, Nav& nav) {
 }
 
 void ReaderScreen::selectionDone(Nav& nav) {
-    if (!selAutoHighlight_) return showBar(nav);
-    selAutoHighlight_ = false;
-    saveSelection("highlight", "", nav);
+    if (selAutoKind_.empty()) return showBar(nav);
+    const std::string kind = std::move(selAutoKind_);
+    selAutoKind_.clear();
+    saveSelection(kind, "", nav);
 }
 
 void ReaderScreen::showBar(Nav& nav) {
@@ -2418,8 +2424,9 @@ void ReaderScreen::draw(Canvas& canvas) {
         // Highlight section (both PDF and EPUB).
         drawText(cr, "HIGHLIGHT", kicker, {p.x + pl.padX, pl.hlKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
         centredText(cr, "Side button", label, {p.x + pl.padX, pl.sideBtnY, pl.labelW, pl.rowH}, Align::Left);
-        for (int i = 0; i < 2; ++i)
-            drawButton(cr, paletteSideButtonRect(i), i ? "Highlight" : "Select", penButtonHighlights_ == (i == 1));
+        static const char* kSideBtnNames[] = {"Select", "Highlight", "Underline"};
+        for (int i = 0; i < 3; ++i)
+            drawButton(cr, paletteSideButtonRect(i), kSideBtnNames[i], static_cast<int>(penButtonMode_) == i);
         centredText(cr, "Colour", label, {p.x + pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
         for (int i = 0; i < 8; ++i) {
             const auto& c = zoteroColours()[i];
@@ -2785,9 +2792,10 @@ Rect ReaderScreen::zoomResetHitRect() {
 }
 
 bool ReaderScreen::zoomResetShown() const {
-    return isZoomed() && image_ && !error_ && !menus_ && !areaArmed_ && !zoomArmed_ && !noteArmed_ && !scribblePinArmed_ &&
-           !question_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ && !selection_ && !bar_ &&
-           !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ && !(result_ && result_->shown());
+    return isZoomed() && !fullscreenSetting_ && image_ && !error_ && !menus_ && !areaArmed_ && !zoomArmed_ && !noteArmed_ &&
+           !scribblePinArmed_ && !question_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ &&
+           !selection_ && !bar_ && !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ &&
+           !(result_ && result_->shown());
 }
 
 void ReaderScreen::applyZoom(float x0, float y0, float x1, float y1, Nav& nav) {
@@ -3229,9 +3237,11 @@ void ReaderScreen::setPenWidth(int i, Nav& nav) {
     nav.setSystemInkWidth(inkWidthPx());
 }
 
-void ReaderScreen::setPenButtonHighlights(bool on, Nav& nav) {
-    penButtonHighlights_ = on;
-    nav.device().set(kPenButtonKey, on ? "highlight" : "");
+void ReaderScreen::setPenButtonMode(PenButtonMode m, Nav& nav) {
+    penButtonMode_ = m;
+    nav.device().set(kPenButtonKey, m == PenButtonMode::Highlight   ? "highlight"
+                                    : m == PenButtonMode::Underline ? "underline"
+                                                                    : "");
 }
 
 void ReaderScreen::setPenWrites(bool on, Nav& nav) {
@@ -3274,7 +3284,8 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         scribble_->setAllowFingerDraw(false);
         if (scribblePinArmed_) return false;  // pen tap places the sticky-note pin
         const bool taken = scribble_->onPen(p, nav);
-        syncScribbleSystemInk(nav);
+        // Never spam wet-ink IPC on every hover/move sample (120–240 Hz); sync only on stroke transitions.
+        if (p.type != PenEvent::Type::Move && p.type != PenEvent::Type::Near) syncScribbleSystemInk(nav);
         return taken;
     }
     const bool lift = p.type == PenEvent::Type::Up || p.type == PenEvent::Type::Leave;
@@ -3350,14 +3361,15 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         return false;
     }
     if (p.type == PenEvent::Type::Near) return false;
-    // Side button held, set to Highlight: the stroke selects from where it starts (no long press)
-    // and the selection is saved as a highlight in the current colour when the pen lifts.
-    if (p.type == PenEvent::Type::Down && p.button && penButtonHighlights_ && ready() && penAllowed() &&
+    // Side button held, set to Highlight or Underline: the stroke selects from where it starts
+    // (no long press) and saves directly in the current colour when the pen lifts.
+    if (p.type == PenEvent::Type::Down && p.button && penButtonMode_ != PenButtonMode::Select && ready() && penAllowed() &&
         pageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos)) &&
         !(zoomResetShown() && zoomResetHitRect().contains(p.pos))) {
         startSelection(p.pos, nav);
         selDragging_ = true;  // nothing is saved before the pen lifts
-        selAutoHighlight_ = (!readOnly_ && !web_) || previewCanSave();  // else the bar, which says why
+        if ((!readOnly_ && !web_) || previewCanSave())
+            selAutoKind_ = penButtonMode_ == PenButtonMode::Underline ? "underline" : "highlight";
         penSelecting_ = true;
         return true;
     }

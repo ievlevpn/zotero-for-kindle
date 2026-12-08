@@ -292,7 +292,7 @@ Rect ReaderMenus::penPanelBounds() const { return penPanelLayout(reader_.type() 
 Rect ReaderMenus::penButtonRect(int i) const {
     const PenPanelLayout pl = penPanelLayout(reader_.type() == DocType::Pdf);
     const int left = pl.padX + pl.labelW + 20;
-    const int w = (W() - pl.padX - left) / 2;
+    const int w = (W() - pl.padX - left) / 3;
     return {left + i * w, pl.sideBtnY, w - 12, pl.rowH};
 }
 Rect ReaderMenus::penHighlightDot(int i) const {
@@ -637,7 +637,7 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
 }
 
 bool ReaderMenus::onPenTap(Point p, Nav& nav) {
-    std::optional<bool> setPenBtn;
+    std::optional<int> setPenBtn;
     std::optional<int> setHlDot;
     std::optional<bool> setPenWrites;
     std::optional<int> setPenWidth;
@@ -648,8 +648,8 @@ bool ReaderMenus::onPenTap(Point p, Nav& nav) {
         const Rect panel = penPanelBounds();
         if (!panel.contains(p)) return false;
         panelDev = toDev(panel);
-        for (int i = 0; i < 2; ++i)
-            if (penButtonRect(i).contains(p)) setPenBtn = (i == 1);
+        for (int i = 0; i < 3; ++i)
+            if (penButtonRect(i).contains(p)) setPenBtn = i;
         for (int i = 0; i < 8; ++i)
             if (penHighlightDot(i).contains(p)) setHlDot = i;
         if (reader_.type() == DocType::Pdf) {
@@ -661,7 +661,7 @@ bool ReaderMenus::onPenTap(Point p, Nav& nav) {
                 if (penInkDot(i).contains(p)) setInkDot = i;
         }
     }
-    if (setPenBtn) reader_.setPenButtonHighlights(*setPenBtn, nav);
+    if (setPenBtn) reader_.setPenButtonMode(static_cast<ReaderScreen::PenButtonMode>(*setPenBtn), nav);
     else if (setHlDot) reader_.choosePaletteColour(0, *setHlDot, nav);
     else if (setPenWrites) reader_.setPenWrites(*setPenWrites, nav);
     else if (setPenWidth) reader_.setPenWidth(*setPenWidth, nav);
@@ -708,8 +708,9 @@ void ReaderMenus::drawPen(cairo_t* cr) {
     // Highlight section (both PDF and EPUB).
     drawText(cr, "HIGHLIGHT", kicker, {pl.padX, pl.hlKickerY, W() - 2 * pl.padX, pl.kickerH}, 1);
     centredText(cr, "Side button", label, {pl.padX, pl.sideBtnY, pl.labelW, pl.rowH}, Align::Left);
-    for (int i = 0; i < 2; ++i)
-        drawButton(cr, penButtonRect(i), i ? "Highlight" : "Select", reader_.penButtonHighlights() == (i == 1));
+    static const char* kSideBtnNames[] = {"Select", "Highlight", "Underline"};
+    for (int i = 0; i < 3; ++i)
+        drawButton(cr, penButtonRect(i), kSideBtnNames[i], static_cast<int>(reader_.penButtonMode()) == i);
     centredText(cr, "Colour", label, {pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
     for (int i = 0; i < 8; ++i) {
         const auto& c = zoteroColours()[i];

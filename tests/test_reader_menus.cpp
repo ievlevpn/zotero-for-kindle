@@ -455,7 +455,7 @@ TEST_CASE("reader menus: Zoom area lets user drag a box, pan in 4 directions, an
     CHECK_FALSE(reader->isZoomed());
 }
 
-TEST_CASE("reader fullscreen: hides system top bar while reading and shows it when menus open") {
+TEST_CASE("reader fullscreen: stays fullscreen when menus open (no shift) and hides zoom reset pill") {
     Db db = Db::open(":memory:");
     Library lib(db);
     ItemRecord item;
@@ -493,18 +493,25 @@ TEST_CASE("reader fullscreen: hides system top bar while reading and shows it wh
     }
     REQUIRE(reader->ready());
 
-    // Fullscreen active while reading (no menus).
+    // Fullscreen stays active while reading AND while menus are open (avoids Kindle WM shifting the window).
     CHECK(reader->wantsFullscreen());
-
-    // Tapping center opens Reader Menus -> system top bar should appear (wantsFullscreen == false).
     reader->onGesture(tapAt({600, 700}), nav);
     REQUIRE(reader->menusOpen());
-    CHECK_FALSE(reader->wantsFullscreen());
+    CHECK(reader->wantsFullscreen());
 
-    // Closing menus hides the system top bar again (wantsFullscreen == true).
+    // Closing menus keeps fullscreen active without any layout/window jump.
     reader->onGesture(tapAt({600, 700}), nav);
     CHECK_FALSE(reader->menusOpen());
     CHECK(reader->wantsFullscreen());
+
+    // In fullscreen zoom mode, the floating "‹ Back to full page" pill is hidden over the page.
+    reader->zoomArea(nav);
+    const Point from{200, 300}, to{600, 700};
+    reader->onGesture(Gesture{GestureType::DragStart, from, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragMove, to, from}, nav);
+    reader->onGesture(Gesture{GestureType::DragEnd, to, from}, nav);
+    REQUIRE(reader->isZoomed());
+    CHECK_FALSE(reader->zoomResetShown());
 }
 
 TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with UI scale") {

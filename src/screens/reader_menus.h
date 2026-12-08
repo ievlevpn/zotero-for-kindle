@@ -78,7 +78,7 @@ public:
     // Pen & Highlight panel (separate from Display; opened via top-bar pen icon).
     bool penOpen() const { return penOpen_; }
     Rect penPanelBounds() const;
-    Rect penButtonRect(int i) const;   // Highlight: Side button 0 Select, 1 Highlight
+    Rect penButtonRect(int i) const;   // Highlight: Side button 0 Select, 1 Highlight, 2 Underline
     Rect penHighlightDot(int i) const; // Highlight: 8 Zotero colours
     Rect penRect(int i) const;         // PDF Pen: 0 Write, 1 Tap
     Rect penWidthRect(int i) const;    // PDF Pen: 0 Thin, 1 Medium, 2 Thick

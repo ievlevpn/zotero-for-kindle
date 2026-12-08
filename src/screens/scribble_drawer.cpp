@@ -361,8 +361,7 @@ bool ScribbleDrawer::scrollBy(int deltaPx, Nav& nav) {
     const int next = std::clamp(before + deltaPx, 0, maxY);
     if (next == before) return false;
     scrollY_ = next;
-    pendingSettleRect_ = {};
-    pendingSettleColored_ = false;
+    clearPendingSettle();
     nav.damage(canvasRect(), Waveform::Quality);
     return true;
 }
@@ -472,8 +471,7 @@ Rect ScribbleDrawer::deleteButtonRect(int index) const {
 bool ScribbleDrawer::goToPage(int page1Based) {
     if (page1Based < 1 || page1Based > static_cast<int>(doc_.pages.size())) return false;
     flushPersist();
-    pendingSettleRect_ = {};
-    pendingSettleColored_ = false;
+    clearPendingSettle();
     page_ = page1Based - 1;
     scrollY_ = 0;
     closePopovers();
@@ -569,14 +567,44 @@ void ScribbleDrawer::cancelStroke() {
     activeStrokeDirty_ = {};
 }
 
+void ScribbleDrawer::queueSettleRect(Rect r, bool colored) {
+    r = r.intersected(canvasRect());
+    if (r.empty()) return;
+    pendingSettleColored_ = pendingSettleColored_ || colored;
+    // Merge into an existing rect if overlapping or within 48 px, avoiding giant full-canvas unions
+    // when two strokes are drawn in opposite corners of the page.
+    constexpr int kMergePad = 48;
+    for (Rect& existing : pendingSettleRects_) {
+        const Rect grown{existing.x - kMergePad, existing.y - kMergePad, existing.w + 2 * kMergePad,
+                         existing.h + 2 * kMergePad};
+        if (!grown.intersected(r).empty()) {
+            existing = existing.united(r);
+            return;
+        }
+    }
+    if (pendingSettleRects_.size() < 6) {
+        pendingSettleRects_.push_back(r);
+    } else {
+        pendingSettleRects_.back() = pendingSettleRects_.back().united(r);
+    }
+}
+
+void ScribbleDrawer::clearPendingSettle() {
+    pendingSettleRects_.clear();
+    pendingSettleColored_ = false;
+}
+
 void ScribbleDrawer::onTick(Nav& nav) {
     if (drawing_ || erasing_) return;
     const int64_t now = nav.nowMs();
-    if (!pendingSettleRect_.empty()) {
+    if (!pendingSettleRects_.empty()) {
         if (now - lastStrokeEndMs_ >= kColorSettleMs) {
-            nav.damage(pendingSettleRect_, pendingSettleColored_ ? Waveform::Quality : Waveform::Ui);
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            const Rect r = pendingSettleRects_.front();
+            pendingSettleRects_.erase(pendingSettleRects_.begin());
+            const bool colored = pendingSettleColored_;
+            if (pendingSettleRects_.empty()) pendingSettleColored_ = false;
+            else nav.wakeAt(now);
+            nav.damage(r, colored ? Waveform::Quality : Waveform::Ui);
         } else {
             nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
         }
@@ -984,8 +1012,7 @@ void ScribbleDrawer::endStroke(Nav& nav) {
         if (anySettle && !activeStrokeDirty_.empty()) {
             const Rect padded{activeStrokeDirty_.x - 6, activeStrokeDirty_.y - 6, activeStrokeDirty_.w + 12,
                               activeStrokeDirty_.h + 12};
-            pendingSettleRect_ = pendingSettleRect_.united(padded.intersected(canvasRect()));
-            pendingSettleColored_ = pendingSettleColored_ || coloredSettle;
+            queueSettleRect(padded, coloredSettle);
             nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
         }
         activeStrokeDirty_ = {};
@@ -1014,13 +1041,26 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
     }
     auto& strokes = currentPage().strokes;
     if (strokes.empty()) return;
-    constexpr double kHitRadiusSq = 28.0 * 28.0;
+    constexpr double kHitRadius = 28.0;
+    constexpr double kHitRadiusSq = kHitRadius * kHitRadius;
+    int qMinX = INT_MAX, qMinY = INT_MAX, qMaxX = INT_MIN, qMaxY = INT_MIN;
+    for (const Point& q : samples) {
+        qMinX = std::min(qMinX, q.x);
+        qMinY = std::min(qMinY, q.y);
+        qMaxX = std::max(qMaxX, q.x);
+        qMaxY = std::max(qMaxY, q.y);
+    }
+    const int hitPad = static_cast<int>(kHitRadius) + 2;
+    const Rect queryBox{qMinX - hitPad, qMinY - hitPad, (qMaxX - qMinX) + 2 * hitPad + 1,
+                        (qMaxY - qMinY) + 2 * hitPad + 1};
     Rect erasedDirty;
     bool erasedColored = false;
     const size_t before = strokes.size();
     strokes.erase(std::remove_if(strokes.begin(), strokes.end(),
                                  [&](const ScribbleStroke& st) {
                                      if (st.pts.empty()) return true;
+                                     const Rect sb = strokeBounds(st);
+                                     if (sb.empty() || sb.intersected(queryBox).empty()) return false;
                                      bool hit = false;
                                      if (st.pts.size() == 1) {
                                          const Point a = toPx(st.pts[0]);
@@ -1043,7 +1083,7 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
                                          }
                                      }
                                      if (hit) {
-                                         erasedDirty = erasedDirty.united(strokeBounds(st));
+                                         erasedDirty = erasedDirty.united(sb);
                                          if (st.tool == ScribbleTool::Highlighter || (color_ && st.color != "#000000"))
                                              erasedColored = true;
                                      }
@@ -1059,18 +1099,14 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
             if (erasing_) {
                 nav.damage(erasedDirty, Waveform::Fast);
                 const Rect padded{erasedDirty.x - 4, erasedDirty.y - 4, erasedDirty.w + 8, erasedDirty.h + 8};
-                pendingSettleRect_ = pendingSettleRect_.united(padded.intersected(canvasRect()));
-                pendingSettleColored_ = pendingSettleColored_ || erasedColored;
+                queueSettleRect(padded, erasedColored);
                 nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
             } else {
                 nav.damage(erasedDirty, erasedColored ? Waveform::Quality : Waveform::Ui);
             }
         }
         if (strokes.empty()) {
-            if (!erasing_) {
-                pendingSettleRect_ = {};
-                pendingSettleColored_ = false;
-            }
+            if (!erasing_) clearPendingSettle();
             nav.damage(undoRect(), Waveform::Ui);
         }
     }
@@ -1079,8 +1115,7 @@ void ScribbleDrawer::eraseAt(Point p, Nav& nav) {
 bool ScribbleDrawer::finishDelete(bool adjustPins, Nav& nav) {
     const int deletedPage1Based = page_ + 1;
     deleteModalOpen_ = false;
-    pendingSettleRect_ = {};
-    pendingSettleColored_ = false;
+    clearPendingSettle();
     doc_.pages.erase(doc_.pages.begin() + page_);
     if (doc_.pages.empty()) {
         // Deleting the last page removes the entire scratchpad instead of leaving a stuck empty page 1.
@@ -1112,7 +1147,7 @@ bool ScribbleDrawer::onPen(const PenEvent& p, Nav& nav) {
         if (erasing_) {
             erasing_ = false;
             hasLastErase_ = false;
-            if (!pendingSettleRect_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+            if (!pendingSettleRects_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
             return true;
         }
         return false;
@@ -1216,7 +1251,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             if (erasing_) {
                 erasing_ = false;
                 hasLastErase_ = false;
-                if (!pendingSettleRect_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
+                if (!pendingSettleRects_.empty()) nav.wakeAt(lastStrokeEndMs_ + kColorSettleMs);
             } else {
                 endStroke(nav);
             }
@@ -1262,8 +1297,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         const Rect m = overflowMenuRect();
         if (m.contains(g.pos)) {
             if (overflowRowRect(0).contains(g.pos)) {
-                pendingSettleRect_ = {};
-                pendingSettleColored_ = false;
+                clearPendingSettle();
                 auto& gr = currentPage().grid;
                 gr = gr == ScribbleGrid::Dots ? ScribbleGrid::Ruled : gr == ScribbleGrid::Ruled ? ScribbleGrid::Blank : ScribbleGrid::Dots;
                 currentPage().modifiedMs = nav.nowMs();
@@ -1272,8 +1306,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
                 return Result::Open;
             }
             if (overflowRowRect(1).contains(g.pos)) {
-                pendingSettleRect_ = {};
-                pendingSettleColored_ = false;
+                clearPendingSettle();
                 const ScribblePageSize oldSize = currentPage().size;
                 const ScribblePageSize nextSize =
                     oldSize == ScribblePageSize::A4        ? ScribblePageSize::Letter
@@ -1297,8 +1330,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             }
             if (overflowRowRect(2).contains(g.pos)) {
                 menuOpen_ = false;
-                pendingSettleRect_ = {};
-                pendingSettleColored_ = false;
+                clearPendingSettle();
                 if (!currentPage().strokes.empty()) {
                     currentPage().strokes.clear();
                     currentPage().modifiedMs = nav.nowMs();
@@ -1330,14 +1362,12 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
     if (barRect().contains(g.pos)) {
         if (closeRect().contains(g.pos)) {
             flushPersist();
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             pinArmed_ = false;
             return Result::Closed;
         }
         if (expandRect().contains(g.pos)) {
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             expanded_ = !expanded_;
             scrollY_ = std::clamp(scrollY_, 0, maxScrollY());
             nav.redrawAll(Waveform::Quality);
@@ -1345,8 +1375,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         }
         if (prevRect().contains(g.pos) && page_ > 0) {
             flushPersist();
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             --page_;
             scrollY_ = 0;
             pinArmed_ = false;
@@ -1355,15 +1384,13 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
         }
         if (pageNumRect().contains(g.pos) && doc_.pages.size() > 1) {
             flushPersist();
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             pinArmed_ = false;
             return Result::RequestGoToPage;
         }
         if (nextRect().contains(g.pos) && page_ + 1 < static_cast<int>(doc_.pages.size())) {
             flushPersist();
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             ++page_;
             scrollY_ = 0;
             pinArmed_ = false;
@@ -1371,8 +1398,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             return Result::Open;
         }
         if (addPageRect().contains(g.pos)) {
-            pendingSettleRect_ = {};
-            pendingSettleColored_ = false;
+            clearPendingSettle();
             doc_.pages.push_back(
                 {"sc-" + std::to_string(nav.nowMs()), currentPage().grid, {}, defaultSize_, nav.nowMs()});
             page_ = static_cast<int>(doc_.pages.size()) - 1;
@@ -1416,8 +1442,7 @@ ScribbleDrawer::Result ScribbleDrawer::onGesture(const Gesture& g, Nav& nav) {
             persist(true);
             if (!dirty.empty()) nav.damage(dirty, colored ? Waveform::Quality : Waveform::Ui);
             if (currentPage().strokes.empty()) {
-                pendingSettleRect_ = {};
-                pendingSettleColored_ = false;
+                clearPendingSettle();
                 nav.damage(undoRect(), Waveform::Ui);
             }
             return Result::Open;

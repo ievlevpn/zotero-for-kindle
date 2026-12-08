@@ -391,35 +391,88 @@ std::vector<ScribbleCubic> buildSmoothStrokePath(const std::vector<ScribbleVec2>
     return out;
 }
 
-std::string serializeScribbleDoc(const ScribbleDoc& doc) {
-    json j;
-    j["v"] = doc.version;
-    json pages = json::array();
-    for (const auto& p : doc.pages) {
-        json pj;
-        pj["id"] = p.id;
-        pj["grid"] = gridName(p.grid);
-        pj["size"] = sizeName(p.size);
-        if (p.modifiedMs > 0) pj["m"] = p.modifiedMs;
-        json strokes = json::array();
-        for (const auto& st : p.strokes) {
-            json sj;
-            sj["t"] = toolName(st.tool);
-            sj["c"] = st.color;
-            sj["w"] = std::round(st.width * 100.0) / 100.0;
-            json pts = json::array();
-            for (const auto& pt : st.pts) {
-                pts.push_back(std::round(pt.x * 10000.0) / 10000.0);
-                pts.push_back(std::round(pt.y * 10000.0) / 10000.0);
-            }
-            sj["p"] = std::move(pts);
-            strokes.push_back(std::move(sj));
+namespace {
+void appendJsonStr(std::string& out, const std::string& s) {
+    out.push_back('"');
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\u%04x", c);
+            out.append(buf);
+        } else {
+            out.push_back(static_cast<char>(c));
         }
-        pj["strokes"] = std::move(strokes);
-        pages.push_back(std::move(pj));
     }
-    j["pages"] = std::move(pages);
-    return j.dump();
+    out.push_back('"');
+}
+
+void appendJsonFixed(std::string& out, double v, int decimals) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof buf, decimals == 2 ? "%.2f" : "%.4f", v);
+    if (n <= 0) {
+        out.push_back('0');
+        return;
+    }
+    // Trim trailing zeros after decimal point for compact JSON (matches nlohmann::json output).
+    while (n > 1 && buf[n - 1] == '0') --n;
+    if (n > 1 && buf[n - 1] == '.') --n;
+    if (n == 2 && buf[0] == '-' && buf[1] == '0') {
+        out.push_back('0');
+        return;
+    }
+    out.append(buf, static_cast<size_t>(n));
+}
+}  // namespace
+
+std::string serializeScribbleDoc(const ScribbleDoc& doc) {
+    size_t estPts = 0;
+    for (const auto& p : doc.pages)
+        for (const auto& st : p.strokes) estPts += st.pts.size();
+    std::string out;
+    out.reserve(256 + doc.pages.size() * 96 + estPts * 16);
+    out += "{\"v\":";
+    out += std::to_string(doc.version);
+    out += ",\"pages\":[";
+    for (size_t pi = 0; pi < doc.pages.size(); ++pi) {
+        if (pi) out.push_back(',');
+        const auto& p = doc.pages[pi];
+        out += "{\"id\":";
+        appendJsonStr(out, p.id);
+        out += ",\"grid\":\"";
+        out += gridName(p.grid);
+        out += "\",\"size\":\"";
+        out += sizeName(p.size);
+        out.push_back('"');
+        if (p.modifiedMs > 0) {
+            out += ",\"m\":";
+            out += std::to_string(p.modifiedMs);
+        }
+        out += ",\"strokes\":[";
+        for (size_t si = 0; si < p.strokes.size(); ++si) {
+            if (si) out.push_back(',');
+            const auto& st = p.strokes[si];
+            out += "{\"t\":\"";
+            out += toolName(st.tool);
+            out += "\",\"c\":";
+            appendJsonStr(out, st.color);
+            out += ",\"w\":";
+            appendJsonFixed(out, st.width, 2);
+            out += ",\"p\":[";
+            for (size_t ki = 0; ki < st.pts.size(); ++ki) {
+                if (ki) out.push_back(',');
+                appendJsonFixed(out, st.pts[ki].x, 4);
+                out.push_back(',');
+                appendJsonFixed(out, st.pts[ki].y, 4);
+            }
+            out += "]}";
+        }
+        out += "]}";
+    }
+    out += "]}";
+    return out;
 }
 
 std::optional<ScribbleDoc> parseScribbleDoc(const std::string& raw) {

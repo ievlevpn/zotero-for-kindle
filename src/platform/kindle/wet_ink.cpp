@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <cerrno>
 #include <cstring>
@@ -178,6 +179,7 @@ bool WetInk::connect(unsigned long window, int canvasW, int canvasH) {
 }
 
 void WetInk::setThickness(float t) {
+    if (connected_ && std::abs(t - thickness_) < 1e-3f) return;
     thickness_ = t;
     if (!connected_) return;
     unsigned char m[5] = {0};  // index 0: the pen

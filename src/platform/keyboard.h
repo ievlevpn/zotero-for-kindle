@@ -43,6 +43,7 @@ public:
     virtual ~HwrReceiver() = default;
     // Returns true iff HWR binaries are present and org.zotero.kindle + its properties are registered.
     virtual bool start(Sink onProperty) = 0;
+    virtual void poll() {}
     virtual void stop() = 0;
 };
 

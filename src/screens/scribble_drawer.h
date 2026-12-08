@@ -95,7 +95,7 @@ public:
     bool dragsAtOnceFrom(Point p) const;
 
     static constexpr int64_t kColorSettleMs = 600;
-    static constexpr int64_t kSaveDebounceMs = 800;
+    static constexpr int64_t kSaveDebounceMs = 2500;
 
     void draw(cairo_t* cr, bool currentPagePinned, const std::string& pinSummary = {}) const;
     Result onGesture(const Gesture& g, Nav& nav);
@@ -154,9 +154,11 @@ private:
     bool erasing_ = false;
     bool hasLastErase_ = false;
     Point lastErasePt_{};
+    void queueSettleRect(Rect r, bool colored);
+    void clearPendingSettle();
     std::vector<Point> livePts_;
     Rect activeStrokeDirty_{};
-    Rect pendingSettleRect_{};
+    std::vector<Rect> pendingSettleRects_;
     bool pendingSettleColored_ = false;
     int64_t lastStrokeEndMs_ = 0;
     bool dirtySave_ = false;

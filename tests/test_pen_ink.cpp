@@ -1290,6 +1290,11 @@ TEST_CASE("pen & highlight footer popover: mode toggles stay open, colour dots a
         // Mode & width toggles apply immediately and keep the popover open.
         rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(1).center()), rig.nav);
         CHECK(rig.reader->penButtonHighlights());
+        CHECK(rig.reader->penButtonMode() == ReaderScreen::PenButtonMode::Highlight);
+        CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(2).center()), rig.nav);
+        CHECK(rig.reader->penButtonMode() == ReaderScreen::PenButtonMode::Underline);
+        CHECK(rig.nav.device().get("penButton").value_or("") == "underline");
         CHECK(rig.reader->paletteOpen());
         rig.reader->onGesture(tapAt(rig.reader->palettePenModeRect(1).center()), rig.nav);
         CHECK_FALSE(rig.reader->penWrites());
@@ -1302,6 +1307,27 @@ TEST_CASE("pen & highlight footer popover: mode toggles stay open, colour dots a
         rig.reader->onGesture(tapAt(rig.reader->paletteDotRect(0, 2).center()), rig.nav);
         CHECK(rig.reader->highlightColour() == "#5fb236");
         CHECK_FALSE(rig.reader->paletteOpen());
+
+        // With Side button set to Underline, dragging with the side button saves an underline directly.
+        PenEvent down = pen(PenEvent::Type::Down, {130, 210});
+        down.button = true;
+        REQUIRE(rig.reader->onPen(down, rig.nav));
+        PenEvent move = pen(PenEvent::Type::Move, {500, 240});
+        move.button = true;
+        rig.reader->onPen(move, rig.nav);
+        PenEvent up = pen(PenEvent::Type::Up, {500, 240});
+        up.button = true;
+        rig.reader->onPen(up, rig.nav);
+        std::vector<AnnotationRecord> underlines;
+        REQUIRE(rig.settle([&] {
+            underlines.clear();
+            for (auto& a : rig.lib.annotationsFor(rig.row.attachmentKey))
+                if (a.type == "underline" && a.createdHere) underlines.push_back(a);
+            return !underlines.empty();
+        }));
+        CHECK(underlines.size() == 1);
+        CHECK(underlines[0].color == "#5fb236");
+        CHECK(rig.reader->annotationBar() == nullptr);
     }
 
     {
