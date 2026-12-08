@@ -20,6 +20,13 @@ class RateLimiter;
 // it ends once it has stalled (under 1 KB/s) for this long.
 constexpr int kFileStallSeconds = 60;
 
+struct UploadOutcome {
+    bool ok = false;
+    bool preconditionFailed = false;     // Zotero Storage HTTP 412 (stale If-Match / If-None-Match)
+    bool needsApiMetadataPatch = false;  // WebDAV: caller must PATCH md5+mtime on api.zotero.org
+    int64_t newVersion = 0;              // Last-Modified-Version returned by Zotero Storage (if any)
+};
+
 class FileStore {
 public:
     virtual ~FileStore() = default;
@@ -28,6 +35,12 @@ public:
     virtual bool download(const AttachmentRecord&, const std::string& destDir, UserError*) = 0;
     // Uploads a local file (Scribbles.pdf) to storage (WebDAV <key>.zip + <key>.prop, or Zotero
     // Storage 3-step API v3 upload). `oldMd5` is the previous synced MD5 (empty for first upload).
+    virtual UploadOutcome uploadFile(const AttachmentRecord& a, const std::string& localFilePath,
+                                     const std::string& oldMd5, UserError* err) {
+        UploadOutcome out;
+        out.ok = upload(a, localFilePath, oldMd5, err);
+        return out;
+    }
     virtual bool upload(const AttachmentRecord&, const std::string& /*localFilePath*/,
                         const std::string& /*oldMd5*/, UserError*) {
         return false;

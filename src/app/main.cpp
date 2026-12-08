@@ -152,6 +152,7 @@ public:
     void setAllHighlightsOffline(bool on) override { app_.sync().setAllHighlightsOffline(on); }
     void removeDownloads() override { app_.sync().removeDownloads(); }
     void setIntervalMinutes(int m) override { app_.sync().setIntervalMinutes(m); }
+    void setScribbleSyncMode(int mode) override { app_.sync().setScribbleSyncMode(mode); }
     bool poll(SyncEvent& e) override { return app_.sync().poll(e); }
     bool busy() const override { return app_.sync().busy(); }
     void downloadKept() override { app_.sync().downloadKept(); }

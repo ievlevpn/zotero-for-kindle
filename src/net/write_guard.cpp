@@ -366,6 +366,31 @@ bool hasUploadMatchHeader(const HttpRequest& req) {
     return false;
 }
 
+bool isLowerHexMd5(const std::string& s) {
+    if (s.size() != 32) return false;
+    for (unsigned char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+// WebDAV file uploads put <key>.zip and <key>.prop on the WebDAV server, then notify Zotero API
+// of the new md5 and mtime via PATCH /users/<id>/items/<key> with If-Unmodified-Since-Version.
+// Allow that narrow metadata-only PATCH strictly for known Scribbles.pdf attachments.
+std::string scribbleMetadataPatchRefusal(const HttpRequest& req, const std::string& key, const nlohmann::json& body,
+                                         const std::string& query, const IsAnnotation& isScribble, const Scope& scope) {
+    if (req.method != "PATCH") return "scribble metadata " + key + ": only PATCH";
+    if (!query.empty()) return "PATCH scribble metadata with a query";
+    if (!isScribble || !isScribble(key)) return "item " + key + " is not a Scribbles attachment";
+    if (!scope.has(key)) return "scribble attachment " + key + " is not an item of this library";
+    if (!versioned(req)) return "PATCH scribble metadata " + key + " without If-Unmodified-Since-Version";
+    if (!body["md5"].is_string() || !isLowerHexMd5(body["md5"].get<std::string>()))
+        return "PATCH scribble metadata " + key + ": md5 must be 32 lowercase hex chars";
+    if (!body["mtime"].is_number_integer() || body["mtime"].get<int64_t>() < 0)
+        return "PATCH scribble metadata " + key + ": mtime must be a non-negative integer";
+    return {};
+}
+
 // Why the request must not go out, or empty if it may.
 std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, const IsAnnotation& isAttachment,
                     const WriteGuard::ItemTags& anyItemTags, const WriteGuard::PluginChanges& anyPluginChanges,
@@ -448,6 +473,8 @@ std::string refusal(const HttpRequest& req, const IsAnnotation& anyAnnotation, c
                 return "PATCH attachment " + key + " without If-Unmodified-Since-Version";
             }
         }
+        if (body.is_object() && body.size() == 2 && body.contains("md5") && body.contains("mtime"))
+            return scribbleMetadataPatchRefusal(req, key, body, query, isScribble, scope);
         if (body.is_object() && body.size() == 1 && (body.contains("collections") || body.contains("deleted")))
             return pluginPatchRefusal(req, key, body, pluginChanges, scope);
         return tagsRefusal(req, key, itemTags, pluginChanges);

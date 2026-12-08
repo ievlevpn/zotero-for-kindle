@@ -64,6 +64,8 @@ public:
     virtual void setAllHighlightsOffline(bool) = 0;
     virtual void removeDownloads() = 0;
     virtual void setIntervalMinutes(int minutes /* 0 = off */) = 0;
+    // Scribbles.pdf upload mode: 0 On close, 1 While writing, 2 Manual only (never auto-uploaded).
+    virtual void setScribbleSyncMode(int /*mode*/) {}
     virtual bool poll(SyncEvent& out) = 0;  // non-blocking
     virtual bool busy() const = 0;
     // Kept collections (Library::keptCollections): download what they miss, one file at a time,

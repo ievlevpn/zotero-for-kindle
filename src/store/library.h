@@ -547,7 +547,7 @@ public:
     std::vector<ScribbleRecord> dirtyScribbles(int64_t lib = kAllLibraries);
     void markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
                             int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone = false,
-                            const std::string& title = {});
+                            const std::string& title = {}, int64_t expectedUpdatedMs = 0);
     // Records a newly created remote Scribbles.pdf attachment item right after Zotero creates it
     // (before file bytes upload), so a mid-upload failure + local delete still queues Zotero Trash.
     void recordScribbleAttachment(const std::string& itemKey, const std::string& attachmentKey, int64_t lib,

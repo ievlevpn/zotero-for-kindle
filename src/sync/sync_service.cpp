@@ -88,7 +88,8 @@ struct SyncService::Worker {
 };
 
 SyncService::SyncService(SyncDeps deps)
-    : deps_(std::move(deps)), customWifiUp_(static_cast<bool>(deps_.wifiUp)), intervalMinutes_(deps_.intervalMinutes) {
+    : deps_(std::move(deps)), customWifiUp_(static_cast<bool>(deps_.wifiUp)), intervalMinutes_(deps_.intervalMinutes),
+      scribbleSyncMode_(std::clamp(deps_.scribbleSyncMode, 0, 2)) {
     if (!deps_.wifiUp) deps_.wifiUp = [] { return probeNetState().wifiConnected; };
     if (!deps_.wallMs)
         deps_.wallMs = [] {
@@ -136,7 +137,10 @@ uint64_t SyncService::enqueue(Command c) {
         if (c.kind == Command::Kind::Sync || c.kind == Command::Kind::SyncWhenOnline)
             for (auto& q : commands_)
                 if (q.kind == Command::Kind::Sync || q.kind == Command::Kind::SyncWhenOnline) {
-                    if (c.kind == Command::Kind::Sync) q.kind = Command::Kind::Sync;  // manual sync overrides offline poll
+                    if (c.kind == Command::Kind::Sync) {
+                        q.kind = Command::Kind::Sync;  // manual sync overrides offline poll
+                        q.flag = q.flag || c.flag;     // preserve explicit manual-sync flag
+                    }
                     if (q.request == 0) q.request = c.request;
                     return q.request;  // one pending sync is enough: the asker waits for that one
                 }
@@ -159,9 +163,9 @@ uint64_t SyncService::enqueue(Command c) {
     return request;
 }
 
-void SyncService::syncNow() { enqueue({Command::Kind::Sync, {}, {}, false}); }
+void SyncService::syncNow() { enqueue({Command::Kind::Sync, {}, {}, true}); }
 uint64_t SyncService::syncNowTracked() {
-    Command c{Command::Kind::Sync, {}, {}, false};
+    Command c{Command::Kind::Sync, {}, {}, true};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         c.request = ++nextRequest_;
@@ -228,6 +232,10 @@ void SyncService::setIntervalMinutes(int m) {
         intervalMinutes_ = m;
     }
     cv_.notify_all();
+}
+
+void SyncService::setScribbleSyncMode(int mode) {
+    scribbleSyncMode_.store(std::clamp(mode, 0, 2), std::memory_order_relaxed);
 }
 
 bool SyncService::poll(SyncEvent& out) {
@@ -412,7 +420,8 @@ void SyncService::run() {
                         break;
                     }
                     std::vector<int64_t> passed;
-                    const SyncReport pushed = pushChanges(w, &passed, cmd.deadline);
+                    const bool includeScribbles = scribbleSyncMode_.load(std::memory_order_relaxed) != 2;
+                    const SyncReport pushed = pushChanges(w, &passed, cmd.deadline, includeScribbles);
                     recordGroupErrors(*w.lib, passed, pushed);
                     break;
                 }
@@ -453,7 +462,8 @@ void SyncService::run() {
                         break;
                     }
                     std::vector<int64_t> passed;  // groups gone through: their errors are recorded
-                    SyncReport pushed = pushChanges(w, &passed);  // ours first, so a pull can't make them look like conflicts
+                    const bool includeScribbles = cmd.flag || scribbleSyncMode_.load(std::memory_order_relaxed) != 2;
+                    SyncReport pushed = pushChanges(w, &passed, std::nullopt, includeScribbles);  // ours first, so a pull can't make them look like conflicts
                     if (const auto until = zoteroWaitUntil(w)) {
                         lastSync = Clock::now();
                         SyncEvent done;
@@ -484,7 +494,7 @@ void SyncService::run() {
                         }
                     lastSync = Clock::now();
                     if (!rep.error && !stopping_) {
-                        SyncReport again = pushChanges(w, &passed);  // e.g. conflicts re-applied meanwhile
+                        SyncReport again = pushChanges(w, &passed, std::nullopt, includeScribbles);  // e.g. conflicts re-applied meanwhile
                         rep.groupErrors.insert(rep.groupErrors.end(), again.groupErrors.begin(), again.groupErrors.end());
                         rep.pluginRefused += again.pluginRefused;
                     }
@@ -549,7 +559,7 @@ void SyncService::run() {
                 }
                 case Command::Kind::SetAllOffline:
                     w.engine->setAllHighlightsOffline(cmd.flag);
-                    if (cmd.flag) syncNow();
+                    if (cmd.flag) enqueue({Command::Kind::Sync, {}, {}, false});
                     break;
                 case Command::Kind::RemoveLibrary: {
                     // Its kept and pinned collections go with it: nothing of it comes back unasked.
@@ -876,7 +886,8 @@ bool SyncService::keepStep(Worker& w, bool fresh) {
     return stop({});  // network, server, login: not file after file; the next sync tries again
 }
 
-SyncReport SyncService::pushChanges(Worker& w, std::vector<int64_t>* passed, std::optional<Clock::time_point> deadline) {
+SyncReport SyncService::pushChanges(Worker& w, std::vector<int64_t>* passed, std::optional<Clock::time_point> deadline,
+                                    bool includeScribbles) {
     // Plugin changes aimed at groups they can never go to (read-only, switched off, gone,
     // unreadable) are refused first, whatever else is pending: the plugin hears it now.
     const int refused = w.lib->refuseUnsendablePluginChanges();
@@ -885,7 +896,7 @@ SyncReport SyncService::pushChanges(Worker& w, std::vector<int64_t>* passed, std
     std::vector<int64_t> libs;
     int pending = 0;
     for (int64_t l : librariesToSync(*w.lib))
-        if (const int n = w.engineFor(l, deps_.pluginEventsWanted).pendingChanges(); n > 0) {
+        if (const int n = w.engineFor(l, deps_.pluginEventsWanted).pendingChanges(includeScribbles); n > 0) {
             pending += n;
             libs.push_back(l);
         }
@@ -897,7 +908,7 @@ SyncReport SyncService::pushChanges(Worker& w, std::vector<int64_t>* passed, std
     start.total = pending;
     emit(start);
     for (size_t i = 0; i < libs.size() && !stopping_ && !(deadline && Clock::now() >= *deadline); ++i) {
-        SyncReport one = w.engineFor(libs[i], deps_.pluginEventsWanted).push();
+        SyncReport one = w.engineFor(libs[i], deps_.pluginEventsWanted).push(includeScribbles);
         if (libs[i] != kMyLibrary) {
             scopeGroupError(one, libs[i], *w.lib);  // a group's refusal is the group's, not the account's
             if (passed && std::find(passed->begin(), passed->end(), libs[i]) == passed->end()) passed->push_back(libs[i]);

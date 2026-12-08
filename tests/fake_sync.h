@@ -25,6 +25,7 @@ public:
     void setAllHighlightsOffline(bool on) override { allOffline.push_back(on); }
     void removeDownloads() override { ++removals; }
     void setIntervalMinutes(int m) override { interval = m; }
+    void setScribbleSyncMode(int m) override { scribbleSyncMode = m; }
     bool poll(SyncEvent& out) override {
         if (events.empty()) return false;
         out = events.front();
@@ -41,7 +42,7 @@ public:
     void removeLibrary(int64_t lib, bool evenUnsent) override { removedLibraries.push_back({lib, evenUnsent}); }
 
     uint64_t lastRequest = 0;  // the last syncNowTracked()'s id
-    int syncs = 0, pushes = 0, whenOnline = 0, removals = 0, interval = -1, keptRuns = 0;
+    int syncs = 0, pushes = 0, whenOnline = 0, removals = 0, interval = -1, scribbleSyncMode = -1, keptRuns = 0;
     std::vector<std::pair<int64_t, bool>> removedLibraries;  // removeLibrary(lib, evenUnsent), in order
     std::map<std::string, KeptStatus> kept;  // what keptStatus() answers
     bool isBusy = false;

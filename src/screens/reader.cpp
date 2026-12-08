@@ -468,7 +468,9 @@ void ReaderScreen::onClose(Nav& nav) {
         if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
             nav.library().deleteScribbleDoc(row_.key);
             scribbleAttKey_.clear();
-            nav.sync().pushSoon();
+            if (loadSettings(nav.library(), nav.device()).scribbleSyncMode != 2) nav.sync().pushSoon();
+        } else {
+            maybePushScribbleOnClose(nav);
         }
         scribble_.reset();
         scribblePinArmed_ = false;
@@ -3733,7 +3735,7 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
         if (scribbleAttKey_.empty()) scribbleAttKey_ = n->library().ensureScribbleAttachmentKey(row_.key, lib);
         n->library().saveScribbleDoc(row_.key, scribbleAttKey_, lib, serializeScribbleDoc(d), dirty, n->nowMs());
         scribblePageCount_ = static_cast<int>(d.pages.size());
-        if (dirty) n->sync().pushSoon();
+        if (dirty && loadSettings(n->library(), n->device()).scribbleSyncMode == 1) n->sync().pushSoon();
     };
     cb.countPinRefs = [this, n = &nav](int page) -> std::pair<int, int> {
         int onThis = 0, after = 0;
@@ -3771,7 +3773,7 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
         n->library().deleteScribbleDoc(row_.key);
         scribbleAttKey_.clear();
         scribblePageCount_ = 0;
-        n->sync().pushSoon();
+        if (loadSettings(n->library(), n->device()).scribbleSyncMode != 2) n->sync().pushSoon();
     };
     cb.onDefaultSizeChanged = [n = &nav](ScribblePageSize sz) {
         AppSettings s = loadSettings(n->library(), n->device());
@@ -3801,6 +3803,11 @@ void ReaderScreen::cancelScribbleStroke() {
     if (scribble_) scribble_->cancelStroke();
 }
 
+void ReaderScreen::maybePushScribbleOnClose(Nav& nav) {
+    if (loadSettings(nav.library(), nav.device()).scribbleSyncMode != 0) return;
+    if (auto rec = nav.library().scribbleDoc(row_.key); rec && rec->dirty) nav.sync().pushSoon();
+}
+
 void ReaderScreen::closeScribble(Nav& nav) {
     if (!scribble_) return;
     scribble_->cancelStroke();
@@ -3808,7 +3815,9 @@ void ReaderScreen::closeScribble(Nav& nav) {
     if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
         nav.library().deleteScribbleDoc(row_.key);
         scribbleAttKey_.clear();
-        nav.sync().pushSoon();
+        if (loadSettings(nav.library(), nav.device()).scribbleSyncMode != 2) nav.sync().pushSoon();
+    } else {
+        maybePushScribbleOnClose(nav);
     }
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;

@@ -18,8 +18,12 @@ class ZoteroStorage final : public FileStore {
 public:
     ZoteroStorage(Http&, int64_t userId, std::string apiKey);
     bool download(const AttachmentRecord&, const std::string& destDir, UserError*) override;
-    bool upload(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
-                UserError*) override;
+    UploadOutcome uploadFile(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
+                             UserError*) override;
+    bool upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& oldMd5,
+                UserError* err) override {
+        return uploadFile(a, localFilePath, oldMd5, err).ok;
+    }
     void setOnAuthorizeUploadUrl(std::function<void(const std::string&)> f) override { onAuthorizeUrl_ = std::move(f); }
     void setProgress(std::function<void(int64_t done, int64_t total)> f) override { progress_ = std::move(f); }
     void setRateLimiter(RateLimiter& r) override { rate_ = &r; }

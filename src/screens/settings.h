@@ -46,6 +46,7 @@ public:
     void setTab(Tab t) { tab_ = t; }
     Rect tabRect(int i) const;          // 0 Sync, 1 Display, 2 App
     Rect intervalRect(int i) const;     // Sync: Off, 5, 10, 30 min
+    Rect scribbleSyncRect(int i) const; // Sync: Scribbles.pdf sync (On close, While writing, Manual)
     Rect toggleRect() const;            // Sync: Keep all highlights offline
     Rect removeRect() const;            // Sync: Remove all downloads
     Rect accountRect() const;           // Sync: Manage…
@@ -92,6 +93,7 @@ private:
     bool pluginsDot_ = false;
     std::string updateResult_;
     int interval_ = 10;
+    int scribbleSyncMode_ = 0;
     int flashEvery_ = 6;
     int uiScale_ = 0;
     int pdfContrast_ = 2;

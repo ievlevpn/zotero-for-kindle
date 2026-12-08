@@ -666,7 +666,7 @@ void SyncEngine::removeKey(const std::string& key, SyncReport& rep) {
     lib_.removeObject("item", key);
 }
 
-SyncReport SyncEngine::push() {
+SyncReport SyncEngine::push(bool includeScribbles) {
     SyncReport rep;
     rep.fromVersion = lib_.libraryVersion(libId_);
     try {
@@ -698,7 +698,7 @@ SyncReport SyncEngine::push() {
         // User-initiated attachment deletions (moved to Zotero Trash).
         if (!rep.error) pushAttachmentTrashes(rep);
         // Scribbles.pdf scratchpad notebooks: create attachment if new, then upload vector PDF.
-        if (!rep.error) pushScribbles(rep);
+        if (!rep.error && includeScribbles) pushScribbles(rep);
         // Reading positions, on their own: a refused one never holds annotations back.
         if (!rep.error && !pushPositions(rep, precondition) && precondition && !rep.error) {
             SyncReport pulled = pull(nullptr);  // the computer moved: the reader will ask
@@ -715,14 +715,15 @@ SyncReport SyncEngine::push() {
     return rep;
 }
 
-int SyncEngine::pendingChanges() {
+int SyncEngine::pendingChanges(bool includeScribbles) {
     if (libId_ != kMyLibrary && !lib_.libraryEditable(libId_)) return 0;  // a read-only group's stay here
     int n = 0;
     for (const auto& a : lib_.pendingDeletions(libId_)) n += lib_.annotationEditable(a);  // as pushDeletions sends them
     for (const auto& a : lib_.dirtyAnnotations(libId_)) n += !a.conflict && !a.localOnly && lib_.annotationEditable(a);
+    const int scribbles = includeScribbles ? static_cast<int>(lib_.dirtyScribbles(libId_).size()) : 0;
     return n + static_cast<int>(sendablePositions().size() + lib_.readMarks(libId_).size() +
-                                lib_.pendingPluginChanges("", libId_).size() + lib_.dirtyScribbles(libId_).size() +
-                                lib_.pendingAttachmentTrashes(libId_).size());
+                                lib_.pendingPluginChanges("", libId_).size() + lib_.pendingAttachmentTrashes(libId_).size()) +
+           scribbles;
 }
 
 // Each mark adds the read tag to its item or takes it off, sending the item's whole tag list
@@ -1383,7 +1384,7 @@ bool SyncEngine::pushScribbles(SyncReport& rep) {
         }
         auto existing = lib_.attachment(rec.attachmentKey);
         int64_t attVersion = lib_.objectVersion(rec.attachmentKey);
-        const std::string oldMd5 = existing ? existing->md5 : std::string{};
+        std::string oldMd5 = existing ? existing->md5 : std::string{};
         if (rec.createdHere || attVersion <= 0) {
             json obj;
             if (standalone) {
@@ -1438,6 +1439,7 @@ bool SyncEngine::pushScribbles(SyncReport& rep) {
                     }
                     if (const int64_t v = lib_.objectVersion(rec.attachmentKey); v > 0) {
                         attVersion = v;
+                        if (auto a = lib_.attachment(rec.attachmentKey)) oldMd5 = a->md5;
                         created = true;
                         break;
                     }
@@ -1459,6 +1461,7 @@ bool SyncEngine::pushScribbles(SyncReport& rep) {
                         tx.commit();
                         if (const int64_t v = lib_.objectVersion(rec.attachmentKey); v > 0) {
                             attVersion = v;
+                            if (auto a = lib_.attachment(rec.attachmentKey)) oldMd5 = a->md5;
                             created = true;
                         }
                     }
@@ -1486,13 +1489,115 @@ bool SyncEngine::pushScribbles(SyncReport& rep) {
         att.state = AttachmentRecord::State::Local;
         att.localPath = pdfPath.string();
 
-        UserError err;
-        if (!fileStore_->upload(att, pdfPath.string(), oldMd5, &err)) {
+        bool remoteGone = false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            UserError err;
+            const UploadOutcome up = fileStore_->uploadFile(att, pdfPath.string(), oldMd5, &err);
+            if (up.ok) {
+                if (up.newVersion > 0) attVersion = up.newVersion;
+                if (up.needsApiMetadataPatch) {
+                    // WebDAV writes <key>.zip + <key>.prop on the WebDAV server without touching
+                    // api.zotero.org. PATCH md5 + mtime so Zotero Desktop knows a newer file is
+                    // waiting on WebDAV and subsequent pulls match our local md5.
+                    for (int pAttempt = 0; pAttempt < 2; ++pAttempt) {
+                        if (attVersion <= 0) {
+                            UserError ferr;
+                            auto fetched = api_.fetch("items", {rec.attachmentKey}, &ferr);
+                            if (!fetched) {
+                                rep.error = ferr;
+                                return false;
+                            }
+                            if (fetched->empty()) {
+                                remoteGone = true;
+                                lib_.onRemoteAttachmentRemoved(rec.attachmentKey);
+                                break;
+                            }
+                            if (const int64_t v = (*fetched)[0].value("version", int64_t{0}); v > 0) {
+                                attVersion = v;
+                                lib_.setObjectVersion(rec.attachmentKey, v);
+                            }
+                        }
+                        UserError perr;
+                        auto pres = api_.patchItem(rec.attachmentKey, json{{"md5", md5}, {"mtime", mtimeMs}},
+                                                   attVersion, &perr);
+                        if (!pres) {
+                            rep.error = perr;
+                            return false;
+                        }
+                        if (pres->gone) {
+                            remoteGone = true;
+                            lib_.onRemoteAttachmentRemoved(rec.attachmentKey);
+                            break;
+                        }
+                        if (pres->preconditionFailed) {
+                            if (pAttempt > 0) {
+                                rep.error = UserError{ErrorKind::Other,
+                                                      "Zotero kept changing while updating Scribbles.pdf.",
+                                                      "HTTP 412 twice"};
+                                return false;
+                            }
+                            UserError ferr;
+                            auto fetched = api_.fetch("items", {rec.attachmentKey}, &ferr);
+                            if (!fetched) {
+                                rep.error = ferr;
+                                return false;
+                            }
+                            if (fetched->empty()) {
+                                remoteGone = true;
+                                lib_.onRemoteAttachmentRemoved(rec.attachmentKey);
+                                break;
+                            }
+                            if (const int64_t v = (*fetched)[0].value("version", int64_t{0}); v > 0) {
+                                attVersion = v;
+                                lib_.setObjectVersion(rec.attachmentKey, v);
+                            }
+                            continue;
+                        }
+                        if (!pres->failed.empty()) {
+                            rep.error = UserError{ErrorKind::Other,
+                                                  "Zotero refused updating Scribbles.pdf metadata.",
+                                                  pres->failed.begin()->second};
+                            return false;
+                        }
+                        if (pres->libraryVersion > 0) attVersion = pres->libraryVersion;
+                        break;
+                    }
+                }
+                break;
+            }
+            if (up.preconditionFailed) {
+                // Zotero Storage returned 412 because our cached oldMd5 drifted from Zotero's
+                // current file hash. Refresh remote md5 + version and retry once.
+                if (attempt > 0) {
+                    rep.error = UserError{ErrorKind::Other, "Zotero kept changing while uploading Scribbles.pdf.",
+                                          "HTTP 412 twice"};
+                    return false;
+                }
+                UserError ferr;
+                auto fetched = api_.fetch("items", {rec.attachmentKey}, &ferr);
+                if (!fetched) {
+                    rep.error = ferr;
+                    return false;
+                }
+                if (fetched->empty()) {
+                    oldMd5.clear();
+                } else {
+                    const auto& o = (*fetched)[0];
+                    oldMd5 = o.contains("data") && o["data"].is_object() ? o["data"].value("md5", std::string{})
+                                                                         : std::string{};
+                    if (const int64_t v = o.value("version", int64_t{0}); v > 0) {
+                        attVersion = v;
+                        lib_.setObjectVersion(rec.attachmentKey, v);
+                    }
+                }
+                continue;
+            }
             rep.error = err;
             return false;
         }
+        if (remoteGone) continue;
         lib_.markScribbleSynced(rec.itemKey, rec.attachmentKey, md5, mtimeMs, attVersion, pdfPath.string(),
-                                standalone, scribbleTitle);
+                                standalone, scribbleTitle, rec.updatedMs);
         ++rep.itemsUpdated;
     }
     return true;

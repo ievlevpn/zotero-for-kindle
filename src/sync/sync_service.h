@@ -29,6 +29,7 @@ struct SyncDeps {
     Config config;
     KeepAwake* keepAwake = nullptr;
     int intervalMinutes = 10;
+    int scribbleSyncMode = 0;  // 0 On close, 1 While writing, 2 Manual only
     std::function<bool()> wifiUp;  // default: probeNetState() (sysfs + lipc on the Kindle), on the worker
     std::function<bool()> wifiEnabled;  // optional; false = Airplane Mode (bail out immediately without polling)
     int onlinePollMs = 3000;
@@ -71,6 +72,7 @@ public:
     void setAllHighlightsOffline(bool) override;
     void removeDownloads() override;
     void setIntervalMinutes(int) override;
+    void setScribbleSyncMode(int mode) override;
     bool poll(SyncEvent& out) override;
     bool busy() const override { return busy_; }
     void downloadKept() override;
@@ -112,7 +114,8 @@ private:
     // `passed` gains the groups pushed to.
     // `deadline`: no library's push begins after it.
     SyncReport pushChanges(Worker&, std::vector<int64_t>* passed = nullptr,
-                           std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+                           std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+                           bool includeScribbles = true);
     // The file into filesDir (DownloadProgress on the way) and marked Local; false with *err if not.
     // onTotal: once, when the size is known. *started: whether any of the file arrived. capped: a
     // book being opened, which has its time (SyncDeps::openCapFloorMs) to arrive.
@@ -136,6 +139,7 @@ private:
     std::atomic<bool> stopping_{false};
     std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
     int intervalMinutes_;
+    std::atomic<int> scribbleSyncMode_{0};
     std::optional<std::chrono::steady_clock::time_point> pushDue_;  // guarded by mutex_
     std::map<std::string, KeptStatus> kept_;  // guarded by mutex_: collections catching up
     // Guarded by mutex_: a kept file is downloading; openBook() cancels it (yield), as it goes first.

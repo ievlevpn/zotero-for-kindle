@@ -217,20 +217,21 @@ bool WebDav::download(const AttachmentRecord& a, const std::string& destDir, Use
     return true;
 }
 
-bool WebDav::upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& /*oldMd5*/,
-                    UserError* err) {
+UploadOutcome WebDav::uploadFile(const AttachmentRecord& a, const std::string& localFilePath,
+                                 const std::string& /*oldMd5*/, UserError* err) {
+    UploadOutcome out;
     const std::string name = localFileName(a);
     std::ifstream in(localFilePath, std::ios::binary);
     if (!in)
-        return setError(err, fileError(ErrorKind::Other, "Can't read " + name + " for upload.", localFilePath)), false;
+        return setError(err, fileError(ErrorKind::Other, "Can't read " + name + " for upload.", localFilePath)), out;
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     const std::string md5 = md5OfFile(localFilePath);
     if (md5.empty())
-        return setError(err, fileError(ErrorKind::Other, "Can't hash " + name + " for upload.", localFilePath)), false;
+        return setError(err, fileError(ErrorKind::Other, "Can't hash " + name + " for upload.", localFilePath)), out;
 
     mz_zip_archive zip{};
     if (!mz_zip_writer_init_heap(&zip, 0, bytes.size() + 1024))
-        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip init")), false;
+        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip init")), out;
     const bool added =
         mz_zip_writer_add_mem(&zip, name.c_str(), bytes.data(), bytes.size(), MZ_DEFAULT_COMPRESSION) != 0;
     void* zipBuf = nullptr;
@@ -240,7 +241,7 @@ bool WebDav::upload(const AttachmentRecord& a, const std::string& localFilePath,
     mz_zip_writer_end(&zip);
     if (!fin || !zipBuf) {
         if (zipBuf) mz_free(zipBuf);
-        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip: " + zipErr)), false;
+        return setError(err, fileError(ErrorKind::Other, "Can't compress " + name + ".", "zip: " + zipErr)), out;
     }
     std::string zipBody(static_cast<const char*>(zipBuf), zipSize);
     mz_free(zipBuf);
@@ -252,7 +253,7 @@ bool WebDav::upload(const AttachmentRecord& a, const std::string& localFilePath,
     putZip.timeoutS = 120;
     HttpResponse rz = http_.send(putZip);
     if (rz.curlCode || (rz.status != 200 && rz.status != 201 && rz.status != 204))
-        return setError(err, fail(rz)), false;
+        return setError(err, fail(rz)), out;
 
     const int64_t mtimeMs = a.mtime > 0 ? a.mtime : 0;
     HttpRequest putProp = get(a.key + ".prop");
@@ -263,8 +264,10 @@ bool WebDav::upload(const AttachmentRecord& a, const std::string& localFilePath,
     putProp.timeoutS = 60;
     HttpResponse rp = http_.send(putProp);
     if (rp.curlCode || (rp.status != 200 && rp.status != 201 && rp.status != 204))
-        return setError(err, fail(rp)), false;
-    return true;
+        return setError(err, fail(rp)), out;
+    out.ok = true;
+    out.needsApiMetadataPatch = true;
+    return out;
 }
 
 }  // namespace zk

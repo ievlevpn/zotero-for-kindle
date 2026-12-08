@@ -9,11 +9,13 @@
 #include <set>
 #include <string>
 
+#include "app/settings_store.h"
 #include "docs/engine_factory.h"
 #include "docs/scribble_pdf.h"
 #include "fake_engine.h"
 #include "fake_http.h"
 #include "fake_nav.h"
+#include "fn_http.h"
 #include "net/write_guard.h"
 #include "screens/goto_page.h"
 #include "screens/reader.h"
@@ -21,6 +23,7 @@
 #include "store/db.h"
 #include "store/library.h"
 #include "sync/sync_engine.h"
+#include "sync/sync_service.h"
 #include "sync/webdav.h"
 #include "sync/zotero_storage.h"
 #include "ui/canvas.h"
@@ -536,18 +539,28 @@ TEST_CASE("sync engine: pushScribbles uploads to WebDAV and Zotero Storage throu
                                                            {"failed", json::object()}}
                                                           .dump());
         createResp.headers["last-modified-version"] = "11";
+        HttpResponse patchResp = FakeHttp::status(204);
+        patchResp.headers["last-modified-version"] = "12";
         inner.expect("POST", "https://api.zotero.org/users/42/items", createResp);
         inner.expect("PUT", "https://dav.example.org/remote/zotero/" + attKey + ".zip", FakeHttp::status(201));
         inner.expect("PUT", "https://dav.example.org/remote/zotero/" + attKey + ".prop", FakeHttp::status(201));
+        inner.expect("PATCH", "https://api.zotero.org/users/42/items/" + attKey, patchResp);
 
         SyncReport rep = engine.push();
         REQUIRE_FALSE(rep.error.has_value());
         CHECK(lib.dirtyScribbles(kMyLibrary).empty());
         CHECK(engine.pendingChanges() == 0);
-        REQUIRE(inner.sent.size() == 3);
+        CHECK(lib.objectVersion(attKey) == 12);
+        REQUIRE(inner.sent.size() == 4);
         CHECK(inner.sent[1].method == "PUT");
         CHECK(inner.sent[2].method == "PUT");
         CHECK(inner.sent[2].body.find("<hash>") != std::string::npos);
+        CHECK(inner.sent[3].method == "PATCH");
+        const json patchBody = json::parse(inner.sent[3].body);
+        CHECK(patchBody.size() == 2);
+        CHECK(patchBody["md5"].is_string());
+        CHECK(patchBody["md5"].get<std::string>().size() == 32);
+        CHECK(patchBody["mtime"] == 1700000000000LL);
 
         // Verify the uploaded ZIP actually contains a valid lossless Scribbles.pdf!
         mz_zip_archive z{};
@@ -754,13 +767,18 @@ TEST_CASE("standalone PDF scribbles: top-level dc:relation push, WriteGuard, lib
                                                      {"failed", json::object()}}
                                                     .dump());
         createResp.headers["last-modified-version"] = "11";
+        HttpResponse patchResp = FakeHttp::status(204);
+        patchResp.headers["last-modified-version"] = "12";
         inner.expect("POST", "https://api.zotero.org/users/42/items", createResp);
         inner.expect("PUT", "https://dav.example.org/dav/zotero/" + scrKey + ".zip", FakeHttp::status(201));
         inner.expect("PUT", "https://dav.example.org/dav/zotero/" + scrKey + ".prop", FakeHttp::status(201));
+        inner.expect("PATCH", "https://api.zotero.org/users/42/items/" + scrKey, patchResp);
 
         SyncReport rep = engine.push();
         REQUIRE_FALSE(rep.error.has_value());
-        REQUIRE(inner.sent.size() == 3);
+        REQUIRE(inner.sent.size() == 4);
+        CHECK(inner.sent[3].method == "PATCH");
+        CHECK(lib.objectVersion(scrKey) == 12);
 
         // Verify POST /items payload shape.
         const json body = json::parse(inner.sent[0].body);
@@ -1525,4 +1543,468 @@ TEST_CASE("scribble_pdf: smooth cubic Bezier curves, legacy v1 Half-Letter compa
     CHECK(vSegs[0].line);
     CHECK(vSegs[0].end.x == doctest::Approx(50.0));
     CHECK(vSegs[0].end.y == doctest::Approx(100.0));
+}
+
+TEST_CASE("scribble sync reliability: mid-upload edits stay dirty, WebDAV PATCH + 412 retry, Zotero 412 retry") {
+    TempDir tmp("reliability");
+
+    SUBCASE("mid-upload edit keeps dirty = 1 so newer pages are uploaded on the next push") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        lib.setLibraryVersion(kMyLibrary, 10);
+        ItemRecord item;
+        item.key = "PAPER301";
+        item.itemType = "journalArticle";
+        item.title = "Stochastic Processes";
+        lib.upsertItem(item);
+
+        const std::string attKey = lib.ensureScribbleAttachmentKey("PAPER301", kMyLibrary);
+        ScribbleDoc doc1;
+        ScribblePage p1;
+        p1.id = "p1";
+        p1.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.4f, 0.5f}}});
+        doc1.pages.push_back(p1);
+        lib.saveScribbleDoc("PAPER301", attKey, kMyLibrary, serializeScribbleDoc(doc1), true, 1700000010000LL);
+
+        int zipUploads = 0;
+        std::vector<std::string> uploadedZips;
+        FnHttp inner([&](const HttpRequest& req) -> HttpResponse {
+            if (req.method == "POST" && req.url == "https://api.zotero.org/users/42/items") {
+                HttpResponse r = jsonResp(200, json{{"successful", {{"0", {{"key", attKey}}}}},
+                                                    {"success", {{"0", attKey}}},
+                                                    {"unchanged", json::object()},
+                                                    {"failed", json::object()}}
+                                                   .dump());
+                r.headers["last-modified-version"] = "11";
+                return r;
+            }
+            if (req.method == "PUT" && req.url.find(".zip") != std::string::npos) {
+                ++zipUploads;
+                uploadedZips.push_back(req.body);
+                if (zipUploads == 1) {
+                    // Simulate user writing Page 2 while Page 1 upload is in flight!
+                    ScribbleDoc doc2 = doc1;
+                    ScribblePage p2;
+                    p2.id = "p2";
+                    p2.strokes.push_back(
+                        ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.2f, 0.3f}, {0.8f, 0.7f}}});
+                    doc2.pages.push_back(p2);
+                    lib.saveScribbleDoc("PAPER301", attKey, kMyLibrary, serializeScribbleDoc(doc2), true,
+                                        1700000010000LL);  // even same timestamp advances monotonically!
+                }
+                return FakeHttp::status(201);
+            }
+            if (req.method == "PUT" && req.url.find(".prop") != std::string::npos) return FakeHttp::status(201);
+            if (req.method == "PATCH" && req.url == "https://api.zotero.org/users/42/items/" + attKey) {
+                HttpResponse r = FakeHttp::status(204);
+                r.headers["last-modified-version"] = std::to_string(11 + zipUploads);
+                return r;
+            }
+            return FakeHttp::status(500);
+        });
+
+        WriteGuard guard(inner, [&](const std::string& k) { return lib.annotation(k).has_value(); });
+        guard.setLibraries([&](const std::string& k) { return lib.libraryOf(k); },
+                           [&](int64_t g) { return lib.libraryEditable(g); });
+        guard.setScribbles([&](const std::string& k) { return lib.scribbleByAttachmentKey(k).has_value(); },
+                           "https://dav.example.org/dav");
+
+        ZoteroApi api(guard, 42, "secret");
+        WebDav dav(guard, "https://dav.example.org/dav", "u", "p");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&dav, tmp.path.string());
+
+        // Push 1 uploads Page 1; mid-upload Page 2 edit MUST keep dirty = 1!
+        SyncReport rep1 = engine.push();
+        REQUIRE_FALSE(rep1.error.has_value());
+        REQUIRE(lib.dirtyScribbles(kMyLibrary).size() == 1);
+        CHECK_FALSE(lib.dirtyScribbles(kMyLibrary)[0].createdHere);
+
+        // Push 2 uploads the full 2-page PDF and clears dirty = 0.
+        SyncReport rep2 = engine.push();
+        REQUIRE_FALSE(rep2.error.has_value());
+        CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+        REQUIRE(uploadedZips.size() == 2);
+
+        auto pageCountOfZip = [](const std::string& zipData) -> int {
+            mz_zip_archive z{};
+            if (!mz_zip_reader_init_mem(&z, zipData.data(), zipData.size(), 0)) return -1;
+            size_t sz = 0;
+            void* p = mz_zip_reader_extract_file_to_heap(&z, "Scribbles.pdf", &sz, 0);
+            mz_zip_reader_end(&z);
+            if (!p) return -1;
+            std::string pdf(static_cast<const char*>(p), sz);
+            mz_free(p);
+            auto d = decodeScribblePdf(pdf);
+            return d ? static_cast<int>(d->pages.size()) : -1;
+        };
+        CHECK(pageCountOfZip(uploadedZips[0]) == 1);
+        CHECK(pageCountOfZip(uploadedZips[1]) == 2);
+    }
+
+    SUBCASE("WriteGuard allows narrow WebDAV scribble md5+mtime PATCH and blocks invalid shapes") {
+        FakeHttp inner;
+        std::set<std::string> scribbles{"SCRIB777"};
+        std::map<std::string, int64_t> libs{{"SCRIB777", kMyLibrary}, {"OTHER777", kMyLibrary}};
+        WriteGuard guard(inner, [](const std::string&) { return false; });
+        guard.setLibraries(
+            [&](const std::string& k) -> std::optional<int64_t> {
+                auto it = libs.find(k);
+                return it == libs.end() ? std::nullopt : std::optional<int64_t>{it->second};
+            },
+            [](int64_t) { return false; });
+        guard.setScribbles([&](const std::string& k) { return scribbles.count(k) > 0; },
+                           "https://dav.example.org/dav");
+
+        const std::string validBody = json{{"md5", "0123456789abcdef0123456789abcdef"}, {"mtime", 1700000000000LL}}.dump();
+        auto sendPatch = [&](const std::string& method, const std::string& key, const std::string& body,
+                             bool withVersion = true) {
+            HttpRequest r = makeReq(method, "https://api.zotero.org/users/42/items/" + key, body);
+            if (withVersion) r.headers.emplace_back("If-Unmodified-Since-Version", "5");
+            return guard.send(r);
+        };
+
+        inner.expect("PATCH", "https://api.zotero.org/users/42/items/SCRIB777", FakeHttp::status(204));
+        CHECK(sendPatch("PATCH", "SCRIB777", validBody).status == 204);
+
+        // Wrong method (PUT), missing version, non-scribble item, bad md5, negative mtime, extra field -> blocked.
+        CHECK(blockedByGuard(sendPatch("PUT", "SCRIB777", validBody)));
+        CHECK(blockedByGuard(sendPatch("PATCH", "SCRIB777", validBody, false)));
+        CHECK(blockedByGuard(sendPatch("PATCH", "OTHER777", validBody)));
+        CHECK(blockedByGuard(sendPatch("PATCH", "SCRIB777", json{{"md5", "NOT_VALID_MD5"}, {"mtime", 100}}.dump())));
+        CHECK(blockedByGuard(
+            sendPatch("PATCH", "SCRIB777", json{{"md5", "0123456789abcdef0123456789abcdef"}, {"mtime", -1}}.dump())));
+        CHECK(blockedByGuard(sendPatch(
+            "PATCH", "SCRIB777",
+            json{{"md5", "0123456789abcdef0123456789abcdef"}, {"mtime", 100}, {"title", "Hijack"}}.dump())));
+    }
+
+    SUBCASE("WebDAV metadata PATCH retries once on HTTP 412 after refreshing attachment version") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRecord item;
+        item.key = "PAPER302";
+        item.itemType = "journalArticle";
+        lib.upsertItem(item);
+
+        AttachmentRecord att;
+        att.key = "SCRIB302";
+        att.parentKey = "PAPER302";
+        att.filename = "Scribbles.pdf";
+        att.contentType = "application/pdf";
+        att.linkMode = "imported_file";
+        att.md5 = "11111111111111111111111111111111";
+        lib.upsertAttachment(att);
+        lib.setObjectVersion("SCRIB302", 5);
+
+        ScribbleDoc doc;
+        doc.pages.push_back(ScribblePage{});
+        lib.saveScribbleDoc("PAPER302", "SCRIB302", kMyLibrary, serializeScribbleDoc(doc), true, 1700000020000LL);
+
+        FakeHttp inner;
+        ZoteroApi api(inner, 42, "secret");
+        WebDav dav(inner, "https://dav.example.org/dav", "u", "p");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&dav, tmp.path.string());
+
+        inner.expect("PUT", "https://dav.example.org/dav/zotero/SCRIB302.zip", FakeHttp::status(201));
+        inner.expect("PUT", "https://dav.example.org/dav/zotero/SCRIB302.prop", FakeHttp::status(201));
+        inner.expect("PATCH", "https://api.zotero.org/users/42/items/SCRIB302", FakeHttp::status(412));
+        inner.expect("GET", "https://api.zotero.org/users/42/items?itemKey=SCRIB302&format=json&includeTrashed=1",
+                     jsonResp(200, json::array({{{"key", "SCRIB302"}, {"version", 9}, {"data", {{"key", "SCRIB302"}}}}}).dump()));
+        HttpResponse okPatch = FakeHttp::status(204);
+        okPatch.headers["last-modified-version"] = "10";
+        inner.expect("PATCH", "https://api.zotero.org/users/42/items/SCRIB302", okPatch);
+
+        SyncReport rep = engine.push();
+        REQUIRE_FALSE(rep.error.has_value());
+        CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+        CHECK(lib.objectVersion("SCRIB302") == 10);
+        REQUIRE(inner.sent.size() == 5);
+    }
+
+    SUBCASE("Zotero Storage retries once on HTTP 412 with refreshed remote md5 and records new version") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRecord item;
+        item.key = "PAPER303";
+        item.itemType = "journalArticle";
+        lib.upsertItem(item);
+
+        AttachmentRecord att;
+        att.key = "SCRIB303";
+        att.parentKey = "PAPER303";
+        att.filename = "Scribbles.pdf";
+        att.contentType = "application/pdf";
+        att.linkMode = "imported_file";
+        att.md5 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";  // stale local md5
+        lib.upsertAttachment(att);
+        lib.setObjectVersion("SCRIB303", 14);
+
+        ScribbleDoc doc;
+        doc.pages.push_back(ScribblePage{});
+        lib.saveScribbleDoc("PAPER303", "SCRIB303", kMyLibrary, serializeScribbleDoc(doc), true, 1700000030000LL);
+
+        FakeHttp inner;
+        ZoteroApi api(inner, 42, "secret");
+        ZoteroStorage storage(inner, 42, "secret");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&storage, tmp.path.string());
+
+        const std::string fileEndpoint = "https://api.zotero.org/users/42/items/SCRIB303/file";
+        const std::string s3Url = "https://zoterofilestorage.s3.amazonaws.com/upload/retry412";
+        inner.expect("POST", fileEndpoint, FakeHttp::status(412));
+        inner.expect(
+            "GET", "https://api.zotero.org/users/42/items?itemKey=SCRIB303&format=json&includeTrashed=1",
+            jsonResp(200, json::array({{{"key", "SCRIB303"},
+                                        {"version", 18},
+                                        {"data", {{"key", "SCRIB303"}, {"md5", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}}).dump()));
+        inner.expect("POST", fileEndpoint,
+                     jsonResp(200, json{{"url", s3Url},
+                                        {"contentType", "multipart/form-data; boundary=B"},
+                                        {"prefix", "--B\r\n"},
+                                        {"suffix", "\r\n--B--\r\n"},
+                                        {"uploadKey", "UPL412"}}
+                                       .dump()));
+        inner.expect("POST", s3Url, FakeHttp::status(201));
+        HttpResponse regResp = FakeHttp::status(204);
+        regResp.headers["last-modified-version"] = "19";
+        inner.expect("POST", fileEndpoint, regResp);
+
+        SyncReport rep = engine.push();
+        REQUIRE_FALSE(rep.error.has_value());
+        CHECK(lib.dirtyScribbles(kMyLibrary).empty());
+        CHECK(lib.objectVersion("SCRIB303") == 19);
+        REQUIRE(inner.sent.size() == 5);
+        // Second upload authorization used refreshed If-Match header!
+        bool sawFreshIfMatch = false;
+        for (const auto& [h, v] : inner.sent[2].headers)
+            if (h == "If-Match" && v == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") sawFreshIfMatch = true;
+        CHECK(sawFreshIfMatch);
+    }
+}
+
+TEST_CASE("scribble sync modes: On close, While writing, and Manual control push triggers and SyncEngine/SyncService") {
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord item;
+    item.key = "PAPER400";
+    item.itemType = "journalArticle";
+    item.title = "Real Analysis";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "ATT00400";
+    att.parentKey = "PAPER400";
+    att.filename = "analysis.pdf";
+    att.contentType = "application/pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    ItemRow row;
+    row.key = "PAPER400";
+    row.attachmentKey = "ATT00400";
+    row.title = "Real Analysis";
+
+    auto makeReader = [&]() {
+        return std::make_unique<ReaderScreen>(
+            row, "/tmp/analysis.pdf", DocType::Pdf,
+            [] {
+                return std::make_unique<RenderWorker>([](DocType) {
+                    auto e = std::make_unique<FakeEngine>();
+                    e->pages = 5;
+                    return std::unique_ptr<DocumentEngine>(std::move(e));
+                });
+            },
+            6);
+    };
+
+    auto drawOneStroke = [](ReaderScreen& reader, FakeNav& nav) {
+        REQUIRE(reader.openScribble(nav));
+        const Rect cv = reader.scribbleDrawer()->canvasRect();
+        const Point a{cv.x + 120, cv.y + 120}, b{cv.x + 300, cv.y + 180};
+        reader.onPen(penEv(PenEvent::Type::Down, a), nav);
+        reader.onPen(penEv(PenEvent::Type::Move, b), nav);
+        reader.onPen(penEv(PenEvent::Type::Up, b), nav);
+        nav.now += ScribbleDrawer::kSaveDebounceMs + 50;
+        reader.onTick(nav);
+    };
+
+    SUBCASE("On close (default): saves locally while writing with zero pushSoon, pushes on drawer close") {
+        FakeNav nav(lib);
+        auto reader = makeReader();
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+        drawOneStroke(*reader, nav);
+        CHECK(nav.syncFake.pushes == 0);
+        REQUIRE(lib.dirtyScribbles(kMyLibrary).size() == 1);
+
+        reader->closeScribble(nav);
+        CHECK(nav.syncFake.pushes == 1);
+    }
+
+    SUBCASE("While writing (1): calls pushSoon after debounce while drawer stays open") {
+        FakeNav nav(lib);
+        AppSettings st = loadSettings(lib, nav.device());
+        st.scribbleSyncMode = 1;
+        saveSettings(lib, nav.device(), st);
+
+        auto reader = makeReader();
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+        drawOneStroke(*reader, nav);
+        CHECK(nav.syncFake.pushes == 1);
+        reader->closeScribble(nav);
+        CHECK(nav.syncFake.pushes == 1);
+    }
+
+    SUBCASE("Manual (2): never calls pushSoon on save or close, and SyncEngine::push(false) skips scribbles") {
+        FakeNav nav(lib);
+        AppSettings st = loadSettings(lib, nav.device());
+        st.scribbleSyncMode = 2;
+        saveSettings(lib, nav.device(), st);
+
+        auto reader = makeReader();
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+        drawOneStroke(*reader, nav);
+        CHECK(nav.syncFake.pushes == 0);
+        reader->closeScribble(nav);
+        CHECK(nav.syncFake.pushes == 0);
+        REQUIRE(lib.dirtyScribbles(kMyLibrary).size() == 1);
+
+        TempDir tmp("manual");
+        FakeHttp inner;
+        ZoteroApi api(inner, 42, "secret");
+        WebDav dav(inner, "https://dav.example.org/dav", "u", "p");
+        SyncEngine engine(api, lib);
+        engine.setFileStore(&dav, tmp.path.string());
+
+        // Background push (includeScribbles = false) pushes reading positions/highlights normally
+        // while skipping dirty Scribbles.pdf completely.
+        const int nonScribblePending = engine.pendingChanges(false);
+        CHECK(engine.pendingChanges(true) == nonScribblePending + 1);
+        if (nonScribblePending > 0) {
+            HttpResponse setResp = FakeHttp::status(204);
+            setResp.headers["last-modified-version"] = "2";
+            inner.expect("POST", "https://api.zotero.org/users/42/settings", setResp);
+        }
+        SyncReport skipped = engine.push(false);
+        REQUIRE_FALSE(skipped.error.has_value());
+        for (const auto& sent : inner.sent) CHECK(sent.url.find("/items") == std::string::npos);
+        CHECK(engine.pendingChanges(false) == 0);
+        CHECK(engine.pendingChanges(true) == 1);
+        CHECK(lib.dirtyScribbles(kMyLibrary).size() == 1);
+    }
+
+    SUBCASE("SyncService in Manual mode skips Scribbles.pdf on pushSoon and uploads on manual syncNow") {
+        TempDir tmp("svc-manual");
+        const std::string dbPath = (tmp.path / "lib.sqlite").string();
+        std::string attKey;
+        {
+            Db diskDb = Db::open(dbPath);
+            Library diskLib(diskDb);
+            diskLib.setLibraryVersion(kMyLibrary, 10);
+            ItemRecord it;
+            it.key = "PAPER401";
+            it.itemType = "journalArticle";
+            diskLib.upsertItem(it);
+            attKey = diskLib.ensureScribbleAttachmentKey("PAPER401", kMyLibrary);
+            ScribbleDoc d;
+            ScribblePage p;
+            p.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.5f, 0.5f}}});
+            d.pages.push_back(p);
+            diskLib.saveScribbleDoc("PAPER401", attKey, kMyLibrary, serializeScribbleDoc(d), true, 1700000040000LL);
+        }
+
+        std::atomic<int> itemPosts{0}, davPuts{0}, itemPatches{0};
+        SyncDeps deps;
+        deps.dbPath = dbPath;
+        deps.filesDir = (tmp.path / "files").string();
+        deps.config.userId = 42;
+        deps.config.apiKey = "secret";
+        deps.config.webdavUrl = "https://dav.example.org/dav";
+        deps.config.webdavUser = "u";
+        deps.config.webdavPassword = "p";
+        deps.intervalMinutes = 0;
+        deps.scribbleSyncMode = 2;  // Manual only
+        deps.pushDelayMs = 20;
+        deps.makeHttp = [&]() {
+            return std::make_unique<FnHttp>([&](const HttpRequest& req) -> HttpResponse {
+                if (req.method == "POST" && req.url == "https://api.zotero.org/users/42/items") {
+                    ++itemPosts;
+                    HttpResponse r = jsonResp(200, json{{"successful", {{"0", {{"key", attKey}}}}},
+                                                        {"success", {{"0", attKey}}},
+                                                        {"unchanged", json::object()},
+                                                        {"failed", json::object()}}
+                                                       .dump());
+                    r.headers["last-modified-version"] = "11";
+                    return r;
+                }
+                if (req.method == "PUT" && req.url.find("dav.example.org") != std::string::npos) {
+                    ++davPuts;
+                    return FakeHttp::status(201);
+                }
+                if (req.method == "PATCH" && req.url == "https://api.zotero.org/users/42/items/" + attKey) {
+                    ++itemPatches;
+                    HttpResponse r = FakeHttp::status(204);
+                    r.headers["last-modified-version"] = "12";
+                    return r;
+                }
+                if (req.method == "GET" && req.url.find("/groups?format=versions") != std::string::npos) {
+                    return jsonResp(200, "{}");
+                }
+                if (req.method == "GET" && req.url.find("/deleted?") != std::string::npos) {
+                    HttpResponse r = jsonResp(200, R"({"collections":[],"items":[],"settings":[]})");
+                    r.headers["last-modified-version"] = "12";
+                    return r;
+                }
+                if (req.method == "GET") {
+                    HttpResponse r = jsonResp(200, "{}");
+                    r.headers["last-modified-version"] = "12";
+                    return r;
+                }
+                return FakeHttp::status(204);
+            });
+        };
+
+        SyncService svc(std::move(deps));
+        svc.start();
+        // pushSoon() in Manual mode must NOT upload Scribbles.pdf.
+        svc.pushSoon();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(itemPosts.load() == 0);
+        CHECK(davPuts.load() == 0);
+        CHECK(itemPatches.load() == 0);
+
+        // Explicit manual syncNow() DOES upload Scribbles.pdf (POST + PUT .zip + PUT .prop + PATCH).
+        svc.syncNow();
+        bool finished = false;
+        for (int i = 0; i < 100 && !finished; ++i) {
+            SyncEvent ev;
+            while (svc.poll(ev)) {
+                if (ev.kind == SyncEvent::Kind::SyncFinished) finished = true;
+            }
+            if (!finished) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        svc.stop();
+        REQUIRE(finished);
+        CHECK(itemPosts.load() == 1);
+        CHECK(davPuts.load() == 2);
+        CHECK(itemPatches.load() == 1);
+        Db verifyDb = Db::open(dbPath);
+        Library verifyLib(verifyDb);
+        CHECK(verifyLib.dirtyScribbles(kMyLibrary).empty());
+    }
 }

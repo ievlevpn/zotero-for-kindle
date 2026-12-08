@@ -35,6 +35,7 @@ AppSettings loadSettings(Library& lib, const DeviceSettings& dev) {
     s.pdfContrast = std::clamp(intValue(dev, "pdfContrast", s.pdfContrast), 0, 3);
     s.uiScale = std::clamp(intValue(dev, "uiScale", s.uiScale), 0, 3);
     s.scribblePageSize = std::clamp(intValue(dev, "scribblePageSize", s.scribblePageSize), 0, 3);
+    s.scribbleSyncMode = std::clamp(intValue(dev, "scribbleSyncMode", s.scribbleSyncMode), 0, 2);
     if (const auto v = dev.get("landscapeReading")) s.landscapeReading = *v == "1";
     if (const auto v = dev.get("colorScreen")) s.colorScreen = *v != "0";
     if (const auto v = dev.get("fullscreenReading")) s.fullscreenReading = *v == "1";
@@ -57,6 +58,8 @@ void saveSettings(Library& lib, DeviceSettings& dev, const AppSettings& s) {
     if (s.fullscreenReading || dev.get("fullscreenReading")) batch.emplace_back("fullscreenReading", s.fullscreenReading ? "1" : "0");
     if (s.scribblePageSize != 0 || dev.get("scribblePageSize"))
         batch.emplace_back("scribblePageSize", std::to_string(std::clamp(s.scribblePageSize, 0, 3)));
+    if (s.scribbleSyncMode != 0 || dev.get("scribbleSyncMode"))
+        batch.emplace_back("scribbleSyncMode", std::to_string(std::clamp(s.scribbleSyncMode, 0, 2)));
     dev.setMany(batch);
     // Other keys of the account's JSON (a device key left from before the split included) stay as they are.
     const std::string prevRaw = lib.metaValue("settings");

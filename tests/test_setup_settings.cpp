@@ -206,16 +206,26 @@ TEST_CASE("setup: with no back button, the close button quits; with one, back po
     CHECK_FALSE(nav2.quitted);
 }
 
-TEST_CASE("settings: interval, highlights toggle and removing downloads") {
+TEST_CASE("settings: interval, scribble sync mode, highlights toggle and removing downloads") {
     Db db = Db::open(":memory:");
     Library lib(db);
     FakeNav nav(lib);
     CHECK(loadSettings(lib, nav.device()).syncIntervalMinutes == 10);
+    CHECK(loadSettings(lib, nav.device()).scribbleSyncMode == 0);
     SettingsScreen settings(good(), [](Nav&) {});
     settings.onShow(nav);
     settings.onGesture(tapAt(settings.intervalRect(3).center()), nav);  // 30 min
     CHECK(loadSettings(lib, nav.device()).syncIntervalMinutes == 30);
     CHECK(nav.syncFake.interval == 30);
+    settings.onGesture(tapAt(settings.scribbleSyncRect(2).center()), nav);  // Manual
+    CHECK(loadSettings(lib, nav.device()).scribbleSyncMode == 2);
+    CHECK(nav.syncFake.scribbleSyncMode == 2);
+    settings.onGesture(tapAt(settings.scribbleSyncRect(1).center()), nav);  // While writing
+    CHECK(loadSettings(lib, nav.device()).scribbleSyncMode == 1);
+    CHECK(nav.syncFake.scribbleSyncMode == 1);
+    settings.onGesture(tapAt(settings.scribbleSyncRect(0).center()), nav);  // On close
+    CHECK(loadSettings(lib, nav.device()).scribbleSyncMode == 0);
+    CHECK(nav.syncFake.scribbleSyncMode == 0);
     settings.onGesture(tapAt(settings.toggleRect().center()), nav);
     REQUIRE(nav.syncFake.allOffline.size() == 1);
     CHECK(nav.syncFake.allOffline[0]);
@@ -379,12 +389,14 @@ TEST_CASE("settings: Settings and Settings → Home with the Home row match thei
         SettingsScreen settings(good(), [](Nav&) {}, nullptr, nullptr, nullptr, [&] { return &host; });
         settings.onShow(nav);
         REQUIRE(settings.homeRow());
-        for (const Rect& r : {settings.accountRect(), settings.readTagRect(), settings.intervalRect(3), settings.toggleRect(),
-                              settings.removeRect(), settings.uiScaleRect(3), settings.pdfContrastRect(3), settings.flashPlusRect(),
+        for (const Rect& r : {settings.accountRect(), settings.readTagRect(), settings.intervalRect(3),
+                              settings.scribbleSyncRect(2), settings.toggleRect(), settings.removeRect(),
+                              settings.uiScaleRect(3), settings.pdfContrastRect(3), settings.flashPlusRect(),
                               settings.pluginsRect(), settings.homeRect(), settings.updateRect(), settings.aboutTextRect()})
             CHECK(inside(r));
         // Rows within each tab don't overlap.
-        CHECK(settings.intervalRect(0).y + settings.intervalRect(0).h <= settings.toggleRect().y);
+        CHECK(settings.intervalRect(0).y + settings.intervalRect(0).h <= settings.scribbleSyncRect(0).y);
+        CHECK(settings.scribbleSyncRect(0).y + settings.scribbleSyncRect(0).h <= settings.toggleRect().y);
         CHECK(settings.toggleRect().y + settings.toggleRect().h < settings.removeRect().y);
         CHECK(settings.uiScaleRect(0).y + settings.uiScaleRect(0).h < settings.pdfContrastRect(0).y);
         CHECK(settings.pdfContrastRect(0).y + settings.pdfContrastRect(0).h < settings.flashPlusRect().y);

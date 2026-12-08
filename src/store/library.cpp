@@ -3375,6 +3375,10 @@ void Library::saveScribbleDoc(const std::string& itemKey, const std::string& att
     guarded([&] {
         atomically([&] {
             const bool existedInZotero = attachment(attachmentKey).has_value();
+            int64_t ts = nowMs;
+            if (dirty) {
+                if (auto prev = scribbleDoc(itemKey); prev && ts <= prev->updatedMs) ts = prev->updatedMs + 1;
+            }
             Stmt st = db_.prepare(
                 "INSERT INTO scribble_docs (itemKey, attachmentKey, lib, json, dirty, createdHere, updatedMs) "
                 "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
@@ -3386,7 +3390,7 @@ void Library::saveScribbleDoc(const std::string& itemKey, const std::string& att
                 .bind(4, json)
                 .bind(5, dirty ? 1 : 0)
                 .bind(6, existedInZotero ? 0 : 1)
-                .bind(7, nowMs)
+                .bind(7, ts)
                 .step();
         });
     });
@@ -3457,7 +3461,7 @@ void Library::onRemoteAttachmentRemoved(const std::string& attachmentKey) {
 
 void Library::markScribbleSynced(const std::string& itemKey, const std::string& attachmentKey, const std::string& md5,
                                  int64_t mtimeMs, int64_t version, const std::string& localPath, bool standalone,
-                                 const std::string& title) {
+                                 const std::string& title, int64_t expectedUpdatedMs) {
     guarded([&] {
         bool deletedMidUpload = false;
         int64_t lib = kMyLibrary;
@@ -3480,8 +3484,9 @@ void Library::markScribbleSynced(const std::string& itemKey, const std::string& 
             lib = rec->lib;
             const bool isStandalone = standalone || isStandaloneAttachment(itemKey);
             Stmt st = db_.prepare(
-                "UPDATE scribble_docs SET dirty = 0, createdHere = 0, attachmentKey = ?2 WHERE itemKey = ?1");
-            st.bind(1, itemKey).bind(2, attachmentKey).step();
+                "UPDATE scribble_docs SET dirty = CASE WHEN ?3 <= 0 OR updatedMs = ?3 THEN 0 ELSE 1 END, "
+                "createdHere = 0, attachmentKey = ?2 WHERE itemKey = ?1");
+            st.bind(1, itemKey).bind(2, attachmentKey).bind(3, expectedUpdatedMs).step();
             AttachmentRecord a;
             a.key = attachmentKey;
             a.parentKey = isStandalone ? std::string{} : itemKey;

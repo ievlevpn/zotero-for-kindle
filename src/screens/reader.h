@@ -288,6 +288,7 @@ public:
         if (scribble_) {
             cancelScribbleStroke();
             flushScribble();
+            maybePushScribbleOnClose(nav);
             nav.setSystemInkRect({});
         }
         commitInk();
@@ -573,6 +574,7 @@ private:
     int64_t inkLastMs_ = 0, inkDownMs_ = 0;
 
     // On-demand math scratchpad drawer (Scribbles.pdf).
+    void maybePushScribbleOnClose(Nav&);
     std::unique_ptr<ScribbleDrawer> scribble_;
     bool scribblePinArmed_ = false;
     int scribbleSlice_ = 0;  // discrete vertical slice (like columnView) while drawer covers bottom of page

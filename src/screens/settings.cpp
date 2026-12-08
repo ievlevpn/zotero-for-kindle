@@ -29,15 +29,16 @@ constexpr int kTabStripH = 84;
 constexpr const char* kTabLabels[3] = {"Sync", "Display", "App"};
 constexpr int kIntervals[4] = {0, 5, 10, 30};
 constexpr const char* kIntervalLabels[4] = {"Off", "5 min", "10 min", "30 min"};
+constexpr const char* kScribbleSyncLabels[3] = {"On close", "While writing", "Manual"};
 constexpr const char* kUiScaleLabels[4] = {"Auto", "Standard", "Large", "Larger"};
 constexpr const char* kPdfContrastLabels[4] = {"Off", "Light", "Medium", "Dark"};
 constexpr const char* kScribblePageLabels[4] = {"A4", "Letter", "A5", "Wide"};
 
 struct SyncRows {
-    int account, webDav, readTag, interval, highlights, storage, rule;
+    int account, webDav, readTag, interval, scribbles, highlights, storage, rule;
 };
-constexpr SyncRows kSyncRows{256, 406, 556, 706, 886, 1106, 28};
-constexpr SyncRows kSyncCompact{248, 378, 508, 638, 802, 1002, 20};
+constexpr SyncRows kSyncRows{252, 392, 532, 672, 848, 1072, 1292, 24};
+constexpr SyncRows kSyncCompact{244, 360, 472, 588, 750, 954, 1140, 18};
 const SyncRows& syncRows() { return H() < 1450 ? kSyncCompact : kSyncRows; }
 
 struct DisplayRows {
@@ -56,6 +57,11 @@ const AppRows& appRows(bool home) { return home ? kAppRows : kAppNoHome; }
 
 Rect fourButtonRect(int i, int y) {
     const int w = std::min(259, (W() - 2 * kMargin - 3 * 20) / 4);
+    return {kMargin + i * (w + 20), y, w, 80};
+}
+
+Rect threeButtonRect(int i, int y) {
+    const int w = std::min(352, (W() - 2 * kMargin - 2 * 20) / 3);
     return {kMargin + i * (w + 20), y, w, 80};
 }
 
@@ -81,20 +87,23 @@ Rect SettingsScreen::tabRect(int i) const {
 }
 
 // ---- Sync tab rects ----
-Rect SettingsScreen::accountRect() const { return {W() - kMargin - 240, syncRows().account + 20, 240, 80}; }
+Rect SettingsScreen::accountRect() const { return {W() - kMargin - 240, syncRows().account + (H() < 1450 ? 10 : 18), 240, 80}; }
 Rect SettingsScreen::groupsRect() const {
     const SyncRows& r = syncRows();
     return {kMargin, r.webDav - r.rule, W() - 2 * kMargin, r.readTag - r.webDav};
 }
-Rect SettingsScreen::readTagRect() const { return {W() - kMargin - 240, syncRows().readTag + 20, 240, 80}; }
-Rect SettingsScreen::intervalRect(int i) const { return fourButtonRect(i, syncRows().interval + 60); }
+Rect SettingsScreen::readTagRect() const { return {W() - kMargin - 240, syncRows().readTag + (H() < 1450 ? 10 : 18), 240, 80}; }
+Rect SettingsScreen::intervalRect(int i) const { return fourButtonRect(i, syncRows().interval + (H() < 1450 ? 52 : 56)); }
+Rect SettingsScreen::scribbleSyncRect(int i) const {
+    return threeButtonRect(i, syncRows().scribbles + (H() < 1450 ? 94 : 102));
+}
 Rect SettingsScreen::toggleRect() const { return {W() - kMargin - 140, syncRows().highlights, 140, 80}; }
 Rect SettingsScreen::storageTextRect() const {
     const int w = W() - 2 * kMargin - 460;
     return confirmRemove_ && keptCount_ > 0 ? Rect{kMargin, syncRows().storage + 2, w, 100}
                                             : Rect{kMargin, syncRows().storage + 24, w, 50};
 }
-Rect SettingsScreen::removeRect() const { return {W() - kMargin - 420, syncRows().storage + 10, 420, 80}; }
+Rect SettingsScreen::removeRect() const { return {W() - kMargin - 420, syncRows().storage + (H() < 1450 ? 8 : 10), 420, 80}; }
 
 // ---- Display tab rects ----
 Rect SettingsScreen::uiScaleRect(int i) const { return fourButtonRect(i, displayRows().uiScale + 124); }
@@ -164,6 +173,7 @@ void SettingsScreen::load(Nav& nav) {
     Library& lib = nav.library();
     const AppSettings s = loadSettings(lib, nav.device());
     interval_ = s.syncIntervalMinutes;
+    scribbleSyncMode_ = s.scribbleSyncMode;
     flashEvery_ = s.flashEvery;
     uiScale_ = s.uiScale;
     pdfContrast_ = s.pdfContrast;
@@ -231,25 +241,26 @@ void SettingsScreen::draw(Canvas& canvas) {
 
     if (tab_ == Tab::Sync) {
         const SyncRows& r = syncRows();
+        const int subOff = H() < 1450 ? 46 : 52;
         drawText(cr, "Accounts", label, {kMargin, r.account, w, 50}, 1);
-        drawText(cr, accountLine(), value, {kMargin, r.account + 54, w - 260, 50}, 1);
+        drawText(cr, accountLine(), value, {kMargin, r.account + subOff, w - 260, 50}, 1);
         drawButton(cr, accountRect(), "Manage…", false);
         hRule(cr, r.webDav - r.rule, kMargin, W() - kMargin);
 
         if (groupsRow_) {  // in WebDAV's place (the account row names it): the whole row opens the list
             drawText(cr, "Group libraries", label, {kMargin, r.webDav, w - 50, 50}, 1);
-            drawText(cr, groupsLine_, value, {kMargin, r.webDav + 54, w - 50, 50}, 1);
+            drawText(cr, groupsLine_, value, {kMargin, r.webDav + subOff, w - 50, 50}, 1);
             const Rect band = groupsRect();
             centredText(cr, "›", {kSans, 12, 400, false, kSecondary}, {band.x + band.w - 30, band.y, 30, band.h}, Align::Right);
         } else {
             drawText(cr, "WebDAV", label, {kMargin, r.webDav, w, 50}, 1);
             drawText(cr, config_.webdavUrl.empty() ? "Not used: files come from Zotero storage" : hostOf(config_.webdavUrl), value,
-                     {kMargin, r.webDav + 54, w, 50}, 1);
+                     {kMargin, r.webDav + subOff, w, 50}, 1);
         }
         hRule(cr, r.readTag - r.rule, kMargin, W() - kMargin);
 
         drawText(cr, "Read tag", label, {kMargin, r.readTag, w - 260, 50}, 1);
-        drawText(cr, "Items tagged “" + readTag_ + "” in Zotero show as read", value, {kMargin, r.readTag + 54, w - 260, 50}, 1);
+        drawText(cr, "Items tagged “" + readTag_ + "” in Zotero show as read", value, {kMargin, r.readTag + subOff, w - 260, 50}, 1);
         drawButton(cr, readTagRect(), "Change…", false);
         hRule(cr, r.interval - r.rule, kMargin, W() - kMargin);
 
@@ -258,14 +269,24 @@ void SettingsScreen::draw(Canvas& canvas) {
         for (int i = 0; i < 4; ++i)
             if (kIntervals[i] == interval_) active = i;
         for (int i = 0; i < 4; ++i) drawButton(cr, intervalRect(i), kIntervalLabels[i], i == active);
+        hRule(cr, r.scribbles - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Scribbles.pdf sync", label, {kMargin, r.scribbles, w, 50}, 1);
+        const char* scrDesc =
+            scribbleSyncMode_ == 1 ? "Uploads shortly after pauses while writing."
+            : scribbleSyncMode_ == 2
+                ? "Saves locally only; uploads only when you tap Sync."
+                : "Saves locally; uploads when you close the scratchpad or book.";
+        drawText(cr, scrDesc, value, {kMargin, r.scribbles + (H() < 1450 ? 46 : 48), w, 50}, 1);
+        for (int i = 0; i < 3; ++i) drawButton(cr, scribbleSyncRect(i), kScribbleSyncLabels[i], i == scribbleSyncMode_);
         hRule(cr, r.highlights - r.rule, kMargin, W() - kMargin);
 
-        drawText(cr, "Keep all highlights offline", label, {kMargin, r.highlights + 4, w - 180, 50}, 1);
+        drawText(cr, "Keep all highlights offline", label, {kMargin, r.highlights + 2, w - 180, 50}, 1);
         drawText(cr,
                  allOffline_ ? "Every highlight is downloaded and searchable offline."
                              : "Off: a book's highlights download when you open it. On: all of them (the first "
                                "time can take 15 minutes).",
-                 value, {kMargin, r.highlights + 60, w - 180, 120}, 3);
+                 value, {kMargin, r.highlights + (H() < 1450 ? 50 : 56), w - 180, 120}, 3);
         drawToggle(cr, toggleRect(), allOffline_);
         hRule(cr, r.storage - r.rule, kMargin, W() - kMargin);
 
@@ -418,6 +439,17 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
                 interval_ = kIntervals[i];
                 nav.sync().setIntervalMinutes(interval_);
                 nav.damage({0, syncRows().interval, W(), 160}, Waveform::Ui);
+                return;
+            }
+        for (int i = 0; i < 3; ++i)
+            if (scribbleSyncRect(i).contains(g.pos)) {
+                if (i != scribbleSyncMode_) {
+                    AppSettings s = loadSettings(nav.library(), nav.device());
+                    s.scribbleSyncMode = scribbleSyncMode_ = i;
+                    saveSettings(nav.library(), nav.device(), s);
+                    nav.sync().setScribbleSyncMode(scribbleSyncMode_);
+                    nav.damage({0, syncRows().scribbles, W(), 200}, Waveform::Ui);
+                }
                 return;
             }
         if (toggleRect().contains(g.pos)) {

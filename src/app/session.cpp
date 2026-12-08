@@ -115,7 +115,9 @@ void AccountSession::startSync() {
     d.config = config_;
     d.keepAwake = deps_.keepAwake;
     d.wifiUp = deps_.wifiUp;
-    d.intervalMinutes = loadSettings(*lib_, device_).syncIntervalMinutes;
+    const AppSettings settings = loadSettings(*lib_, device_);
+    d.intervalMinutes = settings.syncIntervalMinutes;
+    d.scribbleSyncMode = settings.scribbleSyncMode;
     std::atomic<bool>* listening = listening_;
     d.pluginEventsWanted = [listening] { return listening && listening->load(std::memory_order_relaxed); };
     sync_ = std::make_unique<SyncService>(std::move(d));

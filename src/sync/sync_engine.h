@@ -69,8 +69,8 @@ public:
     SyncEngine(ZoteroApi&, Library&, int64_t library = kMyLibrary);
     int64_t library() const { return libId_; }
     SyncReport pull(std::function<void(const SyncProgress&)> progress);
-    SyncReport push();
-    int pendingChanges();  // what push() would send: deletions, creations, edits, positions, read marks, plugin changes
+    SyncReport push(bool includeScribbles = true);
+    int pendingChanges(bool includeScribbles = true);  // what push() would send: deletions, creations, edits, positions, read marks, plugin changes
     // On-demand annotations: called when a book is opened. Downloads the attachment's
     // annotations and keeps them in sync from then on (from the attachment's own library).
     SyncReport pullAnnotationsFor(const std::string& attachmentKey, std::function<void(const SyncProgress&)> progress);

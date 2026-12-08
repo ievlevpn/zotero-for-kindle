@@ -33,8 +33,12 @@ public:
     // whole (installSnapshot). On failure nothing is left behind.
     bool download(const AttachmentRecord&, const std::string& destDir, UserError*) override;
     // Uploads localFilePath zipped as <key>.zip + <key>.prop (used for Scribbles.pdf).
-    bool upload(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
-                UserError*) override;
+    UploadOutcome uploadFile(const AttachmentRecord&, const std::string& localFilePath, const std::string& oldMd5,
+                             UserError*) override;
+    bool upload(const AttachmentRecord& a, const std::string& localFilePath, const std::string& oldMd5,
+                UserError* err) override {
+        return uploadFile(a, localFilePath, oldMd5, err).ok;
+    }
     // Free bytes at a path (statvfs by default); tests inject their own.
     void setFreeSpaceProbe(std::function<uint64_t(const std::string& path)>);
 
