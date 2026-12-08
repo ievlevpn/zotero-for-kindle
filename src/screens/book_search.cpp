@@ -150,9 +150,11 @@ void BookSearchScreen::onKey(const KeyEvent& k, Nav& nav) {
         leave(nav);
         return;
     }
+    const bool wasEmpty = field_.text().empty();
     field_.apply(k);
     if (k.code == KeyEvent::Code::Return && !field_.text().empty() && reader_.worker()) return run(nav);
-    nav.damage(field(), Waveform::Fast);
+    const bool becameEmpty = !wasEmpty && field_.text().empty();
+    nav.damage(field(), becameEmpty ? Waveform::Ui : Waveform::Fast);
 }
 
 void BookSearchScreen::onGesture(const Gesture& g, Nav& nav) {

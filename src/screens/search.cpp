@@ -120,6 +120,7 @@ void SearchScreen::onKey(const KeyEvent& k, Nav& nav) {
         leave(nav);
         return;
     }
+    const bool wasEmpty = field_.text().empty();
     field_.apply(k);
     if (k.code == KeyEvent::Code::Return) {
         nav.library().rememberSearch(field_.text());
@@ -128,7 +129,8 @@ void SearchScreen::onKey(const KeyEvent& k, Nav& nav) {
     }
     pending_ = true;
     lastKeyMs_ = nav.nowMs();
-    nav.damage(fieldRect(), Waveform::Fast);
+    const bool becameEmpty = !wasEmpty && field_.text().empty();
+    nav.damage(fieldRect(), becameEmpty ? Waveform::Ui : Waveform::Fast);
 }
 
 void SearchScreen::onTick(Nav& nav) {

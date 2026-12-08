@@ -118,11 +118,13 @@ void NotesScreen::onKey(const KeyEvent& k, Nav& nav) {
         nav.pop();
         return;
     }
+    const bool wasEmpty = field_.text().empty();
     field_.apply(k);
     if (k.code == KeyEvent::Code::Return) return search(nav);
     pending_ = true;
     lastKeyMs_ = nav.nowMs();
-    nav.damage(SearchScreen::fieldRect(), Waveform::Fast);
+    const bool becameEmpty = !wasEmpty && field_.text().empty();
+    nav.damage(SearchScreen::fieldRect(), becameEmpty ? Waveform::Ui : Waveform::Fast);
 }
 
 void NotesScreen::onTick(Nav& nav) {
