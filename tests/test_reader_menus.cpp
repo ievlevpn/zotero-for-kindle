@@ -8,6 +8,7 @@
 #include "golden.h"
 #include "screens/contents.h"
 #include "screens/book_notes.h"
+#include "screens/goto_page.h"
 #include "screens/reader.h"
 #include "screens/reader_menus.h"
 #include "store/db.h"
@@ -649,4 +650,101 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
     reader->onGesture(tapAt(reader->menus()->cell(2).center()), nav);
     CHECK(reader->menus()->displayOpen());
     CHECK_FALSE(reader->menus()->penOpen());
+}
+
+TEST_CASE("reader bottom bar: tapping page counter (footer or menus panel) opens Go to page and jumps") {
+    Rig rig;  // 100-page EPUB on PW5
+
+    // 1. Quiet reading footer: tapping pageCounterRect() opens GoToPageScreen.
+    const Rect pcr = rig.reader->pageCounterRect();
+    CHECK(pcr.x >= ReaderScreen::backRect().x + ReaderScreen::backRect().w);
+    CHECK(rig.reader->colourChipRect().x + rig.reader->colourChipRect().w <= pcr.x);
+    rig.reader->onGesture(tapAt(pcr.center()), rig.nav);
+    REQUIRE(rig.nav.pushed.size() == 1);
+    auto* go1 = dynamic_cast<GoToPageScreen*>(rig.nav.pushed.back().get());
+    REQUIRE(go1 != nullptr);
+    go1->onGesture(tapAt(GoToPageScreen::keyRect("2").center()), rig.nav);
+    go1->onGesture(tapAt(GoToPageScreen::keyRect("5").center()), rig.nav);
+    go1->onGesture(tapAt(GoToPageScreen::keyRect("Go").center()), rig.nav);
+    CHECK(rig.waitPage(24));
+    CHECK(rig.reader->backLabel().has_value());
+
+    // 2. Menus bottom panel: tapping pageLabelRect() opens GoToPageScreen, closes menus, and jumps.
+    rig.nav.pushed.clear();
+    rig.reader->onGesture(tapAt({600, 700}), rig.nav);  // open menus
+    REQUIRE(rig.reader->menusOpen());
+    const Rect plr = ReaderMenus::pageLabelRect();
+    CHECK(plr.y + plr.h <= ReaderMenus::sliderHitRect().y);
+    rig.reader->onGesture(tapAt(plr.center()), rig.nav);
+    REQUIRE(rig.nav.pushed.size() == 1);
+    auto* go2 = dynamic_cast<GoToPageScreen*>(rig.nav.pushed.back().get());
+    REQUIRE(go2 != nullptr);
+    go2->onGesture(tapAt(GoToPageScreen::keyRect("7").center()), rig.nav);
+    go2->onGesture(tapAt(GoToPageScreen::keyRect("0").center()), rig.nav);
+    go2->onGesture(tapAt(GoToPageScreen::keyRect("Go").center()), rig.nav);
+    CHECK_FALSE(rig.reader->menusOpen());
+    CHECK(rig.waitPage(69));
+
+    // 3. PDF on Scribe (with Scratch + colour chips): pageCounterRect sits cleanly between chip and Scratch.
+    ScopedMetrics sm(kScribe);
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    ItemRecord item;
+    item.key = "PDFGO001";
+    item.itemType = "journalArticle";
+    item.title = "Go To Page PDF";
+    lib.upsertItem(item);
+    AttachmentRecord att;
+    att.key = "PDFGOATT";
+    att.parentKey = "PDFGO001";
+    att.contentType = "application/pdf";
+    att.filename = "paper.pdf";
+    att.linkMode = "imported_file";
+    lib.upsertAttachment(att);
+    auto row = lib.rowFor("PDFGO001");
+    REQUIRE(row);
+    FakeNav nav(lib);
+    nav.device().set("penOnKindle", "1");
+    auto pdf = std::make_unique<ReaderScreen>(
+        *row, "/fake.pdf", DocType::Pdf,
+        []() {
+            return std::make_unique<RenderWorker>([](DocType) {
+                auto e = std::make_unique<FakeEngine>();
+                e->pages = 40;
+                return std::unique_ptr<DocumentEngine>(std::move(e));
+            });
+        },
+        6);
+    pdf->onShow(nav);
+    for (int i = 0; i < 40 && !pdf->ready(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        pdf->onTick(nav);
+    }
+    REQUIRE(pdf->ready());
+    pdf->onPen(PenEvent{PenEvent::Type::Leave, {100, 100}}, nav);
+    nav.now += 5000;
+    REQUIRE(pdf->penControls());
+    REQUIRE(pdf->scribbleControls());
+    const Rect pdfPcr = pdf->pageCounterRect();
+    CHECK(pdf->colourChipRect().x + pdf->colourChipRect().w <= pdfPcr.x);
+    CHECK(pdfPcr.x + pdfPcr.w <= pdf->scratchRect().x);
+
+    // Palm-guarded finger tap holds for kPalmTurnWaitMs, then opens GoToPageScreen.
+    Gesture fingerTap = tapAt(pdfPcr.center());
+    fingerTap.finger = 1;
+    pdf->onGesture(fingerTap, nav);
+    CHECK(nav.pushed.empty());
+    nav.now += 300;
+    pdf->onTick(nav);
+    REQUIRE(nav.pushed.size() == 1);
+    auto* goPdf = dynamic_cast<GoToPageScreen*>(nav.pushed.back().get());
+    REQUIRE(goPdf != nullptr);
+    goPdf->onGesture(tapAt(GoToPageScreen::keyRect("1").center()), nav);
+    goPdf->onGesture(tapAt(GoToPageScreen::keyRect("2").center()), nav);
+    goPdf->onGesture(tapAt(GoToPageScreen::keyRect("Go").center()), nav);
+    for (int i = 0; i < 40 && pdf->page() != 11; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        pdf->onTick(nav);
+    }
+    CHECK(pdf->page() == 11);
 }

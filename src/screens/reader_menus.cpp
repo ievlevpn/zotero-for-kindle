@@ -901,7 +901,7 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
     if (displayOpen_ && onDisplayTap(g.pos, nav)) return;
     if (penOpen_ && onPenTap(g.pos, nav)) return;
 
-    enum class Action { None, Back, Search, Sync, Contents, Zoom, MarkArea, AddNote, Notes, SavePreview, SliderTurn, Close };
+    enum class Action { None, Back, Search, Sync, Contents, Zoom, MarkArea, AddNote, Notes, SavePreview, GoToPage, SliderTurn, Close };
     Action act = Action::None;
     int turnPage = 0;
     {
@@ -957,6 +957,8 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
         else if (lightOpen_ && lightPanelRect().contains(g.pos)) {
             setLight(g.pos.x, nav);
             return;
+        } else if (reader_.shownPageCount() > 1 && pageLabelRect().contains(g.pos)) {
+            act = Action::GoToPage;
         } else if (sliderHitRect().contains(g.pos)) {
             turnPage = sliderPage(g.pos.x);
             act = Action::SliderTurn;
@@ -998,6 +1000,9 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
         case Action::Notes: return openNotes(nav);
         case Action::SavePreview:
             reader_.savePreviewAndClose(nav);
+            return;
+        case Action::GoToPage:
+            reader_.openGoToPage(nav);
             return;
         case Action::SliderTurn:
             reader_.turnTo(turnPage / reader_.viewsPerPage() * reader_.viewsPerPage());  // a page's start

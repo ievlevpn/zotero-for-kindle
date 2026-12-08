@@ -1483,7 +1483,8 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     const bool onChip = penControls() && ready() && colourChipRect().contains(g.pos);
     const bool onUndo = penControls() && ready() && undoShown_ && undoRect().contains(g.pos);
     const bool onScratch = scribbleControls() && ready() && scratchRect().contains(g.pos);
-    if (onChip || onUndo || onScratch) {
+    const bool onPage = ready() && shownPageCount() > 1 && pageCounterRect().contains(g.pos);
+    if (onChip || onUndo || onScratch || onPage) {
         // A palm settles where these are too (bottom right): a finger's tap waits for the pen like a
         // turn's, even right after writing (that's when Undo is wanted).
         if (guarded) {
@@ -1491,10 +1492,15 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
             pt.undos = onUndo ? 1 : 0;
             pt.chip = onChip;
             pt.scratch = onScratch;
+            pt.goToPage = onPage;
             return holdForPalm(nav, pt);
         }
         if (onScratch) {
             openScribble(nav, 0);
+            return;
+        }
+        if (onPage) {
+            openGoToPage(nav);
             return;
         }
         if (onUndo) return undoInk(nav);
@@ -1530,6 +1536,7 @@ void ReaderScreen::holdForPalm(Nav& nav, const PalmTap& add) {
     palmTap_->undos += add.undos;
     palmTap_->chip |= add.chip;
     palmTap_->scratch |= add.scratch;
+    palmTap_->goToPage |= add.goToPage;
     palmTap_->back |= add.back;
     palmTap_->bookmark |= add.bookmark;
     palmTap_->menus |= add.menus;
@@ -1551,6 +1558,10 @@ void ReaderScreen::runPalmTap(Nav& nav) {
     for (int i = 0; i < t.undos; ++i) undoInk(nav);
     if (t.scratch) {
         openScribble(nav, 0);
+        return;
+    }
+    if (t.goToPage) {
+        openGoToPage(nav);
         return;
     }
     if (t.chip) {
@@ -1589,10 +1600,13 @@ bool ReaderScreen::scribbleControls() const {
            (penOnKindle_ || scribblePageCount_ > 0 || metrics().width >= 1800);
 }
 Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 176, H() - kFooterH, 176, kFooterH}; }
+Rect ReaderScreen::pageCounterRect() const {
+    if (scribbleControls()) return {scratchRect().x - 20 - 180, H() - kFooterH, 180, kFooterH};
+    const int w = type_ == DocType::Pdf ? 260 : 120;
+    return {W() - kMargin - w, H() - kFooterH, w, kFooterH};
+}
 Rect ReaderScreen::colourChipRect() const {
-    const int pageLeft = scribbleControls() ? scratchRect().x - 20 - 180
-                         : type_ == DocType::Pdf ? W() - kMargin - 260
-                                                 : W() - kMargin - 120;
+    const int pageLeft = pageCounterRect().x;
     const int w = type_ == DocType::Pdf ? 90 : 50;
     return {pageLeft - w - 10, H() - kFooterH, w, kFooterH};
 }
@@ -2639,6 +2653,13 @@ void ReaderScreen::toggleBookmark(Nav& nav) {
 void ReaderScreen::goToPage(int page) {
     menus_.reset();
     turnTo(page * views_);  // a PDF page: its first view
+}
+
+void ReaderScreen::openGoToPage(Nav& nav) {
+    if (!ready() || shownPageCount() <= 1) return;
+    ReaderScreen* r = this;
+    nav.push(std::make_unique<GoToPageScreen>(shownPageCount(), shownPage(page_) - 1,
+                                              [r](int page) { r->goToPage(page); }));
 }
 
 int ReaderScreen::shownPage(int page) const { return page / views_ + 1; }

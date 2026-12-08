@@ -84,6 +84,7 @@ public:
     std::string linkButtonLabel() const;  // the link pop-up's button: Go to note / Go to page N
     std::vector<TocEntry> bookmarks() const;  // by page, for Contents
     void goToPage(int page);                  // Go to… (a jump)
+    void openGoToPage(Nav&);                  // opens GoToPageScreen for this book
     // Links: a tap on one asks the worker what it is; a note, a PDF reference or a web address
     // opens in a pop-up over the bottom of the page (any tap closes it), a jump goes there.
     const std::vector<LinkBox>& links() const { return links_; }
@@ -257,6 +258,7 @@ public:
     // large screens (Scribe), or whenever the paper already has scribbles.
     bool scribbleControls() const;
     Rect scratchRect() const;
+    Rect pageCounterRect() const;
     bool scribbleOpen() const { return scribble_ != nullptr; }
     int scribblePageCount() const { return scribblePageCount_; }
     ScribbleDrawer* scribbleDrawer() { return scribble_.get(); }
@@ -530,6 +532,7 @@ private:
         int undos = 0;
         bool chip = false;
         bool scratch = false;
+        bool goToPage = false;
         bool back = false;
         bool bookmark = false;
         bool menus = false;
