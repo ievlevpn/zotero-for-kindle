@@ -413,6 +413,36 @@ TEST_CASE("sync service: waiting for Wi-Fi doesn't hold the Kindle awake; the sy
     CHECK(rig.lipc.setsCopy().back() == "com.lab126.powerd preventScreenSaver 0");
 }
 
+TEST_CASE("sync service: Airplane Mode (wifiEnabled == false) bails out of syncWhenOnline immediately") {
+    Rig rig;
+    std::atomic<int> probes{0};
+    SyncDeps deps;
+    deps.makeHttp = [&] { return std::make_unique<FnHttp>([&](const HttpRequest& r) { return rig.route(r); }); };
+    deps.dbPath = rig.db();
+    deps.filesDir = rig.files();
+    deps.config.userId = 1;
+    deps.config.apiKey = "k3y";
+    deps.config.webdavUrl = "https://dav.example.org/zotero/";
+    deps.config.webdavUser = "u";
+    deps.config.webdavPassword = "p";
+    deps.keepAwake = &rig.keepAwake;
+    deps.wifiUp = [&] {
+        ++probes;
+        return false;
+    };
+    deps.wifiEnabled = [] { return false; };  // Airplane Mode
+    deps.onlinePollMs = 50;
+    deps.onlineGiveUpMs = 5000;
+    SyncService svc(std::move(deps));
+    svc.start();
+    const auto t0 = Clock::now();
+    svc.syncWhenOnline();
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    svc.stop();
+    CHECK(msSince(t0) < 1000);
+    CHECK(probes.load() == 1);  // bailed out on the very first probe without polling
+}
+
 namespace {
 std::atomic<int> gSyncWakes{0};
 void countSyncWake() { ++gSyncWakes; }

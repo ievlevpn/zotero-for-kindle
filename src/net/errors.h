@@ -18,6 +18,7 @@ enum class ErrorKind {
 struct NetState {
     bool wifiConnected = true;
     bool tailscaleUp = true;
+    bool wifiEnabled = true;  // false in Airplane Mode / Wi-Fi switched off
 };
 
 struct UserError {

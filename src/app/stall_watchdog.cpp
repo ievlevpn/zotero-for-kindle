@@ -38,7 +38,7 @@ void StallWatchdog::beat(const char* doing) {
 }
 
 void StallWatchdog::run() {
-    const auto every = std::chrono::milliseconds(std::clamp(timeoutMs_ / 4, 10, 1000));
+    const auto every = std::chrono::milliseconds(std::clamp(timeoutMs_ / 3, 10, 5000));
     bool fired = false;
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {

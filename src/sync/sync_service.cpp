@@ -87,7 +87,8 @@ struct SyncService::Worker {
     RateLimiter rate;  // Zotero's rate limits, one for the API and file downloads alike
 };
 
-SyncService::SyncService(SyncDeps deps) : deps_(std::move(deps)), intervalMinutes_(deps_.intervalMinutes) {
+SyncService::SyncService(SyncDeps deps)
+    : deps_(std::move(deps)), customWifiUp_(static_cast<bool>(deps_.wifiUp)), intervalMinutes_(deps_.intervalMinutes) {
     if (!deps_.wifiUp) deps_.wifiUp = [] { return probeNetState().wifiConnected; };
     if (!deps_.wallMs)
         deps_.wallMs = [] {
@@ -359,14 +360,31 @@ void SyncService::run() {
         std::optional<KeepAwakeScope> awake;
         try {
             if (cmd.kind == Command::Kind::SyncWhenOnline) {
-                // Wi-Fi comes back a few seconds after wake; wait for it here, quietly. Without
-                // keep-awake: with Wi-Fi off (many readers keep it off) the wait runs out, and
-                // holding the screensaver off for it kept the Kindle awake 2 minutes per wake.
+                // Wi-Fi comes back a few seconds after wake; wait for it here, quietly, with
+                // exponential backoff (3s -> 6s -> 12s -> 24s up to onlineGiveUpMs). When Wi-Fi
+                // is switched off (Airplane Mode), bail out immediately without polling.
                 // Also yields immediately if openBook / pushNow / manual sync arrives.
                 const auto until = Clock::now() + std::chrono::milliseconds(deps_.onlineGiveUpMs);
-                bool online = deps_.wifiUp();
-                while (!online && !stopping_ && !*cancel_ && Clock::now() < until && sleepForMs(deps_.onlinePollMs))
-                    online = deps_.wifiUp();
+                auto probeWifi = [&]() -> std::pair<bool, bool> {
+                    if (!customWifiUp_ && !deps_.wifiEnabled) {
+                        const NetState ns = probeNetState();
+                        return {ns.wifiConnected, ns.wifiEnabled};
+                    }
+                    const bool up = deps_.wifiUp();
+                    const bool enabled = up || !deps_.wifiEnabled || deps_.wifiEnabled();
+                    return {up, enabled};
+                };
+                auto [online, enabled] = probeWifi();
+                int64_t pollMs = std::max(1, deps_.onlinePollMs);
+                const int64_t maxPollMs = std::max<int64_t>(pollMs, std::min<int64_t>(24'000, pollMs * 8));
+                while (!online && enabled && !stopping_ && !*cancel_) {
+                    const auto rem =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+                    if (rem <= 0) break;
+                    if (!sleepForMs(static_cast<int>(std::min<int64_t>(pollMs, rem)))) break;
+                    std::tie(online, enabled) = probeWifi();
+                    pollMs = std::min(maxPollMs, pollMs * 2);
+                }
                 if (!online || stopping_ || *cancel_) {
                     if (cmd.request != 0 && !stopping_) {  // someone waits for this sync's end: it didn't happen
                         SyncEvent done;

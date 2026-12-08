@@ -446,6 +446,7 @@ public:
     bool pollEvents(std::vector<InputEvent>& out, int timeout_ms) override {
         if (!dpy_) return false;
         if (uiWakePending()) timeout_ms = 0;  // e.g. one from before the pipe existed
+        bool penReady = false;
         if (!XPending(dpy_)) {  // (XPending also sends what is queued for the server)
             // A negative fd is skipped by poll(): the pen may be gone. In the background the app
             // ignores the pen, so a pen hovering over the screensaver or a system dialog mustn't
@@ -454,15 +455,20 @@ public:
             const int penFd = pen_ && !background_ ? pen_->fd() : -1;
             pollfd p[3] = {{ConnectionNumber(dpy_), POLLIN, 0}, {penFd, POLLIN, 0}, {gWakePipe[0], POLLIN, 0}};
             poll(p, 3, timeout_ms);
+            penReady = p[1].fd >= 0 && (p[1].revents & POLLIN) != 0;
             if (p[1].fd >= 0 && (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
                 log(LogLevel::Warn, "pen: the digitizer went away");
                 pen_.reset();
+                penReady = false;
                 InputEvent e;  // whatever it was doing has ended
                 e.kind = InputEvent::Kind::Pen;
                 e.pen.type = PenEvent::Type::Leave;
                 e.pen.t_ms = nowMs();
                 out.push_back(e);
             }
+        } else if (pen_ && rawPen_ && !background_ && pen_->fd() >= 0) {
+            pollfd pf{pen_->fd(), POLLIN, 0};
+            penReady = poll(&pf, 1, 0) > 0 && (pf.revents & POLLIN) != 0;
         }
         // Taken before the loop reads the workers' queues: a wake after this one wakes the next wait.
         uiWakeTaken();
@@ -476,8 +482,9 @@ public:
             raise();
         }
         // The pen first: its strokes are what must not wait (palm touches queued behind it are
-        // then dropped by the app while the pen is near).
-        if (pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
+        // then dropped by the app while the pen is near). Only poll fb0/rotate when pen/touch
+        // input actually arrives (or on ConfigureNotify / Foreground), never on idle timer wakeups.
+        if (penReady && pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
             lastTurnCheckMs_ = nowMs();
             updatePenView();
         }
@@ -489,6 +496,10 @@ public:
                 case ButtonPress:
                 case ButtonRelease:
                 case MotionNotify: {
+                    if (ev.type == ButtonPress && pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {
+                        lastTurnCheckMs_ = nowMs();
+                        updatePenView();
+                    }
                     XPointerEvent kind = ev.type == ButtonPress     ? XPointerEvent::Press
                                          : ev.type == ButtonRelease ? XPointerEvent::Release
                                                                     : XPointerEvent::Motion;
@@ -556,6 +567,9 @@ public:
                         if (XTranslateCoordinates(dpy_, win_, DefaultRootWindow(dpy_), 0, 0, &nx, &ny, &child) &&
                             (nx != originX_ || ny != originY_)) {
                             resize(w_, h_, out);
+                        } else if (pen_ && rawPen_) {
+                            lastTurnCheckMs_ = nowMs();
+                            updatePenView();
                         }
                     }
                     break;
@@ -595,6 +609,10 @@ private:
         if (background) endStylusMode();
         if (background == background_) return;
         background_ = background;
+        if (!background && pen_ && rawPen_) {
+            lastTurnCheckMs_ = nowMs();
+            updatePenView();
+        }
         recolorDue_ |= gate(gate_.setForeground(!background), background ? "in the background" : "in front");
         InputEvent e;
         e.kind = background ? InputEvent::Kind::Background : InputEvent::Kind::Foreground;

@@ -101,10 +101,11 @@ public:
     void orientationChanged() override { applyOrientation(); }
     // A part of a step that took longer than 0.7 s (default: a warning in the log).
     void setSlowStepLog(std::function<void(int64_t ms, const char* doing)> f) { slowLog_ = std::move(f); }
-    // Checked every `periodMs`; returning false quits the app.
+    // Checked every `periodMs` (0 = Foreground-only, no periodic wakeups); returning false quits the app.
     void setWatchdog(std::function<bool()> ok, int64_t periodMs) {
         watchdog_ = std::move(ok);
         watchdogPeriodMs_ = periodMs;
+        watchdogDue_ = false;
     }
     // The library and the sync are the session's while there is one (app/session.h); without one,
     // the library given to the constructor (main: an empty one, before Setup) and setSync's.
@@ -237,6 +238,7 @@ private:
     bool reading_ = false;  // the visible screen is reading's (as last told to readingHook_)
     std::function<bool()> watchdog_;
     int64_t watchdogPeriodMs_ = 0, lastWatchdogMs_ = 0;
+    bool watchdogDue_ = false;
     std::string toast_, lastToast_;
     int64_t toastUntil_ = 0;
     bool toastShown_ = false;

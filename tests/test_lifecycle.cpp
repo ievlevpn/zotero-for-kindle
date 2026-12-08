@@ -71,13 +71,41 @@ TEST_CASE("lifecycle: no sync on wake right after a successful sync") {
     CHECK(rig.sync.whenOnline == 0);
 }
 
-TEST_CASE("lifecycle: when the app's storage disappears the app quits within seconds") {
+TEST_CASE("lifecycle: when the app's storage disappears the app quits on the next check") {
     Rig rig;
     rig.storage = false;
     const int64_t start = rig.now;
-    for (int i = 0; i < 2000 && !rig.app.quitting(); ++i) rig.app.step(0);
+    rig.now += Lifecycle::kStorageCheckMs;
+    rig.app.step(0);
     CHECK(rig.app.quitting());
-    CHECK(rig.now - start <= 6000);
+    CHECK(rig.now - start <= Lifecycle::kStorageCheckMs + 1000);
+}
+
+TEST_CASE("lifecycle: MTP mode (storageCheckMs == 0) has zero idle wakeups and still checks on Foreground") {
+    FakeDisplay display;
+    FakeSync sync;
+    FakeKeyboard keyboard;
+    Db db{Db::open(":memory:")};
+    Library lib{db};
+    int64_t now = 10'000'000;
+    App app{display, lib, sync, keyboard, [&] { return now += 10; }};
+    SyncStatus status;
+    bool storage = true;
+    Lifecycle life{sync, status, [] { return 10; }, [&] { return storage; }, 0};
+    for (int i = 0; i < 4; ++i) app.setRoot(i, std::make_unique<Blank>());
+    life.attach(app);
+    app.start();
+    app.step(0);
+    CHECK(app.nextTimeoutMs() == -1);  // no periodic wakeup while idle
+    storage = false;
+    now += 10 * 60'000;
+    app.step(0);
+    CHECK_FALSE(app.quitting());
+    display.lifecycle(InputEvent::Kind::Background);
+    app.step(0);
+    display.lifecycle(InputEvent::Kind::Foreground);
+    app.step(0);
+    CHECK(app.quitting());  // checked immediately on Foreground
 }
 
 TEST_CASE("lifecycle: a failed last sync is retried on wake even if it was recent") {

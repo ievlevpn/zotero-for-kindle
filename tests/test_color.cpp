@@ -139,6 +139,17 @@ TEST_CASE("color: whole-byte masks take every value exactly, and the colored cou
         CHECK(toXrgb(w, reinterpret_cast<uint8_t*>(std::vector<uint32_t>(200 * 100).data()), 200 * 4, {0, 0, 200, 100}, 0xff0000,
                      0x00ff00, 0x0000ff) == (n == 101));
     }
+    // Large regions (> 65536 px) stride-sample chroma while still detecting B&W vs colored pages.
+    {
+        White big(400, 300);  // 120,000 px
+        std::vector<uint32_t> bigDst(400 * 300);
+        const int bigStride = cairo_image_surface_get_stride(big.surface());
+        CHECK_FALSE(toXrgb(big, reinterpret_cast<uint8_t*>(bigDst.data()), 400 * 4, {0, 0, 400, 300}, 0xff0000, 0x00ff00, 0x0000ff));
+        CHECK_FALSE(isColored(pixels(big), bigStride, {0, 0, 400, 300}));
+        fill(big, {0, 0, 400, 20}, 1, 0, 0);  // ~6.7% red band
+        CHECK(toXrgb(big, reinterpret_cast<uint8_t*>(bigDst.data()), 400 * 4, {0, 0, 400, 300}, 0xff0000, 0x00ff00, 0x0000ff));
+        CHECK(isColored(pixels(big), bigStride, {0, 0, 400, 300}));
+    }
 }
 
 TEST_CASE("color: toXgray writes toGray's luma into every channel") {

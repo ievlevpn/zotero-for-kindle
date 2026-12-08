@@ -37,4 +37,12 @@ bool storageAvailable(const std::string& dir) {
     return ::access(dir.c_str(), W_OK) == 0 && ::statvfs(dir.c_str(), &st) == 0;
 }
 
+bool storageUsesMtp() {
+#ifdef ZK_KINDLE
+    return ::access("/mnt/base-us", F_OK) == 0;
+#else
+    return false;
+#endif
+}
+
 }  // namespace zk

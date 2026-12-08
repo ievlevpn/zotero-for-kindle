@@ -123,11 +123,50 @@ UserError classify(const HttpResponse& r, const NetState& net, const std::string
 NetState probeNetState() {
     NetState st;
 #ifdef ZK_KINDLE
-    st.wifiConnected = false;
-    if (FILE* p = popen("lipc-get-prop com.lab126.wifid cmState 2>/dev/null", "r")) {
+    auto readWord = [](const char* path) -> std::string {
+        FILE* f = std::fopen(path, "r");
+        if (!f) return {};
         char buf[64] = {0};
-        if (std::fgets(buf, sizeof buf, p)) st.wifiConnected = std::string(buf).rfind("CONNECTED", 0) == 0;
-        pclose(p);
+        std::string out;
+        if (std::fgets(buf, sizeof buf, f)) {
+            out = buf;
+            while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+        }
+        std::fclose(f);
+        return out;
+    };
+    auto lipcProp = [](const char* cmd) -> std::string {
+        std::string out;
+        if (FILE* p = popen(cmd, "r")) {
+            char buf[64] = {0};
+            if (std::fgets(buf, sizeof buf, p)) {
+                out = buf;
+                while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+            }
+            pclose(p);
+        }
+        return out;
+    };
+
+    st.wifiConnected = false;
+    // Fast in-process sysfs check first: avoids forking cmState when wlan0 is down/absent.
+    const std::string oper = readWord("/sys/class/net/wlan0/operstate");
+    if (oper == "up") {
+        st.wifiEnabled = true;
+        st.wifiConnected = lipcProp("lipc-get-prop com.lab126.wifid cmState 2>/dev/null").rfind("CONNECTED", 0) == 0;
+    } else if (!oper.empty()) {
+        // wlan0 exists but is not up (down/dormant): distinguish Airplane Mode (enable==0) from reconnecting.
+        const std::string en = lipcProp("lipc-get-prop com.lab126.wifid enable 2>/dev/null");
+        st.wifiEnabled = en.empty() || en[0] != '0';
+    } else {
+        // No wlan0 sysfs (driver unloaded in Airplane Mode, or different interface name).
+        const std::string en = lipcProp("lipc-get-prop com.lab126.wifid enable 2>/dev/null");
+        if (!en.empty() && en[0] == '0') {
+            st.wifiEnabled = false;
+        } else {
+            st.wifiEnabled = true;
+            st.wifiConnected = lipcProp("lipc-get-prop com.lab126.wifid cmState 2>/dev/null").rfind("CONNECTED", 0) == 0;
+        }
     }
     struct stat sb {};
     st.tailscaleUp = ::stat("/sys/class/net/tailscale0", &sb) == 0;

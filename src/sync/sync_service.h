@@ -29,9 +29,10 @@ struct SyncDeps {
     Config config;
     KeepAwake* keepAwake = nullptr;
     int intervalMinutes = 10;
-    std::function<bool()> wifiUp;  // default: probeNetState() (lipc on the Kindle), on the worker
-    int onlinePollMs = 5000;
-    int onlineGiveUpMs = 120'000;
+    std::function<bool()> wifiUp;  // default: probeNetState() (sysfs + lipc on the Kindle), on the worker
+    std::function<bool()> wifiEnabled;  // optional; false = Airplane Mode (bail out immediately without polling)
+    int onlinePollMs = 3000;
+    int onlineGiveUpMs = 45'000;
     int pushDelayMs = 10'000;  // pushSoon(): this long after the last change
     // Whether pulls collect events for plugins (asked on the worker; must be cheap and thread-safe):
     // false while no plugin is on. Unset: always.
@@ -125,6 +126,7 @@ private:
     void setKept(std::map<std::string, KeptStatus>);  // KeptChanged if it changed
 
     SyncDeps deps_;
+    bool customWifiUp_ = false;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;

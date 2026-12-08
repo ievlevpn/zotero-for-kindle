@@ -15,9 +15,12 @@ namespace zk {
 class Lifecycle {
 public:
     static constexpr int64_t kResyncAfterMs = 2 * 60'000;
-    static constexpr int64_t kStorageCheckMs = 5'000;
+    static constexpr int64_t kStorageCheckMs = 60'000;
 
-    Lifecycle(SyncControl&, SyncStatus&, std::function<int()> intervalMinutes, std::function<bool()> storageOk);
+    // `storageCheckMs == 0` disables periodic polling (e.g. MTP Kindles where USB never unmounts
+    // storage), while still checking immediately on every Foreground transition.
+    Lifecycle(SyncControl&, SyncStatus&, std::function<int()> intervalMinutes, std::function<bool()> storageOk,
+              int64_t storageCheckMs = kStorageCheckMs);
     void attach(App&);  // installs the hooks; the App must outlive nothing beyond this object
 
     // Also called when the Kindle goes to the background (plugins' background tasks stop).
@@ -49,6 +52,7 @@ private:
     std::function<bool()> asleep_;
     std::function<int64_t()> suspendedMs_;
     int64_t suspendedAtBackground_ = 0;
+    int64_t storageCheckMs_ = kStorageCheckMs;
     bool background_ = false, reading_ = false;
     void applyInterval();  // the setting's, unless asleep or reading (then none)
 };

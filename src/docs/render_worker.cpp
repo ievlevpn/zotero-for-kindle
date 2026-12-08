@@ -46,14 +46,37 @@ std::vector<int> pagesToKeep(int current, int pageCount, size_t pageBytes, bool 
     return out;
 }
 
+namespace {
+
+// Two-level integer sqrt LUT (16 KB total, L1-cache friendly) returning round(sqrt(x) * 16):
+// exact to 1/32 px for x < 4096 and to 1/16 px for x in [4096, 65025], avoiding per-pixel std::sqrt.
+struct HspSqrtLut {
+    uint16_t lo[4096];
+    uint16_t hi[4096];
+    HspSqrtLut() {
+        for (int i = 0; i < 4096; ++i) {
+            lo[i] = static_cast<uint16_t>(std::lround(std::sqrt(static_cast<double>(i)) * 16.0));
+            hi[i] = static_cast<uint16_t>(std::lround(std::sqrt(static_cast<double>(i * 16 + 8)) * 16.0));
+        }
+    }
+};
+
+}  // namespace
+
 void boostSaturation(uint8_t* rgb, size_t px, int pct) {
     if (pct <= 0) return;
-    const float k = 1.0f + pct / 100.0f;
+    static const HspSqrtLut kSqrtLut;
+    const int k1024 = (pct * 1024 + 50) / 100;
     for (uint8_t* p = rgb; p < rgb + px * 3; p += 3) {
-        if (p[0] == p[1] && p[1] == p[2]) continue;  // gray: exactly as it was
-        const float r = p[0], g = p[1], b = p[2];
-        const float hsp = std::sqrt(0.299f * r * r + 0.587f * g * g + 0.114f * b * b);  // perceived brightness
-        for (int i = 0; i < 3; ++i) p[i] = static_cast<uint8_t>(std::clamp(hsp + (p[i] - hsp) * k + 0.5f, 0.0f, 255.0f));
+        const int r = p[0], g = p[1], b = p[2];
+        if (r == g && g == b) continue;  // gray: exactly as it was
+        const uint32_t sum = (306u * r * r + 601u * g * g + 117u * b * b + 512u) >> 10;
+        const int hsp16 = sum < 4096u ? kSqrtLut.lo[sum] : kSqrtLut.hi[sum >> 4];
+        for (int i = 0; i < 3; ++i) {
+            const int c = p[i];
+            const int v = c + ((((c << 4) - hsp16) * k1024 + 8192) >> 14);
+            p[i] = static_cast<uint8_t>(std::clamp(v, 0, 255));
+        }
     }
 }
 

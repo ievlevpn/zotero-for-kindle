@@ -39,5 +39,8 @@ int64_t suspendedMs();
 
 // The directory exists, is writable and its filesystem answers (false once /mnt/us is gone).
 bool storageAvailable(const std::string& dir);
+// MTP Kindles (Scribe, PW6, ColorSoft) mount /mnt/base-us under FUSE /mnt/us so USB never
+// unmounts user storage; periodic polling is unnecessary there (Foreground still checks).
+bool storageUsesMtp();
 
 }  // namespace zk

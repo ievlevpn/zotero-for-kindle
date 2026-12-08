@@ -1029,7 +1029,8 @@ int main(int argc, char** argv) {
                         [&switcher, usbDir = std::filesystem::path(paths.accountsRoot).parent_path().string()] {
                             const AccountSession* s = switcher.session();
                             return storageAvailable(s ? s->paths().filesDir : usbDir);  // the USB storage
-                        });
+                        },
+                        storageUsesMtp() ? 0 : Lifecycle::kStorageCheckMs);
     lifecycle.attach(app);
     lifecycle.setLock([&] { accountsUi->lockNow(); }, [&lipc] { return deviceAsleep(*lipc); }, suspendedMs);  // Lock on sleep: the PIN pad is what the Kindle wakes to
     lifecycle.setOnBackground([&] {

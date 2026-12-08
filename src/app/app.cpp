@@ -717,8 +717,8 @@ int App::nextTimeoutMs() const {
     if (!questions_.empty() && !questionShown_ && !background_) at(now + kBusyMs);
     if (inkAskFailed_) at(now + kBusyMs);
     // The storage check, while in front (asleep or behind the Kindle's home, nothing is written:
-    // Foreground checks at once).
-    if (watchdog_ && !background_) at(lastWatchdogMs_ + watchdogPeriodMs_);
+    // Foreground checks at once). periodMs == 0 disables periodic polling (MTP Kindles).
+    if (watchdog_ && watchdogPeriodMs_ > 0 && !background_) at(lastWatchdogMs_ + watchdogPeriodMs_);
     if (due < 0) return -1;
     return static_cast<int>(std::clamp<int64_t>(due - now, 0, INT_MAX));
 }
@@ -811,7 +811,7 @@ void App::step(int timeout_ms) {
                 // Once, with a flash: not again where the display has just done so (the Kindle's
                 // Expose after the screensaver), which would flash the whole screen twice.
                 redrawAll(display_.repaintsOnForeground() ? Waveform::Quality : Waveform::Full);
-                lastWatchdogMs_ = clock_() - watchdogPeriodMs_;  // the storage check, now (not run behind)
+                watchdogDue_ = true;  // the storage check, now (even when periodic polling is off)
                 if (lifecycle_) lifecycle_(true);
                 break;
         }
@@ -871,7 +871,8 @@ void App::step(int timeout_ms) {
         guard([&] { s->onTick(*this); });
         caller_ = nullptr;
     }
-    if (watchdog_ && clock_() - lastWatchdogMs_ >= watchdogPeriodMs_) {
+    if (watchdog_ && (watchdogDue_ || (watchdogPeriodMs_ > 0 && clock_() - lastWatchdogMs_ >= watchdogPeriodMs_))) {
+        watchdogDue_ = false;
         lastWatchdogMs_ = clock_();
         if (!watchdog_()) quit_ = true;
     }

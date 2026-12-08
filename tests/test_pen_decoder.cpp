@@ -111,3 +111,33 @@ TEST_CASE("pen: after SYN_DROPPED events wait for a resync with the device's sta
     CHECK(e[1].type == PenEvent::Type::Leave);
     CHECK_FALSE(d.needsResync());
 }
+
+TEST_CASE("pen: repeat hover Near is throttled to 500 ms while Down/Move/Up/Leave stay unthrottled") {
+    PenDecoder d(identity());
+    // First Near always emits immediately.
+    auto e = report(d, {{ev::KEY, ev::BTN_TOOL_PEN, 1}, {ev::ABS, ev::ABS_X, 100}, {ev::ABS, ev::ABS_Y, 200}}, 1000);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Near);
+    // Rapid hover movement within 500 ms is suppressed.
+    CHECK(report(d, {{ev::ABS, ev::ABS_X, 105}}, 1008).empty());
+    CHECK(report(d, {{ev::ABS, ev::ABS_X, 110}}, 1250).empty());
+    CHECK(report(d, {{ev::ABS, ev::ABS_X, 115}}, 1499).empty());
+    // At >= 500 ms, hover Near emits to keep palm rejection alive.
+    e = report(d, {{ev::ABS, ev::ABS_X, 120}}, 1500);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Near);
+    CHECK(e[0].pos == Point{120, 200});
+    // Touching Down, Move, Up, and Leave are never throttled even 1 ms later.
+    e = report(d, {{ev::KEY, ev::BTN_TOUCH, 1}}, 1501);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Down);
+    e = report(d, {{ev::ABS, ev::ABS_X, 125}}, 1502);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Move);
+    e = report(d, {{ev::KEY, ev::BTN_TOUCH, 0}}, 1503);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Up);
+    e = report(d, {{ev::KEY, ev::BTN_TOOL_PEN, 0}}, 1504);
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].type == PenEvent::Type::Leave);
+}

@@ -61,7 +61,12 @@ launcher_alive() {
 # and comes back to the front, over the window just raised (2026-11-25: a second tap showed the app
 # for a second, then the Kindle home).
 stay_while_running() {
-    while [ "$(running_pid)" = "$1" ]; do sleep 1; done
+    s=1
+    while [ "$(running_pid)" = "$1" ]; do
+        sleep "$s"
+        [ "$s" -lt 15 ] && s=$((s * 2))
+        [ "$s" -gt 15 ] && s=15
+    done
 }
 me="$$ $(basename "$0")"
 take_lock() {

@@ -12,6 +12,10 @@ namespace zk {
 namespace {
 
 constexpr int kChromaAbove = 24;  // max - min of R, G, B
+// Regions up to 256×256 px check every pixel (exact for small icons/badges and tests);
+// larger pages/panels stride-sample 4×4 (16× fewer chroma() checks on 5.26M-px ColorSoft pages).
+constexpr long kExactChromaArea = 65536;
+constexpr int kLargeChromaStride = 4;
 
 int chroma(uint32_t p) {
     const int r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
@@ -72,13 +76,16 @@ ColorPath chooseColorPath(const ColorCaps& caps, bool xTrueColor24, bool fbWrita
 
 bool isColored(const uint32_t* rgb24, int stride, Rect r) {
     if (r.empty()) return false;
+    const long area = static_cast<long>(r.w) * r.h;
+    const int step = area > kExactChromaArea ? kLargeChromaStride : 1;
+    const long sampled = static_cast<long>((r.w + step - 1) / step) * ((r.h + step - 1) / step);
     long colored = 0;
-    const long need = coloredNeeded(static_cast<long>(r.w) * r.h);
-    for (int y = r.y; y < r.y + r.h && colored < need; ++y) {
+    const long need = coloredNeeded(sampled);
+    for (int y = r.y; y < r.y + r.h && colored < need; y += step) {
         const auto* row = reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rgb24) + static_cast<size_t>(y) * stride);
-        for (int x = r.x; x < r.x + r.w; ++x) colored += chroma(row[x]) > kChromaAbove;
+        for (int x = r.x; x < r.x + r.w; x += step) colored += chroma(row[x]) > kChromaAbove;
     }
-    return enoughColored(colored, static_cast<long>(r.w) * r.h);
+    return enoughColored(colored, sampled);
 }
 
 const char* colorWfmName(ColorWfm w) {
@@ -110,15 +117,21 @@ bool toXrgb(const Canvas& c, uint8_t* dst, int dstStride, Rect r, uint32_t rmask
     if (r.empty()) return false;
     cairo_surface_flush(c.surface());
     const Channel cr(rmask), cg(gmask), cb(bmask);
+    const bool identityRgb = rmask == 0xff0000u && gmask == 0x00ff00u && bmask == 0x0000ffu;
     const bool bytes = byteChannels(cr, cg, cb);
+    const long area = static_cast<long>(r.w) * r.h;
+    const int step = area > kExactChromaArea ? kLargeChromaStride : 1;
+    const long sampled = static_cast<long>((r.w + step - 1) / step) * ((r.h + step - 1) / step);
     long colored = 0;
-    const long need = coloredNeeded(static_cast<long>(r.w) * r.h);  // once there, rows aren't counted
+    const long need = coloredNeeded(sampled);  // once there, rows aren't counted
     for (int y = r.y; y < r.y + r.h; ++y) {
         const uint32_t* src = canvasRow(c, y) + r.x;
         auto* out = reinterpret_cast<uint32_t*>(dst + static_cast<size_t>(y) * dstStride) + r.x;
-        if (colored < need)
-            for (int x = 0; x < r.w; ++x) colored += chroma(src[x]) > kChromaAbove;
-        if (bytes) {
+        if (colored < need && (step == 1 || ((y - r.y) & (kLargeChromaStride - 1)) == 0))
+            for (int x = 0; x < r.w; x += step) colored += chroma(src[x]) > kChromaAbove;
+        if (identityRgb) {
+            for (int x = 0; x < r.w; ++x) out[x] = src[x] & 0x00ffffffu;
+        } else if (bytes) {
             for (int x = 0; x < r.w; ++x) {
                 const uint32_t p = src[x];
                 out[x] = ((p >> 16) & 0xff) << cr.shift | ((p >> 8) & 0xff) << cg.shift | (p & 0xff) << cb.shift;
@@ -130,7 +143,7 @@ bool toXrgb(const Canvas& c, uint8_t* dst, int dstStride, Rect r, uint32_t rmask
             }
         }
     }
-    return enoughColored(colored, static_cast<long>(r.w) * r.h);
+    return enoughColored(colored, sampled);
 }
 
 void toXgray(const Canvas& c, uint8_t* dst, int dstStride, Rect r, uint32_t rmask, uint32_t gmask, uint32_t bmask) {

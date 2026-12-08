@@ -4,8 +4,10 @@
 
 namespace zk {
 
-Lifecycle::Lifecycle(SyncControl& sync, SyncStatus& status, std::function<int()> interval, std::function<bool()> storage)
-    : sync_(sync), status_(status), interval_(std::move(interval)), storage_(std::move(storage)) {}
+Lifecycle::Lifecycle(SyncControl& sync, SyncStatus& status, std::function<int()> interval, std::function<bool()> storage,
+                     int64_t storageCheckMs)
+    : sync_(sync), status_(status), interval_(std::move(interval)), storage_(std::move(storage)),
+      storageCheckMs_(storageCheckMs) {}
 
 void Lifecycle::attach(App& app) {
     app.setLifecycleHook([this, &app](bool foreground) {
@@ -13,7 +15,7 @@ void Lifecycle::attach(App& app) {
         else onBackground();
     });
     app.setReadingHook([this](bool reading) { onReading(reading); });
-    app.setWatchdog([this] { return watch(); }, kStorageCheckMs);
+    app.setWatchdog([this] { return watch(); }, storageCheckMs_);
 }
 
 bool Lifecycle::watch() {

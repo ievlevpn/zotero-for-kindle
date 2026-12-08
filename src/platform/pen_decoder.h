@@ -38,6 +38,8 @@ struct PenMapping {
 
 class PenDecoder {
 public:
+    static constexpr int64_t kHoverNearMs = 500;  // throttle repeat hover-only Near events to cut idle wakeups
+
     explicit PenDecoder(PenMapping m) : map_(m) {}
     void setMapping(PenMapping m) { map_ = m; }
     const PenMapping& mapping() const { return map_; }
@@ -59,6 +61,7 @@ private:
     bool pen_ = false, rubber_ = false, touch_ = false, button_ = false;  // as reported so far
     bool inRange_ = false, touching_ = false, eraser_ = false;   // as last emitted
     Point last_{-1, -1};
+    int64_t lastNearMs_ = -1;
 };
 
 }  // namespace zk

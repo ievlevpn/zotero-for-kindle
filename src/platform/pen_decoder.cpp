@@ -89,20 +89,33 @@ std::vector<PenEvent> PenDecoder::report(int64_t t_ms) {
         up.eraser = eraser_;
         out.push_back(up);
         touching_ = false;
+        lastNearMs_ = t_ms;
     }
-    if (inRange && !inRange_) out.push_back(make(PenEvent::Type::Near, t_ms));
+    if (inRange && !inRange_) {
+        out.push_back(make(PenEvent::Type::Near, t_ms));
+        lastNearMs_ = t_ms;
+    }
+    bool throttledHover = false;
     if (touching && !touching_) {
         out.push_back(make(PenEvent::Type::Down, t_ms));
     } else if (touching && pos != last_) {
         out.push_back(make(PenEvent::Type::Move, t_ms));
     } else if (inRange && !touching && inRange_ && pos != last_) {
-        out.push_back(make(PenEvent::Type::Near, t_ms));  // hovering: keeps the palm ignored
+        if (lastNearMs_ < 0 || t_ms - lastNearMs_ >= kHoverNearMs) {
+            out.push_back(make(PenEvent::Type::Near, t_ms));  // hovering: keeps the palm ignored
+            lastNearMs_ = t_ms;
+        } else {
+            throttledHover = true;
+        }
     }
-    if (!inRange && inRange_) out.push_back(make(PenEvent::Type::Leave, t_ms));
+    if (!inRange && inRange_) {
+        out.push_back(make(PenEvent::Type::Leave, t_ms));
+        lastNearMs_ = -1;
+    }
     inRange_ = inRange;
     touching_ = touching;
     eraser_ = rubber_;
-    last_ = pos;
+    if (!throttledHover) last_ = pos;
     return out;
 }
 
