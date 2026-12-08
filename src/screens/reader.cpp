@@ -465,10 +465,13 @@ void ReaderScreen::onClose(Nav& nav) {
     if (scribble_) {
         scribble_->cancelStroke();
         scribble_->flushPersist();
-        if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
-            nav.library().deleteScribbleDoc(row_.key);
-            scribbleAttKey_.clear();
-            if (loadSettings(nav.library(), nav.device()).scribbleSyncMode != 2) nav.sync().pushSoon();
+        if (!scribble_->hasContent()) {
+            // Only clean up an unsynced local-only draft; never silently trash a synced remote Scribbles.pdf.
+            if (auto rec = nav.library().scribbleDoc(row_.key);
+                rec && rec->createdHere && nav.library().objectVersion(rec->attachmentKey) <= 0) {
+                nav.library().deleteScribbleDoc(row_.key);
+                scribbleAttKey_.clear();
+            }
         } else {
             maybePushScribbleOnClose(nav);
         }
@@ -2213,9 +2216,40 @@ void ReaderScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
     if (e.kind == SyncEvent::Kind::AnnotationsReady && e.attachmentKey == row_.attachmentKey) sendAnnotations(nav, false);
     // A sync also brings what changed elsewhere (an annotation deleted in Zotero on the computer).
     if (e.kind == SyncEvent::Kind::SyncFinished || e.kind == SyncEvent::Kind::DownloadFinished) {
+        const bool isScribbleEvent = e.kind == SyncEvent::Kind::DownloadFinished && e.itemKey == row_.key &&
+                                     !e.attachmentKey.empty() && e.attachmentKey != row_.attachmentKey &&
+                                     (e.attachmentKey == scribbleAttKey_ ||
+                                      (nav.library().scribbleAttachmentFor(row_.key) &&
+                                       nav.library().scribbleAttachmentFor(row_.key)->key == e.attachmentKey));
+        if (isScribbleEvent && e.error) {
+            if (e.error->kind == ErrorKind::NotOnServer) {
+                if (auto att = nav.library().scribbleAttachmentFor(row_.key); att && att->md5.empty()) {
+                    scribbleServerEmptyKey_ = att->key;
+                    if (scribblePendingOpen_ && !scribble_ && !menus_) {
+                        const int targetPage = scribblePendingPage_;
+                        scribblePendingOpen_ = false;
+                        scribblePendingPage_ = 0;
+                        openScribble(nav, targetPage);
+                    }
+                    return;
+                }
+            }
+            if (scribblePendingOpen_) {
+                scribblePendingOpen_ = false;
+                scribblePendingPage_ = 0;
+                nav.toast(e.error->message.empty() ? "Couldn't download Scribbles.pdf." : e.error->message);
+            }
+            return;
+        }
         const int beforeCount = scribblePageCount_;
         refreshScribbleMeta(nav);
         if (scribblePageCount_ != beforeCount && !menus_ && !scribble_) nav.damage(footerArea(), Waveform::Ui);
+        if (isScribbleEvent && scribblePendingOpen_ && !scribble_ && !menus_) {
+            const int targetPage = scribblePendingPage_;
+            scribblePendingOpen_ = false;
+            scribblePendingPage_ = 0;
+            openScribble(nav, targetPage);
+        }
         if (e.kind == SyncEvent::Kind::SyncFinished) sendAnnotations(nav, true);
     }
     if (menus_) menus_->onSyncEvent(e, nav);
@@ -3633,10 +3667,16 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
 
 // --- Scratchpad drawer (Scribbles.pdf) -------------------------------------------------------
 
-ScribbleDoc ReaderScreen::loadScribbleDoc(Nav& nav) {
+struct ReaderScreen::ScribbleLoad {
+    enum class Status { Ok, NeedsDownload, Unreadable };
+    Status status = Status::Ok;
+    ScribbleDoc doc;
+};
+
+ReaderScreen::ScribbleLoad ReaderScreen::loadScribbleDoc(Nav& nav) {
     if (auto rec = nav.library().scribbleDoc(row_.key); rec && !rec->json.empty()) {
         scribbleAttKey_ = rec->attachmentKey;
-        if (auto parsed = parseScribbleDoc(rec->json)) return *parsed;
+        if (auto parsed = parseScribbleDoc(rec->json)) return {ScribbleLoad::Status::Ok, std::move(*parsed)};
     }
     if (auto att = nav.library().scribbleAttachmentFor(row_.key)) {
         scribbleAttKey_ = att->key;
@@ -3647,16 +3687,25 @@ ScribbleDoc ReaderScreen::loadScribbleDoc(Nav& nav) {
                 if (auto parsed = decodeScribblePdf(bytes)) {
                     nav.library().saveScribbleDoc(row_.key, att->key, att->lib, serializeScribbleDoc(*parsed), false,
                                                   nav.nowMs());
-                    return *parsed;
+                    return {ScribbleLoad::Status::Ok, std::move(*parsed)};
                 }
+                // Local Scribbles.pdf exists on disk but couldn't be decoded: refuse to open a
+                // blank doc over it so we never overwrite or trash the user's file.
+                return {ScribbleLoad::Status::Unreadable, {}};
             }
+        }
+        // Remote Scribbles.pdf exists in Zotero but isn't downloaded locally yet: download it
+        // first instead of opening a blank scratchpad over it (unless the server explicitly
+        // confirmed no file exists for an empty-md5 attachment item).
+        if (!att->md5.empty() || scribbleServerEmptyKey_ != att->key) {
+            return {ScribbleLoad::Status::NeedsDownload, {}};
         }
     }
     ScribbleDoc doc;
     ScribblePage first;
     first.size = scribblePageSizeFromInt(loadSettings(nav.library(), nav.device()).scribblePageSize);
     doc.pages.push_back(std::move(first));
-    return doc;
+    return {ScribbleLoad::Status::Ok, std::move(doc)};
 }
 
 namespace {
@@ -3742,7 +3791,21 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
     if (paletteOpen_) paletteOpen_ = false;
     cancelArea(nav);
 
-    ScribbleDoc doc = loadScribbleDoc(nav);
+    ScribbleLoad loaded = loadScribbleDoc(nav);
+    if (loaded.status == ScribbleLoad::Status::NeedsDownload) {
+        scribblePendingOpen_ = true;
+        scribblePendingPage_ = page1Based;
+        nav.sync().openBook(row_.key, row_.attachmentKey);
+        nav.toast("Downloading Scribbles.pdf\xe2\x80\xa6");
+        return false;
+    }
+    if (loaded.status == ScribbleLoad::Status::Unreadable) {
+        nav.toast("Couldn't read Scribbles.pdf (kept safe, not overwritten).");
+        return false;
+    }
+    scribblePendingOpen_ = false;
+    scribblePendingPage_ = 0;
+    ScribbleDoc doc = std::move(loaded.doc);
     if (page1Based > 0 && page1Based > static_cast<int>(doc.pages.size())) return false;
 
     ScribbleDrawer::Callbacks cb;
@@ -3833,10 +3896,13 @@ void ReaderScreen::closeScribble(Nav& nav) {
     if (!scribble_) return;
     scribble_->cancelStroke();
     scribble_->flushPersist();
-    if (!scribble_->hasContent() && (!scribbleAttKey_.empty() || nav.library().scribbleDoc(row_.key))) {
-        nav.library().deleteScribbleDoc(row_.key);
-        scribbleAttKey_.clear();
-        if (loadSettings(nav.library(), nav.device()).scribbleSyncMode != 2) nav.sync().pushSoon();
+    if (!scribble_->hasContent()) {
+        // Only clean up an unsynced local-only draft; never silently trash a synced remote Scribbles.pdf.
+        if (auto rec = nav.library().scribbleDoc(row_.key);
+            rec && rec->createdHere && nav.library().objectVersion(rec->attachmentKey) <= 0) {
+            nav.library().deleteScribbleDoc(row_.key);
+            scribbleAttKey_.clear();
+        }
     } else {
         maybePushScribbleOnClose(nav);
     }

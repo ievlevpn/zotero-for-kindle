@@ -544,15 +544,19 @@ void SyncService::run() {
                             scr && !stopping_ &&
                             (scr->state != AttachmentRecord::State::Local || !fs::exists(scr->localPath))) {
                             UserError scrErr;
+                            SyncEvent fin;
+                            fin.kind = SyncEvent::Kind::DownloadFinished;
+                            fin.itemKey = cmd.itemKey;
+                            fin.attachmentKey = scr->key;
                             if (w.files->download(*scr, deps_.filesDir, &scrErr)) {
                                 w.lib->setFileState(scr->key, AttachmentRecord::State::Local,
                                                     (fs::path(deps_.filesDir) / scr->key / localFileName(*scr)).string());
-                                SyncEvent fin;
-                                fin.kind = SyncEvent::Kind::DownloadFinished;
-                                fin.itemKey = cmd.itemKey;
-                                fin.attachmentKey = scr->key;
-                                if (!stopping_) emit(std::move(fin));
+                            } else {
+                                log(LogLevel::Warn, "sync: Scribbles.pdf %s download failed: %s", scr->key.c_str(),
+                                    scrErr.details.c_str());
+                                fin.error = scrErr;
                             }
+                            if (!stopping_) emit(std::move(fin));
                         }
                     }
                     break;

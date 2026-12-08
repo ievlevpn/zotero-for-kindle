@@ -482,9 +482,12 @@ void SyncEngine::apply(const json& obj, SyncReport& rep) {
             AttachmentRecord incoming = parseAttachment(obj);
             incoming.lib = libId_;
             if (auto old = lib_.attachment(key)) {
-                if (old->md5 == incoming.md5) {
+                const bool preserveLocalScribble =
+                    incoming.filename == kScribblesFilename && incoming.md5.empty() && !old->md5.empty();
+                if (old->md5 == incoming.md5 || preserveLocalScribble) {
                     incoming.localPath = old->localPath;
                     incoming.state = old->state;
+                    if (preserveLocalScribble) incoming.md5 = old->md5;
                 } else {
                     if (!old->localPath.empty()) lib_.removeDownload(key);  // don't orphan replaced files on disk
                     if (incoming.filename == kScribblesFilename) lib_.invalidateCleanScribble(key);

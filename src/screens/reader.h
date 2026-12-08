@@ -346,7 +346,8 @@ private:
     bool openNoteAt(Point, Nav&, bool forcePopup = false);  // a note near the tap: scribble drawer or pop-up
     void onNotePopup(const Gesture&, Nav&);
     void closeNotePopup(Nav&);
-    ScribbleDoc loadScribbleDoc(Nav&);
+    struct ScribbleLoad;
+    ScribbleLoad loadScribbleDoc(Nav&);
     void refreshScribbleMeta(Nav&);
     void placeScribblePin(Point, Nav&);
     void syncScribbleSystemInk(Nav&);
@@ -580,6 +581,9 @@ private:
     void maybePushScribbleOnClose(Nav&);
     std::unique_ptr<ScribbleDrawer> scribble_;
     bool scribblePinArmed_ = false;
+    bool scribblePendingOpen_ = false;
+    int scribblePendingPage_ = 0;
+    std::string scribbleServerEmptyKey_;  // empty-md5 attachment confirmed 404 NotOnServer
     int scribbleSlice_ = 0;  // discrete vertical slice (like columnView) while drawer covers bottom of page
     std::string scribbleAttKey_;
     int scribblePageCount_ = 0;

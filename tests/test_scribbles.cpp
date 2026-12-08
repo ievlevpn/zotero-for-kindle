@@ -2008,3 +2008,323 @@ TEST_CASE("scribble sync modes: On close, While writing, and Manual control push
         CHECK(verifyLib.dirtyScribbles(kMyLibrary).empty());
     }
 }
+
+TEST_CASE("scribble data-loss safeguards: remote undownloaded, unreadable local, empty close, and legacy WebDAV recovery") {
+    ScopedMetrics sm(kScribe);
+    TempDir tmp("safeguards");
+
+    auto makePaper = [](Library& lib, const std::string& itemKey, const std::string& pdfKey) {
+        ItemRecord item;
+        item.key = itemKey;
+        item.itemType = "journalArticle";
+        item.title = "Protected Paper";
+        lib.upsertItem(item);
+        AttachmentRecord pdf;
+        pdf.key = pdfKey;
+        pdf.parentKey = itemKey;
+        pdf.filename = "paper.pdf";
+        pdf.contentType = "application/pdf";
+        pdf.linkMode = "imported_file";
+        lib.upsertAttachment(pdf);
+        ItemRow row;
+        row.key = itemKey;
+        row.attachmentKey = pdfKey;
+        row.title = item.title;
+        return row;
+    };
+
+    auto makeReader = [](const ItemRow& row) {
+        return std::make_unique<ReaderScreen>(
+            row, "/tmp/paper.pdf", DocType::Pdf,
+            [] {
+                return std::make_unique<RenderWorker>([](DocType) {
+                    auto e = std::make_unique<FakeEngine>();
+                    e->pages = 5;
+                    return std::unique_ptr<DocumentEngine>(std::move(e));
+                });
+            },
+            6);
+    };
+
+    SUBCASE("undownloaded remote Scribbles.pdf refuses blank drawer, never trashes, and auto-opens once downloaded") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRow row = makePaper(lib, "PAPER501", "ATT00501");
+
+        AttachmentRecord scr;
+        scr.key = "SCRIB501";
+        scr.parentKey = "PAPER501";
+        scr.filename = "Scribbles.pdf";
+        scr.contentType = "application/pdf";
+        scr.linkMode = "imported_file";
+        scr.md5 = "0123456789abcdef0123456789abcdef";
+        scr.state = AttachmentRecord::State::Remote;
+        lib.upsertAttachment(scr);
+        lib.setObjectVersion("SCRIB501", 25);
+
+        FakeNav nav(lib);
+        auto reader = makeReader(row);
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+
+        // Tapping Scratch while Scribbles.pdf is still Remote refuses to open a blank doc,
+        // triggers a download, and leaves the remote attachment completely untouched.
+        CHECK_FALSE(reader->openScribble(nav));
+        CHECK_FALSE(reader->scribbleOpen());
+        CHECK(nav.syncFake.opened.size() == 1);
+        CHECK(lib.pendingAttachmentTrashes(kMyLibrary).empty());
+        REQUIRE(lib.scribbleAttachmentFor("PAPER501").has_value());
+        CHECK(nav.toasts.back().find("Downloading Scribbles.pdf") != std::string::npos);
+
+        // Once the multi-page Scribbles.pdf finishes downloading, onSyncEvent auto-opens it intact!
+        ScribbleDoc remoteDoc;
+        ScribblePage p1, p2;
+        p1.id = "p1";
+        p1.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.5f, 0.6f}}});
+        p2.id = "p2";
+        p2.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.2f, 0.3f}, {0.7f, 0.8f}}});
+        remoteDoc.pages = {p1, p2};
+        const fs::path pdfPath = tmp.path / "SCRIB501_Scribbles.pdf";
+        {
+            const std::string bytes = encodeScribblePdf(remoteDoc);
+            std::ofstream out(pdfPath, std::ios::binary);
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        lib.setFileState("SCRIB501", AttachmentRecord::State::Local, pdfPath.string());
+
+        SyncEvent fin;
+        fin.kind = SyncEvent::Kind::DownloadFinished;
+        fin.itemKey = "PAPER501";
+        fin.attachmentKey = "SCRIB501";
+        reader->onSyncEvent(fin, nav);
+        REQUIRE(reader->scribbleOpen());
+        CHECK(reader->scribbleDrawer()->pageCount() == 2);
+        CHECK(lib.pendingAttachmentTrashes(kMyLibrary).empty());
+    }
+
+    SUBCASE("unreadable local Scribbles.pdf is kept safe and never overwritten or trashed") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRow row = makePaper(lib, "PAPER502", "ATT00502");
+
+        const fs::path badPath = tmp.path / "corrupt.pdf";
+        {
+            std::ofstream out(badPath, std::ios::binary);
+            out << "%PDF-1.4\nnot a scribble pdf\n%%EOF\n";
+        }
+        AttachmentRecord scr;
+        scr.key = "SCRIB502";
+        scr.parentKey = "PAPER502";
+        scr.filename = "Scribbles.pdf";
+        scr.contentType = "application/pdf";
+        scr.linkMode = "imported_file";
+        scr.md5 = md5OfFile(badPath.string());
+        scr.state = AttachmentRecord::State::Local;
+        scr.localPath = badPath.string();
+        lib.upsertAttachment(scr);
+        lib.setObjectVersion("SCRIB502", 30);
+
+        FakeNav nav(lib);
+        auto reader = makeReader(row);
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+
+        CHECK_FALSE(reader->openScribble(nav));
+        CHECK_FALSE(reader->scribbleOpen());
+        CHECK(lib.pendingAttachmentTrashes(kMyLibrary).empty());
+        CHECK(nav.toasts.back().find("kept safe") != std::string::npos);
+    }
+
+    SUBCASE("closing an emptied synced Scribbles.pdf never silently trashes it in Zotero") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRow row = makePaper(lib, "PAPER503", "ATT00503");
+
+        ScribbleDoc doc;
+        ScribblePage p1;
+        p1.id = "p1";
+        p1.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.5f, 0.6f}}});
+        doc.pages.push_back(p1);
+        lib.saveScribbleDoc("PAPER503", "SCRIB503", kMyLibrary, serializeScribbleDoc(doc), true, 1700000050000LL);
+        lib.markScribbleSynced("PAPER503", "SCRIB503", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1700000050000LL, 40,
+                               "/tmp/s.pdf");
+
+        FakeNav nav(lib);
+        auto reader = makeReader(row);
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+        REQUIRE(reader->openScribble(nav));
+
+        // Erase the single stroke via Undo/eraser and close the drawer: synced remote attachment
+        // MUST NOT be queued for Zotero Trash automatically.
+        const Rect cv = reader->scribbleDrawer()->canvasRect();
+        const Point a{cv.x + static_cast<int>(cv.w * 0.10), cv.y + static_cast<int>(cv.h * 0.20)};
+        const Point b{cv.x + static_cast<int>(cv.w * 0.50), cv.y + static_cast<int>(cv.h * 0.60)};
+        reader->onPen(penEv(PenEvent::Type::Down, a, true), nav);
+        reader->onPen(penEv(PenEvent::Type::Move, b, true), nav);
+        reader->onPen(penEv(PenEvent::Type::Up, b, true), nav);
+        reader->closeScribble(nav);
+
+        CHECK(lib.pendingAttachmentTrashes(kMyLibrary).empty());
+        CHECK(lib.scribbleAttachmentFor("PAPER503").has_value());
+    }
+
+    SUBCASE("legacy WebDAV Scribbles.pdf with empty a.md5 recovers via .prop hash and survives empty-md5 pull") {
+        // 1. WebDav::download verifies against <key>.prop's <hash> when a.md5 is empty.
+        ScribbleDoc doc;
+        ScribblePage p1, p2, p3;
+        p1.id = "p1";
+        p1.strokes.push_back(ScribbleStroke{ScribbleTool::Pen, "#000000", 3.0f, {{0.1f, 0.2f}, {0.4f, 0.5f}}});
+        p2.id = "p2";
+        p3.id = "p3";
+        doc.pages = {p1, p2, p3};
+        const std::string pdfBytes = encodeScribblePdf(doc);
+        const fs::path srcPdf = tmp.path / "legacy_src.pdf";
+        {
+            std::ofstream out(srcPdf, std::ios::binary);
+            out.write(pdfBytes.data(), static_cast<std::streamsize>(pdfBytes.size()));
+        }
+        const std::string realMd5 = md5OfFile(srcPdf.string());
+
+        mz_zip_archive z{};
+        REQUIRE(mz_zip_writer_init_heap(&z, 0, pdfBytes.size() + 1024));
+        REQUIRE(mz_zip_writer_add_mem(&z, "Scribbles.pdf", pdfBytes.data(), pdfBytes.size(), MZ_DEFAULT_COMPRESSION));
+        void* zbuf = nullptr;
+        size_t zsz = 0;
+        REQUIRE(mz_zip_writer_finalize_heap_archive(&z, &zbuf, &zsz));
+        std::string zipBytes(static_cast<const char*>(zbuf), zsz);
+        mz_free(zbuf);
+        mz_zip_writer_end(&z);
+
+        FnHttp http([&](const HttpRequest& req) -> HttpResponse {
+            if (req.url.find("SCRIB504.prop") != std::string::npos)
+                return jsonResp(200, "<properties version=\"1\"><mtime>1700000060000</mtime><hash>" + realMd5 +
+                                         "</hash></properties>");
+            if (req.url.find("SCRIB504.zip") != std::string::npos) {
+                if (!req.outFile.empty()) {
+                    std::ofstream out(req.outFile, std::ios::binary);
+                    out.write(zipBytes.data(), static_cast<std::streamsize>(zipBytes.size()));
+                }
+                return FakeHttp::status(200);
+            }
+            return FakeHttp::status(404);
+        });
+        WebDav dav(http, "https://dav.example.org/dav", "u", "p");
+        AttachmentRecord legacyAtt;
+        legacyAtt.key = "SCRIB504";
+        legacyAtt.parentKey = "PAPER504";
+        legacyAtt.filename = "Scribbles.pdf";
+        legacyAtt.contentType = "application/pdf";
+        legacyAtt.linkMode = "imported_file";
+        legacyAtt.md5 = "";  // empty md5 from pre-0.18.13 WebDAV!
+        UserError err;
+        REQUIRE(dav.download(legacyAtt, (tmp.path / "files").string(), &err));
+        const fs::path recovered = tmp.path / "files" / "SCRIB504" / "Scribbles.pdf";
+        REQUIRE(fs::exists(recovered));
+        std::ifstream rin(recovered, std::ios::binary);
+        std::string recBytes((std::istreambuf_iterator<char>(rin)), std::istreambuf_iterator<char>());
+        const auto recDoc = decodeScribblePdf(recBytes);
+        REQUIRE(recDoc.has_value());
+        CHECK(recDoc->pages.size() == 3);
+
+        // 2. SyncEngine::pull receiving incoming.md5 == "" preserves our local Scribbles.pdf and scribble_docs.
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        makePaper(lib, "PAPER504", "ATT00504");
+        lib.saveScribbleDoc("PAPER504", "SCRIB504", kMyLibrary, serializeScribbleDoc(doc), false, 1700000060000LL);
+        lib.markScribbleSynced("PAPER504", "SCRIB504", realMd5, 1700000060000LL, 10, recovered.string());
+
+        FakeHttp pullHttp;
+        ZoteroApi api(pullHttp, 42, "secret");
+        SyncEngine engine(api, lib);
+
+        HttpResponse emptyCol = jsonResp(200, "{}");
+        emptyCol.headers["last-modified-version"] = "11";
+        pullHttp.expect("GET", "https://api.zotero.org/users/42/collections?since=0&format=versions", emptyCol);
+        HttpResponse vers = jsonResp(200, json{{"SCRIB504", 11}}.dump());
+        vers.headers["last-modified-version"] = "11";
+        pullHttp.expect("GET",
+                        "https://api.zotero.org/users/42/items?since=0&format=versions&includeTrashed=1&itemType=-annotation",
+                        vers);
+        HttpResponse items = jsonResp(
+            200, json::array({{{"key", "SCRIB504"},
+                               {"version", 11},
+                               {"data",
+                                {{"key", "SCRIB504"},
+                                 {"version", 11},
+                                 {"itemType", "attachment"},
+                                 {"parentItem", "PAPER504"},
+                                 {"linkMode", "imported_file"},
+                                 {"title", "Scribbles"},
+                                 {"filename", "Scribbles.pdf"},
+                                 {"contentType", "application/pdf"},
+                                 {"md5", ""}}}}})
+                     .dump());
+        items.headers["last-modified-version"] = "11";
+        pullHttp.expect("GET", "https://api.zotero.org/users/42/items?itemKey=SCRIB504&format=json&includeTrashed=1",
+                        items);
+        HttpResponse del = jsonResp(200, R"({"collections":[],"items":[],"settings":[]})");
+        del.headers["last-modified-version"] = "11";
+        pullHttp.expect("GET", "https://api.zotero.org/users/42/deleted?since=0", del);
+        HttpResponse set = jsonResp(200, "{}");
+        set.headers["last-modified-version"] = "11";
+        pullHttp.expect("GET", "https://api.zotero.org/users/42/settings?since=0", set);
+
+        SyncReport rep = engine.pull(nullptr);
+        REQUIRE_FALSE(rep.error.has_value());
+        CHECK(fs::exists(recovered));
+        REQUIRE(lib.scribbleDoc("PAPER504").has_value());
+        const auto afterAtt = lib.scribbleAttachmentFor("PAPER504");
+        REQUIRE(afterAtt.has_value());
+        CHECK(afterAtt->state == AttachmentRecord::State::Local);
+        CHECK(afterAtt->md5 == realMd5);
+    }
+
+    SUBCASE("empty-md5 attachment confirmed NotOnServer (404) allows opening a fresh scratchpad") {
+        Db db = Db::open(":memory:");
+        Library lib(db);
+        ItemRow row = makePaper(lib, "PAPER505", "ATT00505");
+
+        AttachmentRecord scr;
+        scr.key = "SCRIB505";
+        scr.parentKey = "PAPER505";
+        scr.filename = "Scribbles.pdf";
+        scr.contentType = "application/pdf";
+        scr.linkMode = "imported_file";
+        scr.md5 = "";
+        scr.state = AttachmentRecord::State::Remote;
+        lib.upsertAttachment(scr);
+        lib.setObjectVersion("SCRIB505", 5);
+
+        FakeNav nav(lib);
+        auto reader = makeReader(row);
+        reader->onShow(nav);
+        for (int i = 0; i < 40 && !reader->ready(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            reader->onTick(nav);
+        }
+        REQUIRE(reader->ready());
+
+        CHECK_FALSE(reader->openScribble(nav));
+        SyncEvent notFound;
+        notFound.kind = SyncEvent::Kind::DownloadFinished;
+        notFound.itemKey = "PAPER505";
+        notFound.attachmentKey = "SCRIB505";
+        notFound.error = UserError{ErrorKind::NotOnServer, "Not on server", "HTTP 404"};
+        reader->onSyncEvent(notFound, nav);
+        CHECK(reader->scribbleOpen());
+        CHECK(reader->scribbleDrawer()->pageCount() == 1);
+    }
+}

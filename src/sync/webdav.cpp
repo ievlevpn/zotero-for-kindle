@@ -198,10 +198,13 @@ bool WebDav::download(const AttachmentRecord& a, const std::string& destDir, Use
                false;
 
     const std::string md5 = md5OfFile(staged.string());
-    if (md5.empty() || md5 != a.md5)
+    // Legacy pre-0.18.13 WebDAV Scribbles.pdf uploads left a.md5 empty on api.zotero.org; fall
+    // back to <key>.prop's <hash> so those files still verify and recover cleanly.
+    const std::string expectedMd5 = !a.md5.empty() ? a.md5 : info->hash;
+    if (md5.empty() || expectedMd5.empty() || md5 != expectedMd5)
         return setError(err, fileError(ErrorKind::Checksum,
                                        name + " doesn't match Zotero's copy (checksum). Sync it again from your computer.",
-                                       "md5 " + md5 + " != " + a.md5)),
+                                       "md5 " + md5 + " != " + expectedMd5)),
                false;
 
     const int64_t mtimeMs = info->mtime ? info->mtime : a.mtime;
