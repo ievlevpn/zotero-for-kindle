@@ -592,13 +592,28 @@ public:
     }
 
 private:
-    // The text a key produces: XLookupString applies the keyboard's shift state; the Kindle's
-    // keyboard sends ready-made keysyms (S3), so the unshifted keysym is the fallback.
+    // The text a key produces: XLookupString applies the keyboard's shift state for standard
+    // keycodes; Amazon's libkb.so (x11_send_key) binds non-keymap Unicode characters (including
+    // Russian) onto rotating spare keycodes 220..254 with keysyms_per_keycode=1 and raw Unicode
+    // code points, so read column 0 directly there (avoiding XConvertCase mangling) and fall back
+    // to a live XGetKeyboardMapping query if Xlib's cached map is ever stale.
     static unsigned long keysymOf(XKeyEvent& key) {
         KeySym sym = 0;
-        char buf[8];
-        XLookupString(&key, buf, sizeof buf, &sym, nullptr);
-        return sym ? sym : XLookupKeysym(&key, 0);
+        if (key.keycode >= 220) {
+            sym = XLookupKeysym(&key, 0);
+        } else {
+            char buf[8];
+            XLookupString(&key, buf, sizeof buf, &sym, nullptr);
+            if (!sym) sym = XLookupKeysym(&key, 0);
+        }
+        if (!sym && key.display) {
+            int perCode = 0;
+            if (KeySym* syms = XGetKeyboardMapping(key.display, static_cast<KeyCode>(key.keycode), 1, &perCode)) {
+                if (perCode > 0) sym = syms[0];
+                XFree(syms);
+            }
+        }
+        return sym;
     }
 
     // To the front: the window manager (lab126 awesome) makes a newly mapped application window the

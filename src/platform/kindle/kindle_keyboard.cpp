@@ -35,7 +35,6 @@ using LipcCloseFn = void (*)(LipcHandle);
 using LipcRegisterStringPropFn = LipcCode (*)(LipcHandle, const char*, LipcPropCallback, LipcPropCallback, void*);
 using LipcUnregisterPropFn = LipcCode (*)(LipcHandle, const char*, void**);
 using LipcGetErrorStringFn = const char* (*)(LipcCode);
-using GMainContextIterationFn = int (*)(void*, int);
 
 class KindleHwrReceiver final : public HwrReceiver {
 public:
@@ -43,11 +42,11 @@ public:
 
     bool start(Sink onProperty) override {
         stop();
-        // Native LIPC IME/HWR mode (:abc:1) suppresses standard X11 KeyPress events on Scribe;
-        // keep plain X11 keyboard (:abc:0) as the reliable default unless ZK_HWR=1 is explicitly set.
-        const char* on = std::getenv("ZK_HWR");
-        if (!on || std::strcmp(on, "1") != 0) return false;
-        // Only touch liblipc on Kindles that ship Amazon's on-device HWR stack (newer Scribes).
+        if (const char* off = std::getenv("ZK_NO_HWR"); off && *off && std::strcmp(off, "0") != 0) {
+            log(LogLevel::Info, "keyboard: HWR disabled by ZK_NO_HWR");
+            return false;
+        }
+        // Only touch liblipc on Kindles that ship Amazon's on-device HWR stack (Scribes).
         if (::access(kHwrdPath, X_OK) != 0 || ::access(kHwrLibPath, R_OK) != 0) return false;
 
         dl_ = ::dlopen("liblipc.so", RTLD_LAZY);
@@ -63,7 +62,6 @@ public:
         lipcRegisterString_ = reinterpret_cast<LipcRegisterStringPropFn>(::dlsym(dl_, "LipcRegisterStringProperty"));
         lipcUnregister_ = reinterpret_cast<LipcUnregisterPropFn>(::dlsym(dl_, "LipcUnregisterProperty"));
         lipcErrorString_ = reinterpret_cast<LipcGetErrorStringFn>(::dlsym(dl_, "LipcGetErrorString"));
-        gMainIter_ = reinterpret_cast<GMainContextIterationFn>(::dlsym(RTLD_DEFAULT, "g_main_context_iteration"));
         if (!lipcOpen_ || !lipcClose_ || !lipcRegisterString_) {
             log(LogLevel::Warn, "keyboard: liblipc.so missing required symbols; falling back to plain keyboard");
             cleanup();
@@ -93,12 +91,6 @@ public:
 
         log(LogLevel::Info, "keyboard: HWR enabled (%s registered via liblipc)", kServiceName);
         return true;
-    }
-
-    void poll() override {
-        if (!gMainIter_ || !lipc_) return;
-        for (int i = 0; i < 16 && gMainIter_(nullptr, 0); ++i) {
-        }
     }
 
     void stop() override { cleanup(); }
@@ -132,7 +124,6 @@ private:
         lipcRegisterString_ = nullptr;
         lipcUnregister_ = nullptr;
         lipcErrorString_ = nullptr;
-        gMainIter_ = nullptr;
         sink_ = nullptr;
     }
 
@@ -143,7 +134,6 @@ private:
     LipcRegisterStringPropFn lipcRegisterString_ = nullptr;
     LipcUnregisterPropFn lipcUnregister_ = nullptr;
     LipcGetErrorStringFn lipcErrorString_ = nullptr;
-    GMainContextIterationFn gMainIter_ = nullptr;
     std::vector<const char*> registered_;
     Sink sink_;
     std::atomic<bool> alive_{false};

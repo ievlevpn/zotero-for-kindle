@@ -22,6 +22,20 @@ TEST_CASE("keysym: latin, unicode, cyrillic and control keys") {
     CHECK(keyFromKeysym(0xff1b)->code == KeyEvent::Code::Escape);
     CHECK_FALSE(keyFromKeysym(0xffe1));  // Shift_L
     CHECK_FALSE(keyFromKeysym(0xfe03));  // ISO_Level3_Shift
+    CHECK_FALSE(keyFromKeysym(0xd800));  // UTF-16 surrogate
+    CHECK_FALSE(keyFromKeysym(0xe001));  // Kindle libkb private transform PUA
+}
+
+TEST_CASE("keysym: raw Unicode code points from Kindle libkb.so (Russian, Greek, symbols, CJK)") {
+    CHECK(keyFromKeysym(0x0430)->text == "а");
+    CHECK(keyFromKeysym(0x0410)->text == "А");
+    CHECK(keyFromKeysym(0x044f)->text == "я");
+    CHECK(keyFromKeysym(0x0451)->text == "ё");
+    CHECK(keyFromKeysym(0x0401)->text == "Ё");
+    CHECK(keyFromKeysym(0x0142)->text == "ł");
+    CHECK(keyFromKeysym(0x03b1)->text == "α");
+    CHECK(keyFromKeysym(0x20ac)->text == "€");
+    CHECK(keyFromKeysym(0x4e2d)->text == "中");
 }
 
 TEST_CASE("keyboard: lipc bounds become window coordinates") {

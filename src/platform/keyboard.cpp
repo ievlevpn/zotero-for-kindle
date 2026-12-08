@@ -87,7 +87,6 @@ public:
     bool handwritingActive() const override { return shown_ && shownHwr_; }
 
     void pollEvents(std::vector<KeyEvent>& out) override {
-        if (hwr_ && hwrReady_ && shown_ && shownHwr_) hwr_->poll();
         std::lock_guard<std::mutex> lock(mu_);
         if (queue_.empty()) return;
         out.insert(out.end(), std::make_move_iterator(queue_.begin()), std::make_move_iterator(queue_.end()));

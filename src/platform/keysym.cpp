@@ -55,6 +55,14 @@ std::optional<KeyEvent> keyFromKeysym(unsigned long k) {
         char32_t c = static_cast<char32_t>(k & 0x00ffffff);
         if (c >= 0x20 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff)) return text(c);
     }
+    // Kindle's on-screen keyboard (libkb.so x11_send_key) passes raw Unicode code points from
+    // g_utf8_get_char() directly as X11 KeySyms without the 0x01000000 prefix (e.g. Cyrillic 'а'
+    // arrives as 0x0430, 'А' as 0x0410, 'ё' as 0x0451, '€' as 0x20ac). Legacy X11 Cyrillic
+    // (0x06a1..0x06ff), UTF-16 surrogates (0xd800..0xdfff), libkb's private transform PUA codes
+    // (0xe000..0xe0ff), XKB/ISO modifiers & dead keys (0xfe00..0xfeff), and X11 special/modifier
+    // keysyms (0xff00..0xffff) are excluded.
+    if ((k >= 0x0100 && k <= 0x06a0) || (k >= 0x0700 && k <= 0xd7ff) || (k >= 0xe100 && k <= 0xfdff))
+        return text(static_cast<char32_t>(k));
     return std::nullopt;
 }
 
