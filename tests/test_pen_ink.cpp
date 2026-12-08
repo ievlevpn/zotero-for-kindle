@@ -1288,16 +1288,18 @@ TEST_CASE("pen & highlight footer popover: mode toggles stay open, colour dots a
         CHECK(rig.reader->paletteBounds() == ReaderScreen::paletteRect());
 
         // Mode & width toggles apply immediately and keep the popover open.
-        rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(1).center()), rig.nav);
-        CHECK(rig.reader->penButtonHighlights());
-        CHECK(rig.reader->penButtonMode() == ReaderScreen::PenButtonMode::Highlight);
-        CHECK(rig.reader->paletteOpen());
+        // PDF order: 0 Write, 1 Tap, 2 Highlight, 3 Underline.
         rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(2).center()), rig.nav);
-        CHECK(rig.reader->penButtonMode() == ReaderScreen::PenButtonMode::Underline);
+        CHECK(rig.reader->penButtonHighlights());
+        CHECK(rig.reader->penButtonAction() == ReaderScreen::PenAction::Highlight);
+        CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(3).center()), rig.nav);
+        CHECK(rig.reader->penButtonAction() == ReaderScreen::PenAction::Underline);
         CHECK(rig.nav.device().get("penButton").value_or("") == "underline");
         CHECK(rig.reader->paletteOpen());
         rig.reader->onGesture(tapAt(rig.reader->palettePenModeRect(1).center()), rig.nav);
         CHECK_FALSE(rig.reader->penWrites());
+        CHECK(rig.reader->penAction() == ReaderScreen::PenAction::Tap);
         CHECK(rig.reader->paletteOpen());
         rig.reader->onGesture(tapAt(rig.reader->palettePenWidthRect(2).center()), rig.nav);
         CHECK(rig.reader->penWidth() == 2);
@@ -1336,31 +1338,106 @@ TEST_CASE("pen & highlight footer popover: mode toggles stay open, colour dots a
         rig.reader->onPen(pen(PenEvent::Type::Leave, {600, 600}), rig.nav);
         REQUIRE(rig.reader->penControls());
 
-        // EPUB footer popover is compact (Highlight section only: no Pen rows).
+        // EPUB footer popover is compact (Pen/Side-button actions + Highlight colour; no Ink width/dots).
+        // EPUB action slots: 0 Tap, 1 Highlight, 2 Underline.
         rig.reader->onGesture(tapAt(rig.reader->colourChipRect().center()), rig.nav);
         REQUIRE(rig.reader->paletteOpen());
         CHECK(rig.reader->paletteBounds().h < ReaderScreen::paletteRect().h);
-        CHECK(rig.reader->palettePenModeRect(0).empty());
+        CHECK_FALSE(rig.reader->palettePenModeRect(0).empty());
+        CHECK(rig.reader->palettePenModeRect(3).empty());
         CHECK(rig.reader->palettePenWidthRect(0).empty());
         CHECK(rig.reader->paletteDotRect(1, 0).empty());
 
         rig.reader->onGesture(tapAt(rig.reader->paletteSideButtonRect(1).center()), rig.nav);
         CHECK(rig.reader->penButtonHighlights());
         CHECK(rig.reader->paletteOpen());
+        rig.reader->onGesture(tapAt(rig.reader->palettePenModeRect(2).center()), rig.nav);
+        CHECK(rig.reader->penAction() == ReaderScreen::PenAction::Underline);
+        CHECK(rig.reader->paletteOpen());
         rig.reader->onGesture(tapAt(rig.reader->paletteDotRect(0, 1).center()), rig.nav);
         CHECK(rig.reader->highlightColour() == "#ff6666");
         CHECK_FALSE(rig.reader->paletteOpen());
 
-        // Top-bar Pen icon also works on EPUB and opens the Highlight-only docked panel.
+        // Top-bar Pen icon also works on EPUB and exposes Pen + Side button (3 actions each) + Highlight colour.
         rig.reader->onGesture(tapAt({618, 700}), rig.nav);
         REQUIRE(rig.reader->menus());
         REQUIRE(rig.reader->menus()->showsPenOptions());
         rig.reader->onGesture(tapAt(ReaderMenus::penIconRect().center()), rig.nav);
         REQUIRE(rig.reader->menus()->penOpen());
-        CHECK(rig.reader->menus()->penRect(0).empty());
+        CHECK_FALSE(rig.reader->menus()->penRect(0).empty());
+        CHECK(rig.reader->menus()->penRect(3).empty());
         rig.reader->onGesture(tapAt(rig.reader->menus()->penButtonRect(0).center()), rig.nav);
         CHECK_FALSE(rig.reader->penButtonHighlights());
         Canvas c(metrics().width, metrics().height);
         rig.reader->draw(c);
     }
+}
+
+TEST_CASE("symmetric pen actions: Pen=Underline + Side button=Highlight, immediate finger turn, stationary pen tap edits") {
+    InkRig rig(DocType::Pdf);
+    rig.reader->onPen(pen(PenEvent::Type::Near, {600, 600}), rig.nav);
+    rig.reader->onPen(pen(PenEvent::Type::Leave, {600, 600}), rig.nav);
+
+    // Assign Pen = Underline, Side button = Highlight.
+    rig.reader->setPenAction(ReaderScreen::PenAction::Underline, rig.nav);
+    rig.reader->setPenButtonAction(ReaderScreen::PenAction::Highlight, rig.nav);
+    CHECK(rig.nav.device().get("penMode").value_or("") == "underline");
+    CHECK(rig.nav.device().get("penButton").value_or("") == "highlight");
+    CHECK_FALSE(static_cast<const Screen*>(rig.reader.get())->wantsSystemInk());
+
+    // 1. Plain pen drag over text saves an underline directly (no side button needed).
+    REQUIRE(rig.reader->onPen(pen(PenEvent::Type::Down, {130, 210}), rig.nav));
+    rig.reader->onPen(pen(PenEvent::Type::Move, {500, 240}), rig.nav);
+    rig.reader->onPen(pen(PenEvent::Type::Up, {500, 240}), rig.nav);
+    REQUIRE(rig.settle([&] {
+        for (auto& a : rig.lib.annotationsFor(rig.row.attachmentKey))
+            if (a.type == "underline" && a.createdHere) return true;
+        return false;
+    }));
+
+    // 2. Side-button drag over text saves a highlight directly.
+    PenEvent down = pen(PenEvent::Type::Down, {130, 210});
+    down.button = true;
+    REQUIRE(rig.reader->onPen(down, rig.nav));
+    PenEvent move = pen(PenEvent::Type::Move, {500, 240});
+    move.button = true;
+    rig.reader->onPen(move, rig.nav);
+    PenEvent up = pen(PenEvent::Type::Up, {500, 240});
+    up.button = true;
+    rig.reader->onPen(up, rig.nav);
+    REQUIRE(rig.settle([&] {
+        for (auto& a : rig.lib.annotationsFor(rig.row.attachmentKey))
+            if (a.type == "highlight" && a.createdHere) return true;
+        return false;
+    }));
+
+    // 3. Stationary pen tap on an existing annotation in Underline mode opens its editor instead of duplicating.
+    REQUIRE(rig.settle([&] { return !rig.reader->highlights().empty(); }));
+    const Point onAnn = rig.reader->highlights().front().rect.center();
+    REQUIRE(rig.reader->onPen(pen(PenEvent::Type::Down, onAnn), rig.nav));
+    rig.reader->onPen(pen(PenEvent::Type::Up, onAnn), rig.nav);
+    REQUIRE(rig.reader->annotationEditor() != nullptr);
+    rig.reader->onGesture(tapAt({10, 10}), rig.nav);  // close editor
+    CHECK(rig.reader->annotationEditor() == nullptr);
+
+    // 4. Finger tap on right edge turns the page immediately (no palm-wait delay when Pen != Write).
+    Gesture rightTap = tapAt({1100, 700});
+    rightTap.finger = 1;
+    rig.reader->onGesture(rightTap, rig.nav);
+    REQUIRE(rig.settle([&] { return rig.reader->page() == 1 && !rig.reader->turning(); }));
+
+    // 5. Side button = Write writes PDF ink strokes when held.
+    rig.reader->setPenAction(ReaderScreen::PenAction::Tap, rig.nav);
+    rig.reader->setPenButtonAction(ReaderScreen::PenAction::Write, rig.nav);
+    CHECK(rig.nav.device().get("penButton").value_or("") == "write");
+    PenEvent wDown = pen(PenEvent::Type::Down, {400, 600});
+    wDown.button = true;
+    CHECK(rig.reader->onPen(wDown, rig.nav));
+    PenEvent wMove = pen(PenEvent::Type::Move, {520, 620});
+    wMove.button = true;
+    rig.reader->onPen(wMove, rig.nav);
+    PenEvent wUp = pen(PenEvent::Type::Up, {520, 620});
+    wUp.button = true;
+    rig.reader->onPen(wUp, rig.nav);
+    CHECK(rig.reader->pendingInkStrokes() == 1);
 }

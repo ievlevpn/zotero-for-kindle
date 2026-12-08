@@ -620,23 +620,26 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
     CHECK_FALSE(reader->menus()->displayOpen());
     const Rect penBounds = reader->menus()->penPanelBounds();
     CHECK(penBounds.y >= ReaderMenus::topBarRect().h);
+    CHECK(reader->menus()->penRect(0).y + reader->menus()->penRect(0).h <=
+          reader->menus()->penButtonRect(0).y);
     CHECK(reader->menus()->penButtonRect(0).y + reader->menus()->penButtonRect(0).h <=
           reader->menus()->penHighlightDot(0).y);
     CHECK(reader->menus()->penHighlightDot(0).y + reader->menus()->penHighlightDot(0).h <=
-          reader->menus()->penRect(0).y);
-    CHECK(reader->menus()->penRect(0).y + reader->menus()->penRect(0).h <=
           reader->menus()->penWidthRect(0).y);
     CHECK(reader->menus()->penWidthRect(0).y + reader->menus()->penWidthRect(0).h <=
           reader->menus()->penInkDot(0).y);
 
     // Every control in Pen & Highlight works and keeps the panel open.
-    reader->onGesture(tapAt(reader->menus()->penButtonRect(1).center()), nav);
+    // PDF order: 0 Write, 1 Tap, 2 Highlight, 3 Underline.
+    reader->onGesture(tapAt(reader->menus()->penButtonRect(2).center()), nav);
     CHECK(reader->penButtonHighlights());
     CHECK(reader->menus()->penOpen());
     reader->onGesture(tapAt(reader->menus()->penHighlightDot(1).center()), nav);
     CHECK(reader->highlightColour() == "#ff6666");
     reader->onGesture(tapAt(reader->menus()->penRect(1).center()), nav);
     CHECK_FALSE(reader->penWrites());
+    reader->onGesture(tapAt(reader->menus()->penRect(3).center()), nav);
+    CHECK(reader->penAction() == ReaderScreen::PenAction::Underline);
     reader->onGesture(tapAt(reader->menus()->penWidthRect(2).center()), nav);
     CHECK(reader->penWidth() == 2);
     reader->onGesture(tapAt(reader->menus()->penInkDot(4).center()), nav);
@@ -655,10 +658,9 @@ TEST_CASE("reader menus: PDF Display offers Contrast and scales menu chrome with
 TEST_CASE("reader bottom bar: tapping page counter (footer or menus panel) opens Go to page and jumps") {
     Rig rig;  // 100-page EPUB on PW5
 
-    // 1. Quiet reading footer: tapping pageCounterRect() opens GoToPageScreen.
+    // 1. Quiet reading footer (no pen/scratch): page counter at far right; tapping opens GoToPageScreen.
     const Rect pcr = rig.reader->pageCounterRect();
     CHECK(pcr.x >= ReaderScreen::backRect().x + ReaderScreen::backRect().w);
-    CHECK(rig.reader->colourChipRect().x + rig.reader->colourChipRect().w <= pcr.x);
     rig.reader->onGesture(tapAt(pcr.center()), rig.nav);
     REQUIRE(rig.nav.pushed.size() == 1);
     auto* go1 = dynamic_cast<GoToPageScreen*>(rig.nav.pushed.back().get());
@@ -685,7 +687,8 @@ TEST_CASE("reader bottom bar: tapping page counter (footer or menus panel) opens
     CHECK_FALSE(rig.reader->menusOpen());
     CHECK(rig.waitPage(69));
 
-    // 3. PDF on Scribe (with Scratch + colour chips): pageCounterRect sits cleanly between chip and Scratch.
+    // 3. PDF on Scribe (with Scratch + colour chips): page counter is centered, cleanly left of the
+    // grouped writing tools (colour dots directly next to Scratch).
     ScopedMetrics sm(kScribe);
     Db db = Db::open(":memory:");
     Library lib(db);
@@ -726,8 +729,9 @@ TEST_CASE("reader bottom bar: tapping page counter (footer or menus panel) opens
     REQUIRE(pdf->penControls());
     REQUIRE(pdf->scribbleControls());
     const Rect pdfPcr = pdf->pageCounterRect();
-    CHECK(pdf->colourChipRect().x + pdf->colourChipRect().w <= pdfPcr.x);
-    CHECK(pdfPcr.x + pdfPcr.w <= pdf->scratchRect().x);
+    CHECK(pdfPcr.x + pdfPcr.w <= pdf->colourChipRect().x);
+    CHECK(pdf->colourChipRect().x + pdf->colourChipRect().w <= pdf->scratchRect().x);
+    CHECK(std::abs(pdfPcr.center().x - kScribe.width / 2) <= 2);
 
     // Palm-guarded finger tap holds for kPalmTurnWaitMs, then opens GoToPageScreen.
     Gesture fingerTap = tapAt(pdfPcr.center());

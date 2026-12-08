@@ -79,11 +79,11 @@ public:
     // Pen & Highlight panel (separate from Display; opened via top-bar pen icon).
     bool penOpen() const { return penOpen_; }
     Rect penPanelBounds() const;
-    Rect penButtonRect(int i) const;   // Highlight: Side button 0 Select, 1 Highlight, 2 Underline
-    Rect penHighlightDot(int i) const; // Highlight: 8 Zotero colours
-    Rect penRect(int i) const;         // PDF Pen: 0 Write, 1 Tap
-    Rect penWidthRect(int i) const;    // PDF Pen: 0 Thin, 1 Medium, 2 Thick
-    Rect penInkDot(int i) const;       // PDF Pen: 0 Black, 1..8 Zotero colours
+    Rect penRect(int i) const;         // Pen action: PDF 0..3 (Write/Tap/Highlight/Underline), EPUB 0..2 (Tap/Highlight/Underline)
+    Rect penButtonRect(int i) const;   // Side button: PDF 0..3 (Write/Tap/Highlight/Underline), EPUB 0..2 (Tap/Highlight/Underline)
+    Rect penHighlightDot(int i) const; // Highlight & Underline: 8 Zotero colours
+    Rect penWidthRect(int i) const;    // PDF Ink: 0 Thin, 1 Medium, 2 Thick
+    Rect penInkDot(int i) const;       // PDF Ink: 0 Black, 1..8 Zotero colours
 
     bool displayOpen() const { return displayOpen_; }
     bool showsTextOptions() const;

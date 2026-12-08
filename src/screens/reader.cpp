@@ -592,12 +592,16 @@ void ReaderScreen::onShow(Nav& nav) {
     layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_, hideFooterSetting_);
     if (type_ == DocType::Pdf) layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
-    penWrites_ = nav.device().get(kPenModeKey).value_or("") != "tap";
     {
-        const std::string btn = nav.device().get(kPenButtonKey).value_or("");
-        penButtonMode_ = btn == "highlight"   ? PenButtonMode::Highlight
-                         : btn == "underline" ? PenButtonMode::Underline
-                                              : PenButtonMode::Select;
+        auto parseAction = [](const std::string& s, PenAction def) {
+            if (s == "write") return PenAction::Write;
+            if (s == "tap" || s == "select") return PenAction::Tap;
+            if (s == "highlight") return PenAction::Highlight;
+            if (s == "underline") return PenAction::Underline;
+            return def;
+        };
+        penAction_ = parseAction(nav.device().get(kPenModeKey).value_or(""), PenAction::Write);
+        penButtonAction_ = parseAction(nav.device().get(kPenButtonKey).value_or(""), PenAction::Tap);
     }
     if (const std::string c = nav.device().get(kInkColourKey).value_or(""); !c.empty()) inkColour_ = c;
     penOnKindle_ = nav.device().get(kPenOnKindleKey).value_or("") == "1";
@@ -1421,19 +1425,20 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         const Rect bounds = paletteBounds();
         if (g.type == GestureType::Tap && bounds.contains(g.pos)) {
             const bool isPdf = type_ == DocType::Pdf;
-            for (int i = 0; i < 3; ++i)
+            const int nAct = penActionCount(isPdf);
+            for (int i = 0; i < nAct; ++i)
+                if (palettePenModeRect(i).contains(g.pos)) {
+                    setPenAction(penActionAt(isPdf, i), nav);
+                    nav.damage(bounds, Waveform::Ui);
+                    return;
+                }
+            for (int i = 0; i < nAct; ++i)
                 if (paletteSideButtonRect(i).contains(g.pos)) {
-                    setPenButtonMode(static_cast<PenButtonMode>(i), nav);
+                    setPenButtonAction(penActionAt(isPdf, i), nav);
                     nav.damage(bounds, Waveform::Ui);
                     return;
                 }
             if (isPdf) {
-                for (int i = 0; i < 2; ++i)
-                    if (palettePenModeRect(i).contains(g.pos)) {
-                        setPenWrites(i == 0, nav);
-                        nav.damage(bounds, Waveform::Ui);
-                        return;
-                    }
                 for (int i = 0; i < 3; ++i)
                     if (palettePenWidthRect(i).contains(g.pos)) {
                         setPenWidth(i, nav);
@@ -1493,9 +1498,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     const bool guarded = palmGuarded(g);
     const bool justWrote = guarded && lastPenMs_ >= 0 && nav.nowMs() - lastPenMs_ < kAfterPenMs;
     if (g.type == GestureType::Tap && !editor_ && !note_ && !selecting_ && !selection_ && ready()) {
-        const int backLimitX = penControls()       ? (undoShown_ ? undoRect().x : colourChipRect().x)
-                               : scribbleControls() ? scratchRect().x - 200
-                                                    : W();
+        const int backLimitX = (penControls() || scribbleControls()) ? pageCounterRect().x - 10 : W() - kMargin - 260;
         const bool onBack = footerVisible() ? (backLabel() && backRect().contains(g.pos) && g.pos.x < backLimitX)
                                             : (backPillShown() && backPillHitRect().contains(g.pos));
         const bool onBookmark = !preview_ && bookmarkRect().contains(g.pos) && !(question_ && positionBannerRect().contains(g.pos));
@@ -1745,17 +1748,23 @@ bool ReaderScreen::scribbleControls() const {
            (penOnKindle_ || scribblePageCount_ > 0 || metrics().width >= 1800);
 }
 Rect ReaderScreen::scratchRect() const { return {W() - kMargin - 176, H() - kFooterH, 176, kFooterH}; }
-Rect ReaderScreen::pageCounterRect() const {
-    if (scribbleControls()) return {scratchRect().x - 20 - 180, H() - kFooterH, 180, kFooterH};
-    const int w = type_ == DocType::Pdf ? 260 : 120;
-    return {W() - kMargin - w, H() - kFooterH, w, kFooterH};
-}
 Rect ReaderScreen::colourChipRect() const {
-    const int pageLeft = pageCounterRect().x;
     const int w = type_ == DocType::Pdf ? 90 : 50;
-    return {pageLeft - w - 10, H() - kFooterH, w, kFooterH};
+    const int right = scribbleControls() ? scratchRect().x - 16 : W() - kMargin;
+    return {right - w, H() - kFooterH, w, kFooterH};
 }
 Rect ReaderScreen::undoRect() const { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
+Rect ReaderScreen::pageCounterRect() const {
+    const bool hasTools = penControls() || scribbleControls();
+    if (!hasTools) {
+        const int w = type_ == DocType::Pdf ? 260 : 120;
+        return {W() - kMargin - w, H() - kFooterH, w, kFooterH};
+    }
+    const int w = type_ == DocType::Pdf ? 200 : 120;
+    const int toolsLeft = penControls() ? (undoShown_ ? undoRect().x : colourChipRect().x) : scratchRect().x;
+    const int x = std::min((W() - w) / 2, toolsLeft - 24 - w);
+    return {std::max(kMargin, x), H() - kFooterH, w, kFooterH};
+}
 int ReaderScreen::maxScribblePanY() const {
     if (!scribble_ || !image_) return 0;
     const int contentH = std::min(activePageArea().h, image_->height);
@@ -1785,12 +1794,12 @@ struct FooterPenLayout {
     int dotRowH = 104;
     int dotR = 25;
     int kickerH = 26;
-    int hlKickerY = 0;
-    int sideBtnY = 0;
-    int hlDotsY = 0;
-    int divY = 0;
-    int penKickerY = 0;
+    int actionsKickerY = 0;
     int penModeY = 0;
+    int sideBtnY = 0;
+    int divY = 0;
+    int styleKickerY = 0;
+    int hlDotsY = 0;
     int penWidthY = 0;
     int inkDotsY = 0;
 };
@@ -1802,20 +1811,20 @@ FooterPenLayout footerPenLayout(bool isPdf) {
     l.labelW = 200;
     const int gap = 10;
     int y = 20;
-    l.hlKickerY = y;
+    l.actionsKickerY = y;
     y += l.kickerH + 6;
-    l.sideBtnY = y;
+    l.penModeY = y;
     y += l.rowH + gap;
+    l.sideBtnY = y;
+    y += l.rowH + 10;
+    l.divY = y;
+    y += 12;
+    l.styleKickerY = y;
+    y += l.kickerH + 6;
     l.hlDotsY = y;
     y += l.dotRowH;
     if (isPdf) {
-        y += 8;
-        l.divY = y;
-        y += 12;
-        l.penKickerY = y;
-        y += l.kickerH + 6;
-        l.penModeY = y;
-        y += l.rowH + gap;
+        y += gap;
         l.penWidthY = y;
         y += l.rowH + gap;
         l.inkDotsY = y;
@@ -1825,12 +1834,12 @@ FooterPenLayout footerPenLayout(bool isPdf) {
     const int x = W() - kMargin - w;
     const int top = H() - kFooterH - 10 - totalH;
     l.bounds = {x, top, w, totalH};
-    l.hlKickerY += top;
-    l.sideBtnY += top;
-    l.hlDotsY += top;
-    l.divY += top;
-    l.penKickerY += top;
+    l.actionsKickerY += top;
     l.penModeY += top;
+    l.sideBtnY += top;
+    l.divY += top;
+    l.styleKickerY += top;
+    l.hlDotsY += top;
     l.penWidthY += top;
     l.inkDotsY += top;
     return l;
@@ -1856,14 +1865,19 @@ Rect ReaderScreen::paletteDotRect(int row, int i) const {
     if (row > 0 && type_ != DocType::Pdf) return {};
     return footerDotAt(footerPenLayout(type_ == DocType::Pdf), row, i);
 }
-Rect ReaderScreen::paletteSideButtonRect(int i) const {
-    const FooterPenLayout l = footerPenLayout(type_ == DocType::Pdf);
-    return footerButtonAt(l, l.sideBtnY, 3, i);
-}
 Rect ReaderScreen::palettePenModeRect(int i) const {
-    if (type_ != DocType::Pdf) return {};
-    const FooterPenLayout l = footerPenLayout(true);
-    return footerButtonAt(l, l.penModeY, 2, i);
+    const bool isPdf = type_ == DocType::Pdf;
+    const int n = penActionCount(isPdf);
+    if (i < 0 || i >= n) return {};
+    const FooterPenLayout l = footerPenLayout(isPdf);
+    return footerButtonAt(l, l.penModeY, n, i);
+}
+Rect ReaderScreen::paletteSideButtonRect(int i) const {
+    const bool isPdf = type_ == DocType::Pdf;
+    const int n = penActionCount(isPdf);
+    if (i < 0 || i >= n) return {};
+    const FooterPenLayout l = footerPenLayout(isPdf);
+    return footerButtonAt(l, l.sideBtnY, n, i);
 }
 Rect ReaderScreen::palettePenWidthRect(int i) const {
     if (type_ != DocType::Pdf) return {};
@@ -1973,7 +1987,8 @@ void ReaderScreen::undoInk(Nav& nav) {
 
 // A finger's touch on a PDF page taking handwriting, on a Kindle with a pen: maybe the palm.
 bool ReaderScreen::palmGuarded(const Gesture& g) const {
-    return type_ == DocType::Pdf && penWrites_ && penOnKindle_ && !readOnly_ && g.finger >= 0 && g.finger != kPenFinger;
+    return type_ == DocType::Pdf && penAction_ == PenAction::Write && penOnKindle_ && !readOnly_ && g.finger >= 0 &&
+           g.finger != kPenFinger;
 }
 
 void ReaderScreen::onKey(const KeyEvent& k, Nav& nav) {
@@ -2499,12 +2514,9 @@ void ReaderScreen::draw(Canvas& canvas) {
     }
     if (!scribble_ && !trimEditing_ && footerVisible()) {
         const Rect f = footerArea();
-        const int pageW = scribbleControls() ? 180 : 260;
-        const int pageX = scribbleControls() ? scratchRect().x - 20 - pageW : W() - kMargin - pageW;
-        const int rightReserve = penControls() ? (undoShown_ ? W() - kMargin - undoRect().x : W() - kMargin - colourChipRect().x)
-                                 : scribbleControls() ? W() - kMargin - pageX
-                                                      : 260;
-        const int leftW = std::max(0, W() - 2 * kMargin - rightReserve);
+        const bool hasTools = penControls() || scribbleControls();
+        const Rect pcr = pageCounterRect();
+        const int leftW = std::max(0, pcr.x - 20 - kMargin);
         if (auto b = backLabel())  // after a jump: the way back, where the chapter line was
             drawText(cr, *b, {kSans, 7, 700}, {kMargin, f.y + 10, leftW, 44}, 1);
         else
@@ -2567,7 +2579,8 @@ void ReaderScreen::draw(Canvas& canvas) {
                 dot(c.x + c.w / 2.0, c.y + c.h / 2.0, 17, colour_);
             }
         }
-        drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {pageX, f.y + 12, pageW, 40}, 1, Align::Right);
+        drawText(cr, footerRight(), {kSans, 6.5, 400, false, kTertiary}, {pcr.x, f.y + 12, pcr.w, 40}, 1,
+                 hasTools ? Align::Center : Align::Right);
     }
     if (bookmarked() && !trimEditing_) {  // a ribbon hanging from the top-right corner
         const double x = W() - 110, w = 54, h = 110;
@@ -2620,23 +2633,33 @@ void ReaderScreen::draw(Canvas& canvas) {
                         {d.x - 4, nameY, d.w + 8, std::max(24, d.y + d.h - nameY)});
         };
 
-        // Highlight section (both PDF and EPUB).
-        drawText(cr, "HIGHLIGHT", kicker, {p.x + pl.padX, pl.hlKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
+        // Pen actions (both PDF and EPUB).
+        const int nAct = penActionCount(isPdf);
+        const PenAction curPen = effectivePenAction(false);
+        const PenAction curBtn = effectivePenAction(true);
+        drawText(cr, "PEN ACTIONS", kicker, {p.x + pl.padX, pl.actionsKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
+        centredText(cr, "Pen", label, {p.x + pl.padX, pl.penModeY, pl.labelW, pl.rowH}, Align::Left);
+        for (int i = 0; i < nAct; ++i) {
+            const PenAction a = penActionAt(isPdf, i);
+            drawButton(cr, palettePenModeRect(i), penActionName(a), curPen == a);
+        }
         centredText(cr, "Side button", label, {p.x + pl.padX, pl.sideBtnY, pl.labelW, pl.rowH}, Align::Left);
-        static const char* kSideBtnNames[] = {"Select", "Highlight", "Underline"};
-        for (int i = 0; i < 3; ++i)
-            drawButton(cr, paletteSideButtonRect(i), kSideBtnNames[i], static_cast<int>(penButtonMode_) == i);
-        centredText(cr, "Colour", label, {p.x + pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
+        for (int i = 0; i < nAct; ++i) {
+            const PenAction a = penActionAt(isPdf, i);
+            drawButton(cr, paletteSideButtonRect(i), penActionName(a), curBtn == a);
+        }
+
+        // Colours & Ink.
+        hRule(cr, pl.divY, p.x + pl.padX, p.x + p.w - pl.padX, 220);
+        drawText(cr, isPdf ? "COLOURS & INK" : "HIGHLIGHT COLOUR", kicker,
+                 {p.x + pl.padX, pl.styleKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
+        centredText(cr, "Highlight", label, {p.x + pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
         for (int i = 0; i < 8; ++i) {
             const auto& c = zoteroColours()[i];
             drawDot(paletteDotRect(0, i), c.hex, c.name, colour_ == c.hex);
         }
 
         if (isPdf) {
-            hRule(cr, pl.divY, p.x + pl.padX, p.x + p.w - pl.padX, 220);
-            drawText(cr, "PEN", kicker, {p.x + pl.padX, pl.penKickerY, p.w - 2 * pl.padX, pl.kickerH}, 1);
-            centredText(cr, "Pen", label, {p.x + pl.padX, pl.penModeY, pl.labelW, pl.rowH}, Align::Left);
-            for (int i = 0; i < 2; ++i) drawButton(cr, palettePenModeRect(i), i ? "Tap" : "Write", penWrites_ == (i == 0));
             static const char* widths[] = {"Thin", "Medium", "Thick"};
             centredText(cr, "Ink width", label, {p.x + pl.padX, pl.penWidthY, pl.labelW, pl.rowH}, Align::Left);
             for (int i = 0; i < 3; ++i) drawButton(cr, palettePenWidthRect(i), widths[i], penWidth_ == i);
@@ -3844,7 +3867,8 @@ bool ReaderScreen::penAllowed() const {
 bool ReaderScreen::wantsSystemInk() const {
     if (scribble_)
         return !menus_ && !scribblePinArmed_ && scribble_->wantsSystemInk() && !eraserNear_ && !buttonHeld_;
-    return type_ == DocType::Pdf && penWrites_ && !readOnly_ && penAllowed() && !eraserNear_ && !buttonHeld_;
+    return type_ == DocType::Pdf && effectivePenAction(buttonHeld_) == PenAction::Write && !readOnly_ && penAllowed() &&
+           !eraserNear_;
 }
 
 void ReaderScreen::setPenWidth(int i, Nav& nav) {
@@ -3853,17 +3877,24 @@ void ReaderScreen::setPenWidth(int i, Nav& nav) {
     nav.setSystemInkWidth(inkWidthPx());
 }
 
-void ReaderScreen::setPenButtonMode(PenButtonMode m, Nav& nav) {
-    penButtonMode_ = m;
-    nav.device().set(kPenButtonKey, m == PenButtonMode::Highlight   ? "highlight"
-                                    : m == PenButtonMode::Underline ? "underline"
-                                                                    : "");
+void ReaderScreen::setPenAction(PenAction a, Nav& nav) {
+    penAction_ = a;
+    const char* v = a == PenAction::Write       ? ""
+                  : a == PenAction::Tap         ? "tap"
+                  : a == PenAction::Highlight   ? "highlight"
+                                                : "underline";
+    nav.device().set(kPenModeKey, v);
+    if (nav.systemInk() != wantsSystemInk()) nav.setSystemInk(wantsSystemInk());
 }
 
-void ReaderScreen::setPenWrites(bool on, Nav& nav) {
-    penWrites_ = on;
-    nav.device().set(kPenModeKey, on ? "" : "tap");
-    if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
+void ReaderScreen::setPenButtonAction(PenAction a, Nav& nav) {
+    penButtonAction_ = a;
+    const char* v = a == PenAction::Write       ? "write"
+                  : a == PenAction::Highlight   ? "highlight"
+                  : a == PenAction::Underline   ? "underline"
+                                                : "";
+    nav.device().set(kPenButtonKey, v);
+    if (nav.systemInk() != wantsSystemInk()) nav.setSystemInk(wantsSystemInk());
 }
 
 bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
@@ -3932,19 +3963,26 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         endArea(p.pos, nav);
         return false;
     }
-    if (penSelecting_) {  // a side-button stroke (Highlight): the selection follows the pen
+    if (penSelecting_) {  // a Highlight/Underline pen stroke: the selection follows the pen
         if (p.type == PenEvent::Type::Move) {
             if (areaDrawing_) moveArea(p.pos, nav);  // no text where it began: an area, as with a finger
             else requestSelection(p.pos);
         }
         if (lift) {
             penSelecting_ = false;
+            const bool stationary = std::abs(p.pos.x - selAnchor_.x) <= kTapSlopPx &&
+                                    std::abs(p.pos.y - selAnchor_.y) <= kTapSlopPx;
+            if (stationary && !areaDrawing_ && annotationNear(selAnchor_)) {
+                closeSelection(nav);
+                if (!openNoteAt(selAnchor_, nav)) editAt(selAnchor_, nav);
+                return true;
+            }
             if (areaDrawing_) {
                 endArea(p.pos, nav);
             } else if (selecting_) {
                 selDragging_ = false;
                 selReleased_ = true;
-                requestSelection(p.pos);  // its answer saves the highlight (selectionDone)
+                requestSelection(p.pos);  // its answer saves the highlight/underline (selectionDone)
             }
         }
         return true;
@@ -3978,23 +4016,13 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         return false;
     }
     if (p.type == PenEvent::Type::Near) return false;
-    // Side button held, set to Highlight or Underline: the stroke selects from where it starts
-    // (no long press) and saves directly in the current colour when the pen lifts.
-    if (p.type == PenEvent::Type::Down && p.button && penButtonMode_ != PenButtonMode::Select && ready() && penAllowed() &&
-        activePageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos)) &&
-        !(zoomResetShown() && zoomResetHitRect().contains(p.pos)) &&
-        !(backPillShown() && backPillHitRect().contains(p.pos)) &&
-        !(undoPillShown() && undoPillHitRect().contains(p.pos))) {
-        startSelection(p.pos, nav);
-        selDragging_ = true;  // nothing is saved before the pen lifts
-        if ((!readOnly_ && !web_) || previewCanSave())
-            selAutoKind_ = penButtonMode_ == PenButtonMode::Underline ? "underline" : "highlight";
-        penSelecting_ = true;
-        return true;
-    }
+    const bool onBanner = (question_ && positionBannerRect().contains(p.pos)) ||
+                          (zoomResetShown() && zoomResetHitRect().contains(p.pos)) ||
+                          (backPillShown() && backPillHitRect().contains(p.pos)) ||
+                          (undoPillShown() && undoPillHitRect().contains(p.pos));
     if (p.type == PenEvent::Type::Down && type_ == DocType::Pdf && activePageArea().contains(p.pos) &&
         !(question_ && positionBannerRect().contains(p.pos))) {
-        // Mark an area on: the pen draws the area (its Cancel is tapped as with a finger). With the
+        // Mark/Zoom area on: the pen draws the area (its Cancel is tapped as with a finger). With the
         // side button held the pen is a finger, which draws one the same way.
         if ((areaArmed_ || zoomArmed_) && !p.button && worker_ && image_ && !menus_ && !areaCancelRect().contains(p.pos)) {
             areaPen_ = true;
@@ -4004,24 +4032,35 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         }
     }
     if (p.type == PenEvent::Type::Down) {
-        // EPUB (Zotero has no ink there), menus, selection, the footer, the reading-position
-        // question's banner, floating pills, the pen set to tap or its side button held: the pen is a finger.
-        const bool onBanner = (question_ && positionBannerRect().contains(p.pos)) ||
-                              (zoomResetShown() && zoomResetHitRect().contains(p.pos)) ||
-                              (backPillShown() && backPillHitRect().contains(p.pos)) ||
-                              (undoPillShown() && undoPillHitRect().contains(p.pos));
-        // A read-only group: no ink, nothing erased; the pen taps (the first time, a toast says why).
-        const bool readOnly = type_ == DocType::Pdf && penWrites_ && !p.button && penAllowed() &&
-                              activePageArea().contains(p.pos) && !onBanner && refuseReadOnly(nav, false);
-        if (type_ != DocType::Pdf || !penWrites_ || p.button || !penAllowed() || !activePageArea().contains(p.pos) ||
-            onBanner || readOnly) {
-            if (nav.systemInk()) wipeFrom_ = p.pos;  // the system may have inked it: repaint on lift
-            return false;
-        }
+        // Eraser end always erases ink on editable PDF pages, regardless of the assigned pen action.
         if (p.eraser) {
+            const bool canErase = type_ == DocType::Pdf && penAllowed() && activePageArea().contains(p.pos) && !onBanner &&
+                                  !refuseReadOnly(nav, false);
+            if (!canErase) {
+                if (nav.systemInk()) wipeFrom_ = p.pos;
+                return false;
+            }
             erasing_ = true;
             eraserPath_ = {p.pos};
             return true;
+        }
+        const PenAction act = effectivePenAction(p.button);
+        if ((act == PenAction::Highlight || act == PenAction::Underline) && ready() && penAllowed() &&
+            activePageArea().contains(p.pos) && !onBanner) {
+            startSelection(p.pos, nav);
+            selDragging_ = true;  // nothing is saved before the pen lifts
+            if ((!readOnly_ && !web_) || previewCanSave())
+                selAutoKind_ = act == PenAction::Underline ? "underline" : "highlight";
+            penSelecting_ = true;
+            return true;
+        }
+        // Write (PDF only); Tap (or Write on EPUB / over UI banners / read-only): the pen acts like a finger.
+        const bool wantWrite = act == PenAction::Write && type_ == DocType::Pdf;
+        const bool readOnly = wantWrite && penAllowed() && activePageArea().contains(p.pos) && !onBanner &&
+                              refuseReadOnly(nav, false);
+        if (!wantWrite || !penAllowed() || !activePageArea().contains(p.pos) || onBanner || readOnly) {
+            if (nav.systemInk()) wipeFrom_ = p.pos;  // the system may have inked it: repaint on lift
+            return false;
         }
         if (inkPage_ != page_) commitInk();
         inkPage_ = page_;

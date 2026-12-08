@@ -281,10 +281,17 @@ void AnnotationBar::draw(cairo_t* cr, bool color) const {
     }
     if (hasColours()) tags_.draw(cr);  // Text: no tag row
     static const char* create[] = {"Highlight", "Underline", "Note", "More…"};
-    static const char* edit[] = {"Comment", "Delete"};
     static const char* text[] = {"Search", "More…"};
     for (int i = 0; i < buttons(); ++i) {
-        const char* label = mode_ == Mode::Create ? create[i] : mode_ == Mode::Edit ? edit[i] : text[i];
+        const char* label = "";
+        if (mode_ == Mode::Create) {
+            label = create[i];
+        } else if (mode_ == Mode::Edit) {
+            const bool hasConv = !convertLabel_.empty();
+            label = i == 0 ? "Comment" : (hasConv && i == 1) ? convertLabel_.c_str() : "Delete";
+        } else {
+            label = text[i];
+        }
         const bool more = mode_ != Mode::Edit && i == buttons() - 1 && more_;
         drawButton(cr, buttonRect(i), more && working_ ? "Working…" : label, false);
     }
@@ -301,11 +308,16 @@ AnnotationBar::Hit AnnotationBar::hit(Point p) const {
     if (const int t = hasColours() ? tags_.hit(p) : -1; t == TagRow::kAdd) return {Action::AddTag, -1};
     else if (t >= 0) return {Action::Tag, t};
     static const Action create[] = {Action::Highlight, Action::Underline, Action::Note, Action::More};
-    static const Action edit[] = {Action::Comment, Action::Delete};
     static const Action text[] = {Action::Search, Action::More};
     for (int i = 0; i < buttons(); ++i)
-        if (buttonRect(i).contains(p))
-            return {mode_ == Mode::Create ? create[i] : mode_ == Mode::Edit ? edit[i] : text[i], -1};
+        if (buttonRect(i).contains(p)) {
+            if (mode_ == Mode::Create) return {create[i], -1};
+            if (mode_ == Mode::Edit) {
+                const bool hasConv = !convertLabel_.empty();
+                return {i == 0 ? Action::Comment : (hasConv && i == 1) ? Action::Convert : Action::Delete, -1};
+            }
+            return {text[i], -1};
+        }
     return {};
 }
 
@@ -315,7 +327,13 @@ AnnotationEditor::AnnotationEditor(AnnotationRecord a, Rect anchor, std::vector<
            readOnly.empty() ? TagRow(std::move(chips), annotation_.tags) : TagRow()),
       store_(std::move(store)),
       self_(std::make_shared<AnnotationEditor*>(this)) {
-    if (!readOnly.empty()) bar_.setView(std::move(readOnly), annotation_.type == "note" ? "" : annotation_.comment);
+    if (!readOnly.empty()) {
+        bar_.setView(std::move(readOnly), annotation_.type == "note" ? "" : annotation_.comment);
+    } else if (annotation_.type == "highlight") {
+        bar_.setConvertLabel("To underline");
+    } else if (annotation_.type == "underline") {
+        bar_.setConvertLabel("To highlight");
+    }
 }
 
 AnnotationEditor::~AnnotationEditor() { *self_ = nullptr; }
@@ -336,11 +354,17 @@ Rect AnnotationEditor::commentSaveRect(Rect box) { return {box.x + box.w - 30 - 
 
 Rect AnnotationEditor::rect() const { return state_ == State::Comment ? commentBox_ : bar_.rect(); }
 
-Rect AnnotationEditor::confirmRect(int i) const { return bar_.buttonRect(i); }
+Rect AnnotationEditor::confirmRect(int i) const {
+    const Rect r = bar_.rect();
+    const int w = (r.w - 2 * kPad - kGap) / 2;
+    const int y = r.y + kPad + (bar_.hasColours() ? kDotRowH + 6 + TagRow::kH + kTagGap : 0);
+    return {r.x + kPad + i * (w + kGap), y, w, kButtonH};
+}
 
 std::string AnnotationEditor::question() const {
     if (annotation_.type == "note") return "Delete this note?";
     if (annotation_.type == "ink") return "Delete this handwriting?";
+    if (annotation_.type == "underline") return "Delete this underline?";
     return annotation_.type == "image" ? "Delete this area?" : "Delete this highlight?";
 }
 
@@ -525,6 +549,25 @@ AnnotationEditor::Result AnnotationEditor::onTap(Point p, Nav& nav) {
         });
     } else if (hit.action == AnnotationBar::Action::Comment) {
         enter(State::Comment, nav);
+    } else if (hit.action == AnnotationBar::Action::Convert) {
+        const std::string nextType = annotation_.type == "underline" ? "highlight" : "underline";
+        if (store_.edit) {
+            annotation_.type = nextType;
+            store_.edit(annotation_);
+            changed_ = true;
+            bar_.setConvertLabel(nextType == "highlight" ? "To underline" : "To highlight");
+            nav.damage(bar_.rect(), Waveform::Ui);
+            return Result::Open;
+        }
+        auto now = nav.library().annotation(annotation_.key);
+        if (!now || now->deletedHere) return Result::Closed;
+        annotation_ = *now;
+        annotation_.type = nextType;
+        if (!nav.library().editAnnotation(annotation_)) return Result::Closed;
+        plugins::annotationEvent(nav.plugins(), nav.library(), "highlightChanged", annotation_.key);
+        changed_ = true;
+        bar_.setConvertLabel(nextType == "highlight" ? "To underline" : "To highlight");
+        nav.damage(bar_.rect(), Waveform::Ui);
     } else if (hit.action == AnnotationBar::Action::Delete) {
         enter(State::Confirm, nav);
     }

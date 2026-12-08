@@ -112,6 +112,8 @@ int pdfRowY(int row) {
 }
 
 // Unified Pen & Highlight panel layout (docked above panelRect()).
+// Top section: PEN ACTIONS (Pen + Side button, both PDF and EPUB).
+// Bottom section: COLOURS & INK (Highlight colour on both; Ink width + Ink colour on PDF).
 struct PenPanelLayout {
     Rect bounds;
     int labelW = 220;
@@ -120,12 +122,12 @@ struct PenPanelLayout {
     int dotRowH = 108;
     int dotR = 25;
     int kickerH = 28;
-    int hlKickerY = 0;
-    int sideBtnY = 0;
-    int hlDotsY = 0;
-    int divY = 0;
-    int penKickerY = 0;
+    int actionsKickerY = 0;
     int penModeY = 0;
+    int sideBtnY = 0;
+    int divY = 0;
+    int styleKickerY = 0;
+    int hlDotsY = 0;
     int penWidthY = 0;
     int inkDotsY = 0;
 };
@@ -135,8 +137,8 @@ PenPanelLayout penPanelLayout(bool isPdf) {
     l.padX = kMargin;
     l.labelW = std::min(220, std::max(150, (W() - 2 * l.padX) / 5));
     const int avail = std::max(240, H() - kPanelH - kTopH);
-    const int fullH = isPdf ? 598 : 266;
-    const bool compact = isPdf && fullH > avail;
+    const int fullH = isPdf ? 604 : 350;
+    const bool compact = fullH > avail;
     l.rowH = compact ? std::min(62, std::max(48, (avail - 260) / 3)) : 74;
     l.dotRowH = compact ? 84 : 108;
     l.dotR = compact ? 20 : 25;
@@ -146,20 +148,20 @@ PenPanelLayout penPanelLayout(bool isPdf) {
     const int botPad = compact ? 10 : 16;
 
     int y = topPad;
-    l.hlKickerY = y;
+    l.actionsKickerY = y;
     y += l.kickerH + (compact ? 4 : 8);
-    l.sideBtnY = y;
+    l.penModeY = y;
     y += l.rowH + gap;
+    l.sideBtnY = y;
+    y += l.rowH + (compact ? 6 : 10);
+    l.divY = y;
+    y += compact ? 8 : 12;
+    l.styleKickerY = y;
+    y += l.kickerH + (compact ? 4 : 8);
     l.hlDotsY = y;
     y += l.dotRowH;
     if (isPdf) {
-        y += compact ? 6 : 10;
-        l.divY = y;
-        y += compact ? 8 : 12;
-        l.penKickerY = y;
-        y += l.kickerH + (compact ? 4 : 8);
-        l.penModeY = y;
-        y += l.rowH + gap;
+        y += gap;
         l.penWidthY = y;
         y += l.rowH + gap;
         l.inkDotsY = y;
@@ -168,12 +170,12 @@ PenPanelLayout penPanelLayout(bool isPdf) {
     const int totalH = y + botPad;
     const int top = H() - kPanelH - totalH;
     l.bounds = {0, top, W(), totalH};
-    l.hlKickerY += top;
-    l.sideBtnY += top;
-    l.hlDotsY += top;
-    l.divY += top;
-    l.penKickerY += top;
+    l.actionsKickerY += top;
     l.penModeY += top;
+    l.sideBtnY += top;
+    l.divY += top;
+    l.styleKickerY += top;
+    l.hlDotsY += top;
     l.penWidthY += top;
     l.inkDotsY += top;
     return l;
@@ -294,9 +296,12 @@ bool ReaderMenus::showsPenOptions() const {
 
 Rect ReaderMenus::penPanelBounds() const { return penPanelLayout(reader_.type() == DocType::Pdf).bounds; }
 Rect ReaderMenus::penButtonRect(int i) const {
-    const PenPanelLayout pl = penPanelLayout(reader_.type() == DocType::Pdf);
+    const bool isPdf = reader_.type() == DocType::Pdf;
+    const int n = ReaderScreen::penActionCount(isPdf);
+    if (i < 0 || i >= n) return {};
+    const PenPanelLayout pl = penPanelLayout(isPdf);
     const int left = pl.padX + pl.labelW + 20;
-    const int w = (W() - pl.padX - left) / 3;
+    const int w = (W() - pl.padX - left) / n;
     return {left + i * w, pl.sideBtnY, w - 12, pl.rowH};
 }
 Rect ReaderMenus::penHighlightDot(int i) const {
@@ -306,10 +311,12 @@ Rect ReaderMenus::penHighlightDot(int i) const {
     return {left + i * cellW, pl.hlDotsY, cellW, pl.dotRowH};
 }
 Rect ReaderMenus::penRect(int i) const {
-    if (reader_.type() != DocType::Pdf) return {};
-    const PenPanelLayout pl = penPanelLayout(true);
+    const bool isPdf = reader_.type() == DocType::Pdf;
+    const int n = ReaderScreen::penActionCount(isPdf);
+    if (i < 0 || i >= n) return {};
+    const PenPanelLayout pl = penPanelLayout(isPdf);
     const int left = pl.padX + pl.labelW + 20;
-    const int w = (W() - pl.padX - left) / 2;
+    const int w = (W() - pl.padX - left) / n;
     return {left + i * w, pl.penModeY, w - 12, pl.rowH};
 }
 Rect ReaderMenus::penWidthRect(int i) const {
@@ -650,9 +657,9 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
 }
 
 bool ReaderMenus::onPenTap(Point p, Nav& nav) {
-    std::optional<int> setPenBtn;
+    std::optional<ReaderScreen::PenAction> setPenAct;
+    std::optional<ReaderScreen::PenAction> setPenBtn;
     std::optional<int> setHlDot;
-    std::optional<bool> setPenWrites;
     std::optional<int> setPenWidth;
     std::optional<int> setInkDot;
     Rect panelDev;
@@ -661,22 +668,24 @@ bool ReaderMenus::onPenTap(Point p, Nav& nav) {
         const Rect panel = penPanelBounds();
         if (!panel.contains(p)) return false;
         panelDev = toDev(panel);
-        for (int i = 0; i < 3; ++i)
-            if (penButtonRect(i).contains(p)) setPenBtn = i;
+        const bool isPdf = reader_.type() == DocType::Pdf;
+        const int n = ReaderScreen::penActionCount(isPdf);
+        for (int i = 0; i < n; ++i)
+            if (penRect(i).contains(p)) setPenAct = ReaderScreen::penActionAt(isPdf, i);
+        for (int i = 0; i < n; ++i)
+            if (penButtonRect(i).contains(p)) setPenBtn = ReaderScreen::penActionAt(isPdf, i);
         for (int i = 0; i < 8; ++i)
             if (penHighlightDot(i).contains(p)) setHlDot = i;
-        if (reader_.type() == DocType::Pdf) {
-            for (int i = 0; i < 2; ++i)
-                if (penRect(i).contains(p)) setPenWrites = (i == 0);
+        if (isPdf) {
             for (int i = 0; i < 3; ++i)
                 if (penWidthRect(i).contains(p)) setPenWidth = i;
             for (int i = 0; i < 9; ++i)
                 if (penInkDot(i).contains(p)) setInkDot = i;
         }
     }
-    if (setPenBtn) reader_.setPenButtonMode(static_cast<ReaderScreen::PenButtonMode>(*setPenBtn), nav);
+    if (setPenAct) reader_.setPenAction(*setPenAct, nav);
+    else if (setPenBtn) reader_.setPenButtonAction(*setPenBtn, nav);
     else if (setHlDot) reader_.choosePaletteColour(0, *setHlDot, nav);
-    else if (setPenWrites) reader_.setPenWrites(*setPenWrites, nav);
     else if (setPenWidth) reader_.setPenWidth(*setPenWidth, nav);
     else if (setInkDot) reader_.choosePaletteColour(1, *setInkDot, nav);
     nav.damage(panelDev, Waveform::Ui);
@@ -718,13 +727,26 @@ void ReaderMenus::drawPen(cairo_t* cr) {
                     {d.x - 4, nameY, d.w + 8, std::max(24, d.y + d.h - nameY)});
     };
 
-    // Highlight section (both PDF and EPUB).
-    drawText(cr, "HIGHLIGHT", kicker, {pl.padX, pl.hlKickerY, W() - 2 * pl.padX, pl.kickerH}, 1);
+    // Pen actions (both PDF and EPUB).
+    const int nAct = ReaderScreen::penActionCount(isPdf);
+    const ReaderScreen::PenAction curPen = reader_.effectivePenAction(false);
+    const ReaderScreen::PenAction curBtn = reader_.effectivePenAction(true);
+    drawText(cr, "PEN ACTIONS", kicker, {pl.padX, pl.actionsKickerY, W() - 2 * pl.padX, pl.kickerH}, 1);
+    centredText(cr, "Pen", label, {pl.padX, pl.penModeY, pl.labelW, pl.rowH}, Align::Left);
+    for (int i = 0; i < nAct; ++i) {
+        const auto a = ReaderScreen::penActionAt(isPdf, i);
+        drawButton(cr, penRect(i), ReaderScreen::penActionName(a), curPen == a);
+    }
     centredText(cr, "Side button", label, {pl.padX, pl.sideBtnY, pl.labelW, pl.rowH}, Align::Left);
-    static const char* kSideBtnNames[] = {"Select", "Highlight", "Underline"};
-    for (int i = 0; i < 3; ++i)
-        drawButton(cr, penButtonRect(i), kSideBtnNames[i], static_cast<int>(reader_.penButtonMode()) == i);
-    centredText(cr, "Colour", label, {pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
+    for (int i = 0; i < nAct; ++i) {
+        const auto a = ReaderScreen::penActionAt(isPdf, i);
+        drawButton(cr, penButtonRect(i), ReaderScreen::penActionName(a), curBtn == a);
+    }
+
+    // Colours & Ink.
+    hRule(cr, pl.divY, pl.padX, W() - pl.padX, 220);
+    drawText(cr, isPdf ? "COLOURS & INK" : "HIGHLIGHT COLOUR", kicker, {pl.padX, pl.styleKickerY, W() - 2 * pl.padX, pl.kickerH}, 1);
+    centredText(cr, "Highlight", label, {pl.padX, pl.hlDotsY, pl.labelW, pl.dotRowH - 24}, Align::Left);
     for (int i = 0; i < 8; ++i) {
         const auto& c = zoteroColours()[i];
         drawDot(penHighlightDot(i), c.hex, c.name, reader_.highlightColour() == c.hex);
@@ -732,11 +754,6 @@ void ReaderMenus::drawPen(cairo_t* cr) {
 
     if (!isPdf) return;
 
-    // Pen section (PDF only).
-    hRule(cr, pl.divY, pl.padX, W() - pl.padX, 220);
-    drawText(cr, "PEN", kicker, {pl.padX, pl.penKickerY, W() - 2 * pl.padX, pl.kickerH}, 1);
-    centredText(cr, "Pen", label, {pl.padX, pl.penModeY, pl.labelW, pl.rowH}, Align::Left);
-    for (int i = 0; i < 2; ++i) drawButton(cr, penRect(i), i ? "Tap" : "Write", reader_.penWrites() == (i == 0));
     static const char* widths[] = {"Thin", "Medium", "Thick"};
     centredText(cr, "Ink width", label, {pl.padX, pl.penWidthY, pl.labelW, pl.rowH}, Align::Left);
     for (int i = 0; i < 3; ++i) drawButton(cr, penWidthRect(i), widths[i], reader_.penWidth() == i);

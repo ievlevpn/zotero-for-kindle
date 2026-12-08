@@ -95,7 +95,7 @@ void pickAnnotationTag(Nav&, std::function<void(const std::string& tag)> chosen,
 class AnnotationBar {
 public:
     enum class Mode { Create, Edit, Text, View };
-    enum class Action { None, Colour, Highlight, Underline, Note, Comment, Delete, More, Plugin, Tag, AddTag, Search };
+    enum class Action { None, Colour, Highlight, Underline, Note, Comment, Convert, Delete, More, Plugin, Tag, AddTag, Search };
     struct Hit {
         Action action = Action::None;
         int colour = -1;  // Colour: the dot; Plugin: the action's index; Tag: the chip's
@@ -109,8 +109,12 @@ public:
     Mode mode() const { return mode_; }
     Rect rect() const { return rect_; }
     Rect dotRect(int i) const;     // 0..7, Zotero's order (none in Text)
-    Rect buttonRect(int i) const;  // Create: 0 Highlight, 1 Underline, 2 Note; Edit: 0 Comment, 1 Delete; Text: 0 Search
+    Rect buttonRect(int i) const;  // Create: 0 Highlight, 1 Underline, 2 Note; Edit: 0 Comment, [1 To underline/highlight], last Delete; Text: 0 Search
     bool hasColours() const { return mode_ == Mode::Create || mode_ == Mode::Edit; }
+    // Edit: optional middle button to convert highlight <-> underline ("" when not convertible).
+    const std::string& convertLabel() const { return convertLabel_; }
+    void setConvertLabel(std::string label) { convertLabel_ = std::move(label); }
+    int buttonCount() const { return buttons(); }
     // View: the line it shows ("by Anna"), and the comment under it ("" none).
     const std::string& label() const { return label_; }
     void setView(std::string label, std::string comment);
@@ -137,7 +141,10 @@ public:
 
 private:
     int buttons() const {
-        return mode_ == Mode::Create ? 3 + more_ : mode_ == Mode::Text ? 1 + more_ : mode_ == Mode::View ? 0 : 2;
+        return mode_ == Mode::Create ? 3 + more_
+             : mode_ == Mode::Text   ? 1 + more_
+             : mode_ == Mode::View   ? 0
+                                     : 2 + !convertLabel_.empty();
     }
     int height() const {
         return mode_ == Mode::Text ? kTextH : mode_ == Mode::View ? (comment_.empty() ? kTextH : kViewLabelH + commentH_ + 44) : kH;
@@ -147,7 +154,7 @@ private:
 
     Mode mode_;
     Rect anchor_, rect_;
-    std::string colour_, label_, comment_;
+    std::string colour_, label_, comment_, convertLabel_;
     int commentH_ = 0;  // View: the comment's height (two lines at most)
     bool more_ = false, working_ = false;
     std::vector<PluginAction> actions_;

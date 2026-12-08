@@ -246,19 +246,35 @@ public:
     static constexpr int kTapSlopPx = 12;
     static constexpr int64_t kTapMs = 300;
     size_t pendingInkStrokes() const { return inkPending_.size(); }
-    // The pen on PDF pages: writes (default) or taps like a finger (kept in the library). Holding
-    // the pen's side button taps for that stroke either way.
-    bool penWrites() const { return penWrites_; }
-    void setPenWrites(bool on, Nav&);
-    // The pen's side button held: Select (the pen is a finger: a long press selects, the bar
-    // follows), Highlight (a stroke over text saves a highlight in the current colour on lift),
-    // or Underline (a stroke over text saves an underline in the current colour on lift).
-    enum class PenButtonMode { Select = 0, Highlight = 1, Underline = 2 };
-    PenButtonMode penButtonMode() const { return penButtonMode_; }
-    void setPenButtonMode(PenButtonMode m, Nav&);
-    bool penButtonHighlights() const { return penButtonMode_ == PenButtonMode::Highlight; }
+    // Unified pen action model: both the pen tip and the pen side button can be assigned any action.
+    // On EPUBs (which have no Zotero ink), Write is omitted from the UI and acts as Tap.
+    enum class PenAction { Write = 0, Tap = 1, Highlight = 2, Underline = 3 };
+    static constexpr int penActionCount(bool isPdf) { return isPdf ? 4 : 3; }
+    static constexpr PenAction penActionAt(bool isPdf, int slot) {
+        return static_cast<PenAction>(isPdf ? slot : slot + 1);
+    }
+    static constexpr const char* penActionName(PenAction a) {
+        switch (a) {
+            case PenAction::Write: return "Write";
+            case PenAction::Tap: return "Tap";
+            case PenAction::Highlight: return "Highlight";
+            case PenAction::Underline: return "Underline";
+        }
+        return "Tap";
+    }
+    PenAction penAction() const { return penAction_; }
+    void setPenAction(PenAction a, Nav&);
+    PenAction penButtonAction() const { return penButtonAction_; }
+    void setPenButtonAction(PenAction a, Nav&);
+    PenAction effectivePenAction(bool button) const {
+        const PenAction a = button ? penButtonAction_ : penAction_;
+        return (type_ != DocType::Pdf && a == PenAction::Write) ? PenAction::Tap : a;
+    }
+    bool penWrites() const { return penAction_ == PenAction::Write; }
+    void setPenWrites(bool on, Nav& nav) { setPenAction(on ? PenAction::Write : PenAction::Tap, nav); }
+    bool penButtonHighlights() const { return penButtonAction_ == PenAction::Highlight; }
     void setPenButtonHighlights(bool on, Nav& nav) {
-        setPenButtonMode(on ? PenButtonMode::Highlight : PenButtonMode::Select, nav);
+        setPenButtonAction(on ? PenAction::Highlight : PenAction::Tap, nav);
     }
     // Pen & Highlight controls in the footer (on a Kindle where a pen was used): a colour chip
     // (highlight + ink on PDF, highlight on EPUB; tapped, opens the unified Pen & Highlight popover)
@@ -270,8 +286,8 @@ public:
     static Rect paletteDot(int row, int i);  // PDF: row 0 highlight (8), row 1 ink (black + 8)
     Rect paletteBounds() const;
     Rect paletteDotRect(int row, int i) const;
-    Rect paletteSideButtonRect(int i) const;  // 0 Select, 1 Highlight, 2 Underline
-    Rect palettePenModeRect(int i) const;     // PDF: 0 Write, 1 Tap
+    Rect palettePenModeRect(int i) const;     // PDF: 0..3 (Write/Tap/Highlight/Underline), EPUB: 0..2 (Tap/Highlight/Underline)
+    Rect paletteSideButtonRect(int i) const;  // PDF: 0..3 (Write/Tap/Highlight/Underline), EPUB: 0..2 (Tap/Highlight/Underline)
     Rect palettePenWidthRect(int i) const;    // PDF: 0 Thin, 1 Medium, 2 Thick
     void choosePaletteColour(int row, int i, Nav&);
     bool paletteOpen() const { return paletteOpen_; }
@@ -556,8 +572,9 @@ private:
     bool inkDown_ = false, erasing_ = false;
     bool eraserNear_ = false;  // the system's wet ink pauses: its own eraser would draw
     bool buttonHeld_ = false;  // the side button: the pen taps, no ink
-    bool penWrites_ = true, penSeen_ = false;
-    PenButtonMode penButtonMode_ = PenButtonMode::Select;
+    bool penSeen_ = false;
+    PenAction penAction_ = PenAction::Write;
+    PenAction penButtonAction_ = PenAction::Tap;
     std::string inkColour_ = "#000000";
     bool paletteOpen_ = false;
     bool undoShown_ = false;  // the footer shows Undo (repainted when that changes)

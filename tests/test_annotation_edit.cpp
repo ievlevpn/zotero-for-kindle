@@ -114,7 +114,7 @@ TEST_CASE("annotation edit: Comment edits the comment with the keyboard") {
 TEST_CASE("annotation edit: Delete asks first; Cancel keeps the highlight") {
     Rig rig;
     rig.tap(kOnBox);
-    rig.tap(rig.editor()->bar().buttonRect(1).center());  // Delete
+    rig.tap(rig.editor()->bar().buttonRect(2).center());  // Delete
     REQUIRE(rig.editor());
     CHECK(rig.editor()->confirming());
     rig.tap(rig.editor()->confirmRect(1).center());  // Cancel
@@ -124,10 +124,41 @@ TEST_CASE("annotation edit: Delete asks first; Cancel keeps the highlight") {
     CHECK_FALSE(rig.lib.annotation("EDITME01")->dirty);
 }
 
+TEST_CASE("annotation edit: Convert switches highlight <-> underline in place and marks dirty") {
+    Rig rig;
+    rig.tap(kOnBox);
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->bar().buttonCount() == 3);
+    CHECK(rig.editor()->bar().convertLabel() == "To underline");
+
+    // Highlight -> Underline
+    rig.tap(rig.editor()->bar().buttonRect(1).center());
+    REQUIRE(rig.editor());  // bar stays open for further edits (same as picking colour)
+    CHECK(rig.editor()->bar().convertLabel() == "To highlight");
+    auto a = rig.lib.annotation("EDITME01");
+    REQUIRE(a);
+    CHECK(a->type == "underline");
+    CHECK(a->dirty);
+    REQUIRE(rig.waitFor([&] {
+        return rig.reader->highlights().size() == 1 && rig.reader->highlights()[0].underline;
+    }));
+
+    // Underline -> Highlight
+    rig.tap(rig.editor()->bar().buttonRect(1).center());
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->bar().convertLabel() == "To underline");
+    a = rig.lib.annotation("EDITME01");
+    REQUIRE(a);
+    CHECK(a->type == "highlight");
+    REQUIRE(rig.waitFor([&] {
+        return rig.reader->highlights().size() == 1 && !rig.reader->highlights()[0].underline;
+    }));
+}
+
 TEST_CASE("annotation edit: deleting a synced highlight leaves a tombstone to send and clears the page") {
     Rig rig;
     rig.tap(kOnBox);
-    rig.tap(rig.editor()->bar().buttonRect(1).center());
+    rig.tap(rig.editor()->bar().buttonRect(2).center());
     rig.nav.damages.clear();
     rig.tap(rig.editor()->confirmRect(0).center());  // Delete
     CHECK_FALSE(rig.editor());
@@ -143,7 +174,7 @@ TEST_CASE("annotation edit: deleting a synced highlight leaves a tombstone to se
 TEST_CASE("annotation edit: deleting a highlight that was never sent removes it") {
     Rig rig(0);
     rig.tap(kOnBox);
-    rig.tap(rig.editor()->bar().buttonRect(1).center());
+    rig.tap(rig.editor()->bar().buttonRect(2).center());
     rig.tap(rig.editor()->confirmRect(0).center());
     CHECK_FALSE(rig.lib.annotation("EDITME01"));
     CHECK(rig.lib.pendingDeletions().empty());
@@ -167,7 +198,7 @@ TEST_CASE("annotation edit: Book Notes rows offer the same actions on long-press
     REQUIRE(notes.annotationEditor());
     notes.onGesture(tapAt(notes.annotationEditor()->bar().dotRect(2).center()), rig.nav);  // Green
     CHECK(rig.lib.annotation("EDITME01")->color == "#5fb236");
-    notes.onGesture(tapAt(notes.annotationEditor()->bar().buttonRect(1).center()), rig.nav);
+    notes.onGesture(tapAt(notes.annotationEditor()->bar().buttonRect(2).center()), rig.nav);
     notes.onGesture(tapAt(notes.annotationEditor()->confirmRect(0).center()), rig.nav);
     CHECK_FALSE(notes.annotationEditor());
     CHECK(notes.rowRects().empty());
