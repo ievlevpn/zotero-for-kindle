@@ -56,6 +56,7 @@ public:
     Rect flashMinusRect() const;        // Display: "Full refresh every N pages" (reader), 1–12
     Rect flashPlusRect() const;
     Rect fullscreenToggleRect() const;  // Display: hide Kindle system top bar while reading
+    Rect hideFooterToggleRect() const;  // Display: hide reader bottom footer bar while reading
     Rect scribblePageSizeRect(int i) const;  // App: Scratchpad page size (A4, Letter, A5, Wide)
     Rect updateRect() const;            // App: Check for updates / View update
     Rect pluginsRect() const;           // App: the whole Plugins row: opens the list
@@ -98,6 +99,7 @@ private:
     int uiScale_ = 0;
     int pdfContrast_ = 2;
     bool fullscreen_ = false;
+    bool hideFooter_ = false;
     int scribblePageSize_ = 0;
     double autoUiScale_ = 1.0;
     bool allOffline_ = false;

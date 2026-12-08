@@ -45,16 +45,16 @@ std::string layoutKey(const std::string& itemKey) { return "layout:" + itemKey; 
 
 // What follows from the window and the book: the page is the window above the footer; an EPUB
 // in landscape gets two columns; margins are a share of a column's width.
-void fitLayout(Layout& l, DocType type, int twoColumns) {
-    l.width = ReaderScreen::pageArea().w;
-    l.height = ReaderScreen::pageArea().h;
+void fitLayout(Layout& l, DocType type, int twoColumns, bool hideFooter = false) {
+    l.width = W();
+    l.height = H() - (hideFooter ? 0 : kFooterH);
     // Two columns: EPUBs in landscape, by default only on big screens (Pavel), or as chosen.
     const bool wantTwo = twoColumns < 0 ? l.width >= 2000 : twoColumns == 1;
     l.columns = type == DocType::Epub && l.width > l.height && wantTwo ? 2 : 1;
     l.marginPx = marginPxFor(l.marginLevel, l.width / l.columns);
 }
 
-Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int twoColumns) {
+Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int twoColumns, bool hideFooter = false) {
     Layout l;
     auto j = nlohmann::json::parse(lib.metaValue(layoutKey(itemKey)), nullptr, false);
     if (j.is_object()) {
@@ -77,7 +77,7 @@ Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int tw
         }
         l.columnView = j.value("columnView", false);
     }
-    fitLayout(l, type, twoColumns);
+    fitLayout(l, type, twoColumns, hideFooter);
     return l;
 }
 
@@ -433,13 +433,14 @@ bool pathNear(const std::vector<Point>& path, const std::vector<Point>& probe, d
 }
 
 // The selection, shown inverted (white text on black), as Kindle shows it.
-void drawSelection(Canvas& c, const std::vector<Rect>& rects) {
+void drawSelection(Canvas& c, const std::vector<Rect>& rects, Rect clip = {}) {
     if (rects.empty()) return;
+    const Rect viewClip = clip.empty() ? ReaderScreen::pageArea() : clip;
     cairo_surface_flush(c.surface());
     unsigned char* data = cairo_image_surface_get_data(c.surface());
     const int stride = cairo_image_surface_get_stride(c.surface());
     for (const Rect& box : rects) {
-        const Rect r = box.intersected(ReaderScreen::pageArea()).intersected(c.paintRegion());
+        const Rect r = box.intersected(viewClip).intersected(c.paintRegion());
         for (int y = r.y; y < r.y + r.h; ++y) {
             auto* row = reinterpret_cast<uint32_t*>(data + y * stride);
             for (int x = r.x; x < r.x + r.w; ++x) row[x] = 0xff000000u | (~row[x] & 0x00ffffffu);
@@ -512,6 +513,36 @@ void ReaderScreen::onClose(Nav& nav) {
 
 Rect ReaderScreen::pageArea() { return {0, 0, W(), H() - kFooterH}; }
 Rect ReaderScreen::footerArea() { return {0, H() - kFooterH, W(), kFooterH}; }
+Rect ReaderScreen::activePageArea() const { return {0, 0, W(), H() - (footerVisible() ? kFooterH : 0)}; }
+
+void ReaderScreen::openScratch(Nav& nav) {
+    closeMenus(nav);
+    if (scribbleControls()) openScribble(nav, 0);
+}
+
+Rect ReaderScreen::backPillRect() { return {kMargin / 2, H() - 36 - 84, std::min(440, W() / 2), 84}; }
+Rect ReaderScreen::backPillHitRect() {
+    const Rect r = backPillRect();
+    const int pad = 20;
+    return Rect{r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad}.intersected({0, 0, W(), H()});
+}
+bool ReaderScreen::backPillShown() const {
+    return !footerVisible() && !back_.empty() && image_ && !error_ && !menus_ && !trimEditing_ && !areaArmed_ && !zoomArmed_ &&
+           !noteArmed_ && !scribblePinArmed_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ && !selection_ &&
+           !bar_ && !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ && !(result_ && result_->shown());
+}
+
+Rect ReaderScreen::undoPillRect() { return {W() - kMargin / 2 - 200, H() - 36 - 84, 200, 84}; }
+Rect ReaderScreen::undoPillHitRect() {
+    const Rect r = undoPillRect();
+    const int pad = 20;
+    return Rect{r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad}.intersected({0, 0, W(), H()});
+}
+bool ReaderScreen::undoPillShown() const {
+    return !footerVisible() && penControls() && undoShown_ && image_ && !error_ && !menus_ && !trimEditing_ && !areaArmed_ &&
+           !zoomArmed_ && !noteArmed_ && !scribblePinArmed_ && !areaDrawing_ && !scribble_ && !editor_ && !note_ && !selecting_ &&
+           !selection_ && !bar_ && !notePopup_ && !paletteOpen_ && !linkPopup_ && !endPrompt_ && !(result_ && result_->shown());
+}
 
 bool ReaderScreen::wantsKeyboard() const { return note_.has_value() || (editor_ && editor_->wantsKeyboard()); }
 
@@ -536,15 +567,20 @@ void ReaderScreen::onShow(Nav& nav) {
     notePicking_ = false;
     readLibrary(nav);
     const AppSettings appSet = loadSettings(nav.library(), nav.device());
+    const bool wasHideFooter = hideFooterSetting_;
     fullscreenSetting_ = appSet.fullscreenReading;
+    hideFooterSetting_ = appSet.hideFooter;
     if (worker_) {  // back from a pushed panel: the book stays open (its notes may have changed)
         if (type_ == DocType::Pdf && layout_.pdfContrast != appSet.pdfContrast) {
             Layout next = layout_;
             next.pdfContrast = appSet.pdfContrast;
             applyLayout(next, nav);
         }
-        if (!fullscreenSetting_ && !menus_) {
-            const Rect pa = pageArea();
+        if (hideFooterSetting_ != wasHideFooter) {
+            layout_.height = 0;  // force re-layout even when fullscreenSetting_ guards small height dips
+            onResize(nav);
+        } else if (!fullscreenSetting_ && !menus_) {
+            const Rect pa = activePageArea();
             if (layout_.width != pa.w || layout_.height != pa.h) onResize(nav);
         }
         refreshScribbleMeta(nav);
@@ -553,7 +589,7 @@ void ReaderScreen::onShow(Nav& nav) {
         return;
     }
     twoColumnsSetting_ = appSet.twoColumns;
-    layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_);
+    layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_, hideFooterSetting_);
     if (type_ == DocType::Pdf) layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
     penWrites_ = nav.device().get(kPenModeKey).value_or("") != "tap";
@@ -610,7 +646,10 @@ void ReaderScreen::onTick(Nav& nav) {
     }
     if (const bool undo = penControls() && canUndoInk(); undo != undoShown_) {  // Undo comes or goes
         undoShown_ = undo;
-        if (!menus_) nav.damage(footerArea(), Waveform::Ui);
+        if (!menus_ && !trimEditing_) {
+            if (footerVisible()) nav.damage(footerArea(), Waveform::Ui);
+            else nav.damage(undoPillRect(), undo ? Waveform::Ui : Waveform::Quality);
+        }
     }
     if (!inkPending_.empty() && !inkDown_ && nav.nowMs() - inkLastMs_ >= kInkCommitMs) commitInk();
     if (!inkPending_.empty() && !inkDown_) nav.wakeAt(inkLastMs_ + kInkCommitMs);  // handwriting saved after a pause
@@ -639,7 +678,7 @@ void ReaderScreen::tickResult(Nav& nav) {
         }
     } else if (!before && result_->shown() && (selection_ || bar_)) {  // the pop-up replaces the selection
         dropSelection();
-        nav.damage(pageArea(), Waveform::Quality);
+        nav.damage(activePageArea(), Waveform::Quality);
     }
 }
 
@@ -751,7 +790,8 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                 {
                     const std::string before = footerLeft();
                     wordsLeft_ = e.wordsLeftInChapter;
-                    if (visible && !menus_ && footerLeft() != before) nav.damage(footerArea(), Waveform::Ui);
+                    if (visible && !menus_ && !trimEditing_ && footerVisible() && footerLeft() != before)
+                        nav.damage(footerArea(), Waveform::Ui);
                 }
                 break;
             case RenderEvent::Kind::Page: {
@@ -875,13 +915,15 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                 } else if (trimEditing_) {
                     nav.damage({0, 0, W(), H()}, Waveform::Quality);
                 } else if (samePage) {
-                    for (const Rect& r : changedBoxes(highlightsBefore, highlights_)) nav.damage(r.intersected(pageArea()), Waveform::Quality);
+                    for (const Rect& r : changedBoxes(highlightsBefore, highlights_))
+                        nav.damage(r.intersected(activePageArea()), Waveform::Quality);
                     if (marksMoved) nav.damage(bookmarkRect(), Waveform::Quality);
-                    if (backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight() != footerBefore)
+                    if (footerVisible() &&
+                        backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight() != footerBefore)
                         nav.damage(footerArea(), Waveform::Quality);
                 } else {
-                    nav.damage(pageArea(), w);
-                    nav.damage(footerArea(), Waveform::Quality);
+                    nav.damage(activePageArea(), w);
+                    if (footerVisible()) nav.damage(footerArea(), Waveform::Quality);
                 }
                 break;
             }
@@ -1038,7 +1080,7 @@ void ReaderScreen::onResize(Nav& nav) {
         trimEditing_ = trimWaitingPage_ = trimSuggestOnLand_ = false;
         trimDrag_ = TrimHandle::None;
     }
-    const Rect pa = pageArea();
+    const Rect pa = activePageArea();
     // In fullscreen mode, opening the reader menus brings back the Kindle system status bar
     // (shrinking window height while width stays unchanged); closing menus restores full height.
     // Keep the existing page layout/bitmap across this temporary menu chrome change (including a
@@ -1054,7 +1096,7 @@ void ReaderScreen::onResize(Nav& nav) {
     endPrompt_ = false;
     linkId_ = 0;
     layout_.clearZoom();
-    fitLayout(layout_, type_, twoColumnsSetting_);
+    fitLayout(layout_, type_, twoColumnsSetting_, hideFooterSetting_);
     closeSelection(nav);  // anchored to the old page; clears selection_, bar_, note_
     if (editor_) closeEditor(nav);
     cancelArea(nav);
@@ -1099,12 +1141,12 @@ void ReaderScreen::applyLayout(const Layout& wanted, Nav& nav) {
         l.trimX1 != layout_.trimX1 || l.trimY1 != layout_.trimY1 || l.columnView != layout_.columnView ||
         l.width != layout_.width || l.height != layout_.height)
         l.clearZoom();
-    const Rect pa = pageArea();
+    const Rect pa = activePageArea();
     const int keepFullscreenH = (menus_ && fullscreenSetting_ && layout_.width == pa.w && pa.h < layout_.height &&
                                  layout_.height - pa.h <= 160)
                                     ? layout_.height
                                     : 0;
-    fitLayout(l, type_, twoColumnsSetting_);  // the margin size in pixels, the columns
+    fitLayout(l, type_, twoColumnsSetting_, hideFooterSetting_);  // the margin size in pixels, the columns
     if (keepFullscreenH > 0) l.height = keepFullscreenH;
     if (l == layout_ || !worker_ || !ready()) return;
     layoutPending_ = true;
@@ -1135,7 +1177,7 @@ void ReaderScreen::closeMenus(Nav& nav) {
     menus_->close(nav);
     menus_.reset();
     if (!fullscreenSetting_ && worker_) {
-        const Rect pa = pageArea();
+        const Rect pa = activePageArea();
         if (layout_.width != pa.w || layout_.height != pa.h) onResize(nav);
     }
 }
@@ -1280,7 +1322,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
             syncScribbleSystemInk(nav);
             return;
         }
-        if (ready() && pageArea().contains(g.pos) && (!scribble_ || g.pos.y < scribble_->rect().y)) {
+        if (ready() && activePageArea().contains(g.pos) && (!scribble_ || g.pos.y < scribble_->rect().y)) {
             placeScribblePin(g.pos, nav);
             return;
         }
@@ -1426,7 +1468,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
                 return endArea(areaTo_, nav);
             default:
                 areaDrawing_ = false;
-                nav.damage(pageArea(), Waveform::Quality);
+                nav.damage(activePageArea(), Waveform::Quality);
                 break;
         }
     }
@@ -1438,7 +1480,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
     if (noteArmed_) {  // Add note: the next tap places it; Cancel ends it; nothing else meanwhile
         if (g.type != GestureType::Tap) return;
         if (areaCancelRect().contains(g.pos)) return cancelArea(nav);
-        if (ready() && pageArea().contains(g.pos)) placeNote(g.pos, nav);
+        if (ready() && activePageArea().contains(g.pos)) placeNote(g.pos, nav);
         return;
     }
     if (g.type == GestureType::Tap && zoomResetHitRect().contains(g.pos) && !editor_ && !note_ && !selecting_ && !selection_) {
@@ -1454,7 +1496,8 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         const int backLimitX = penControls()       ? (undoShown_ ? undoRect().x : colourChipRect().x)
                                : scribbleControls() ? scratchRect().x - 200
                                                     : W();
-        const bool onBack = backLabel() && backRect().contains(g.pos) && g.pos.x < backLimitX;
+        const bool onBack = footerVisible() ? (backLabel() && backRect().contains(g.pos) && g.pos.x < backLimitX)
+                                            : (backPillShown() && backPillHitRect().contains(g.pos));
         const bool onBookmark = !preview_ && bookmarkRect().contains(g.pos) && !(question_ && positionBannerRect().contains(g.pos));
         const bool onLink = !onBack && !onBookmark && !(question_ && positionBannerRect().contains(g.pos)) && linkNear(g.pos);
         if (onBack || onBookmark || onLink) {
@@ -1547,7 +1590,7 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         // The hand resting between strokes. One resting before the pen came selects, and the pen
         // coming drops it (onPen).
         if (justWrote) return;
-        if (ready() && pageArea().contains(g.pos)) {
+        if (ready() && activePageArea().contains(g.pos)) {
             if (const HighlightBox* bn = noteNear(g.pos); bn && scribblePinPages_.count(bn->annotationKey)) {
                 openNoteAt(g.pos, nav, true);
                 return;
@@ -1581,10 +1624,11 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         return;
     }
     if (g.type != GestureType::Tap) return;
-    const bool onChip = penControls() && ready() && colourChipRect().contains(g.pos);
-    const bool onUndo = penControls() && ready() && undoShown_ && undoRect().contains(g.pos);
-    const bool onScratch = scribbleControls() && ready() && scratchRect().contains(g.pos);
-    const bool onPage = ready() && shownPageCount() > 1 && pageCounterRect().contains(g.pos);
+    const bool onChip = footerVisible() && penControls() && ready() && colourChipRect().contains(g.pos);
+    const bool onUndo = footerVisible() ? (penControls() && ready() && undoShown_ && undoRect().contains(g.pos))
+                                        : (undoPillShown() && undoPillHitRect().contains(g.pos));
+    const bool onScratch = footerVisible() && scribbleControls() && ready() && scratchRect().contains(g.pos);
+    const bool onPage = footerVisible() && ready() && shownPageCount() > 1 && pageCounterRect().contains(g.pos);
     if (onChip || onUndo || onScratch || onPage) {
         // A palm settles where these are too (bottom right): a finger's tap waits for the pen like a
         // turn's, even right after writing (that's when Undo is wanted).
@@ -1714,7 +1758,7 @@ Rect ReaderScreen::colourChipRect() const {
 Rect ReaderScreen::undoRect() const { return {colourChipRect().x - 150, H() - kFooterH, 140, kFooterH}; }
 int ReaderScreen::maxScribblePanY() const {
     if (!scribble_ || !image_) return 0;
-    const int contentH = std::min(pageArea().h, image_->height);
+    const int contentH = std::min(activePageArea().h, image_->height);
     return std::max(0, contentH - scribble_->rect().y);
 }
 int ReaderScreen::scribbleSlices() const {
@@ -1924,7 +1968,7 @@ void ReaderScreen::undoInk(Nav& nav) {
             break;
         }
     }
-    if (!gone.empty()) nav.damage(Rect{gone.x - pad - 4, gone.y - pad - 4, gone.w + 2 * pad + 8, gone.h + 2 * pad + 8}.intersected(pageArea()), Waveform::Quality);
+    if (!gone.empty()) nav.damage(Rect{gone.x - pad - 4, gone.y - pad - 4, gone.w + 2 * pad + 8, gone.h + 2 * pad + 8}.intersected(activePageArea()), Waveform::Quality);
 }
 
 // A finger's touch on a PDF page taking handwriting, on a Kindle with a pen: maybe the palm.
@@ -2033,7 +2077,7 @@ bool ReaderScreen::editAt(Point p, Nav& nav) {
     editor_ = std::make_unique<AnnotationEditor>(*a, anchor, recentChips(nav.library()), annotationReadOnly(nav.library(), *a));
     nav.damage(editor_->rect(), Waveform::Ui);
     if (a->type == "image")  // its frame turns to ink while selected
-        for (const Rect& r : frameEdges(anchor, 3)) nav.damage(r.intersected(pageArea()), Waveform::Ui);
+        for (const Rect& r : frameEdges(anchor, 3)) nav.damage(r.intersected(activePageArea()), Waveform::Ui);
     return true;
 }
 
@@ -2045,7 +2089,7 @@ void ReaderScreen::closeEditor(Nav& nav) {
     }
     editor_.reset();
     newAreaKey_.clear();
-    nav.damage(pageArea(), Waveform::Quality);
+    nav.damage(activePageArea(), Waveform::Quality);
 }
 
 void ReaderScreen::refreshHighlights(Nav& nav) { sendAnnotations(nav, false); }
@@ -2241,7 +2285,7 @@ void ReaderScreen::onBarTap(Point p, Nav& nav) {
                           {"pageLabel", pageLabel}};
             }
             result_ = std::make_unique<PluginResult>(*e, chosen, "selectionAction", std::move(target),
-                                                     pageArea());
+                                                     activePageArea());
             bar_->setWorking(true);
             break;
         }
@@ -2346,7 +2390,8 @@ void ReaderScreen::onSyncEvent(const SyncEvent& e, Nav& nav) {
         }
         const int beforeCount = scribblePageCount_;
         refreshScribbleMeta(nav);
-        if (scribblePageCount_ != beforeCount && !menus_ && !scribble_) nav.damage(footerArea(), Waveform::Ui);
+        if (scribblePageCount_ != beforeCount && !menus_ && !scribble_ && !trimEditing_ && footerVisible())
+            nav.damage(footerArea(), Waveform::Ui);
         if (isScribbleEvent && scribblePendingOpen_ && !scribble_ && !menus_) {
             const int targetPage = scribblePendingPage_;
             scribblePendingOpen_ = false;
@@ -2401,7 +2446,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         drawText(cr, "Opening…", {kSerif, 11, 400, false, kSecondary}, {kMargin, 650, W() - 2 * kMargin, 80}, 1, Align::Center);
         return;
     }
-    const Rect pdfClip = trimEditing_ ? trimPreviewArea() : scribble_ ? Rect{0, 0, W(), scribble_->rect().y} : pageArea();
+    const Rect pdfClip = trimEditing_ ? trimPreviewArea() : scribble_ ? Rect{0, 0, W(), scribble_->rect().y} : activePageArea();
     blit(canvas, *image_, -panY, pdfClip);
     drawHighlights(canvas, highlights_, colorOn_, scribblePinPages_, scribble_ ? scribble_->currentPage1Based() : 0, panY,
                    pdfClip);
@@ -2418,7 +2463,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         if (inkDown_) strokePaths(cr, {inkStroke_}, inkWidthPx(), inkRgb(inkColour_));
         cairo_restore(cr);
     }
-    if (selection_) drawSelection(canvas, selection_->rects);
+    if (selection_) drawSelection(canvas, selection_->rects, pdfClip);
     {  // areas: being drawn (ink), being saved, saved but not yet back with the page
         cairo_save(cr);
         cairo_rectangle(cr, pdfClip.x, pdfClip.y, pdfClip.w, pdfClip.h);
@@ -2452,7 +2497,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         gray(cr, 110);
         cairo_fill(cr);
     }
-    if (!scribble_ && !trimEditing_) {
+    if (!scribble_ && !trimEditing_ && footerVisible()) {
         const Rect f = footerArea();
         const int pageW = scribbleControls() ? 180 : 260;
         const int pageX = scribbleControls() ? scratchRect().x - 20 - pageW : W() - kMargin - pageW;
@@ -2652,6 +2697,28 @@ void ReaderScreen::draw(Canvas& canvas) {
         cairo_stroke(cr);
         centredText(cr, "‹ Back to full page", {kSans, 8, 700, false, kInk}, zr);
     }
+    if (backPillShown()) {
+        const Rect br = backPillRect();
+        roundedRect(cr, br.x + 1.5, br.y + 1.5, br.w - 3, br.h - 3, 16);
+        gray(cr, 255);
+        cairo_fill_preserve(cr);
+        gray(cr, kInk);
+        cairo_set_line_width(cr, 3);
+        cairo_stroke(cr);
+        const std::string shortBack =
+            back_.back().page >= 0 ? "‹ Back to page " + std::to_string(shownPage(back_.back().page)) : "‹ Back";
+        centredText(cr, shortBack, {kSans, 7.5, 700, false, kInk}, {br.x + 16, br.y, br.w - 32, br.h});
+    }
+    if (undoPillShown()) {
+        const Rect ur = undoPillRect();
+        roundedRect(cr, ur.x + 1.5, ur.y + 1.5, ur.w - 3, ur.h - 3, 16);
+        gray(cr, 255);
+        cairo_fill_preserve(cr);
+        gray(cr, kInk);
+        cairo_set_line_width(cr, 3);
+        cairo_stroke(cr);
+        centredText(cr, "Undo", {kSans, 7.5, 700, false, kInk}, ur);
+    }
     if (question_ && !menus_) {
         const Rect b = positionBannerRect();
         roundedRect(cr, b.x + 1.5, b.y + 1.5, b.w - 3, b.h - 3, 14);
@@ -2738,7 +2805,8 @@ void ReaderScreen::back(Nav& nav) {
     // The page (the view, in PDF column view) while its layout lasts; else the position.
     if (to.page >= 0) worker_->show(to.page);
     else worker_->showPosition(to.pos);
-    nav.damage(footerArea(), Waveform::Ui);
+    if (footerVisible()) nav.damage(footerArea(), Waveform::Ui);
+    else nav.damage(backPillRect(), Waveform::Quality);
 }
 
 Rect ReaderScreen::bookmarkRect() { return {W() - 150, 0, 150, 160}; }
@@ -2821,7 +2889,7 @@ int ReaderScreen::shownPageCount() const { return (pageCount_ + views_ - 1) / vi
 
 const LinkBox* ReaderScreen::linkNear(Point p) const {
     if (turning_ || layoutPending_ || links_.empty() || !worker_) return nullptr;
-    const Rect page = pageArea();
+    const Rect page = activePageArea();
     const int strip = page.w * 8 / 100;  // the outer strips always turn the page
     if (p.x < page.x + strip || p.x >= page.x + page.w - strip) return nullptr;
     constexpr int kSlack = 14;   // fingers are wider than a note mark
@@ -2862,7 +2930,7 @@ void ReaderScreen::followLink(const LinkInfo& l) {
 
 Rect ReaderScreen::linkPopupRect() const {
     if (!linkPopup_) return {};
-    const Rect page = pageArea();
+    const Rect page = activePageArea();
     const int w = page.w - 2 * kMargin;
     const std::string& text = linkPopup_->kind == LinkInfo::Kind::Web ? linkPopup_->url : linkPopup_->text;
     const int textH = measureText(text, {kSerif, 8.5, 400}, w, 12).height;
@@ -2878,7 +2946,7 @@ std::string ReaderScreen::linkButtonLabel() const {
 
 Rect ReaderScreen::endPromptRect() const {
     if (!endPrompt_) return {};
-    const Rect page = pageArea();
+    const Rect page = activePageArea();
     const int h = 40 + 54 + 60 + 40 + 90 + 40;
     return {0, page.y + page.h - h, page.w, h};
 }
@@ -2930,7 +2998,8 @@ void ReaderScreen::answerPosition(bool go, Nav& nav) {
 Rect ReaderScreen::areaRectFor(Point to) const {
     const Rect r{std::min(areaFrom_.x, to.x), std::min(areaFrom_.y, to.y), std::abs(to.x - areaFrom_.x),
                  std::abs(to.y - areaFrom_.y)};
-    return r.intersected(pageBox_.empty() ? pageArea() : pageBox_.intersected(pageArea()));
+    const Rect pa = activePageArea();
+    return r.intersected(pageBox_.empty() ? pa : pageBox_.intersected(pa));
 }
 
 std::optional<Rect> ReaderScreen::drawnArea() const {
@@ -3002,7 +3071,7 @@ void ReaderScreen::zoomToScreenRect(Rect r, Nav& nav) {
         nx1 = toNormX(r.x + r.w);
         ny1 = toNormY(r.y + r.h);
     } else {
-        const Rect base = pageBox_.empty() ? pageArea() : pageBox_;
+        const Rect base = pageBox_.empty() ? activePageArea() : pageBox_;
         const float curX0 = layout_.hasZoom() ? layout_.zoomX0 : 0.0f;
         const float curY0 = layout_.hasZoom() ? layout_.zoomY0 : 0.0f;
         const float curW = layout_.hasZoom() ? (layout_.zoomX1 - layout_.zoomX0) : 1.0f;
@@ -3018,8 +3087,8 @@ void ReaderScreen::zoomToScreenRect(Rect r, Nav& nav) {
     float nw = std::max(kMinNorm, nx1 - nx0);
     float nh = std::max(kMinNorm, ny1 - ny0);
     const float cx = (nx0 + nx1) * 0.5f, cy = (ny0 + ny1) * 0.5f;
-    // Expand the tighter side to match pageArea()'s aspect ratio so the zoomed viewport fills the screen.
-    const Rect pa = pageArea();
+    // Expand the tighter side to match activePageArea()'s aspect ratio so the zoomed viewport fills the screen.
+    const Rect pa = activePageArea();
     const double scrAspect = static_cast<double>(pa.w) / std::max(1, pa.h);
     const double pageAspect = pageView_.valid() ? static_cast<double>(pageView_.w) / pageView_.h : scrAspect;
     const float targetRatio = static_cast<float>(scrAspect / std::max(0.1, pageAspect));
@@ -3221,7 +3290,7 @@ void ReaderScreen::cancelTrimEdit(Nav& nav) {
     trimSuggestOnLand_ = false;
     trimDrag_ = TrimHandle::None;
     Layout restored = trimSavedLayout_;
-    fitLayout(restored, type_, twoColumnsSetting_);
+    fitLayout(restored, type_, twoColumnsSetting_, hideFooterSetting_);
     layout_ = restored;
     if (worker_ && ready()) {
         layoutPending_ = true;
@@ -3246,7 +3315,7 @@ void ReaderScreen::applyTrimEdit(Nav& nav) {
     next.trimY0 = std::clamp(trimY0_, 0.0f, 1.0f);
     next.trimX1 = std::clamp(trimX1_, next.trimX0 + 0.10f, 1.0f);
     next.trimY1 = std::clamp(trimY1_, next.trimY0 + 0.10f, 1.0f);
-    fitLayout(next, type_, twoColumnsSetting_);
+    fitLayout(next, type_, twoColumnsSetting_, hideFooterSetting_);
     layout_ = next;
     if (!preview_) saveLayout(nav.library(), row_.key, next);
     if (worker_ && ready()) {
@@ -3487,7 +3556,7 @@ void ReaderScreen::beginArea(Point from, Point to, Nav& nav) {
     areaTo_ = areaDrawnTo_ = to;
     areaLastDrawMs_ = nav.nowMs();
     if (areaArmed_ || zoomArmed_) nav.damage(areaBannerRect(), Waveform::Fast);  // the banner gives way to the drawing
-    for (const Rect& r : frameEdges(areaRectFor(areaDrawnTo_), 3)) nav.damage(r.intersected(pageArea()), Waveform::Fast);
+    for (const Rect& r : frameEdges(areaRectFor(areaDrawnTo_), 3)) nav.damage(r.intersected(activePageArea()), Waveform::Fast);
 }
 
 void ReaderScreen::flushAreaMove(Nav& nav) {
@@ -3496,7 +3565,7 @@ void ReaderScreen::flushAreaMove(Nav& nav) {
     areaLastDrawMs_ = nav.nowMs();
     const Rect now = areaRectFor(areaDrawnTo_);
     if (now == before) return;
-    const Rect pa = pageArea();
+    const Rect pa = activePageArea();
     std::vector<Rect> edges;
     for (const Rect& r : frameEdges(before, 3))
         if (const Rect c = r.intersected(pa); !c.empty()) edges.push_back(c);
@@ -3525,7 +3594,7 @@ void ReaderScreen::endArea(Point to, Nav& nav) {
     const Rect r = areaRectFor(to);
     areaDrawing_ = areaPen_ = false;
     if (r.w < kMinAreaPx || r.h < kMinAreaPx || !worker_ || page_ < 0) {  // a slip: nothing (Mark/Zoom waits on)
-        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Ui);
+        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(activePageArea()), Waveform::Ui);
         if (areaArmed_ || zoomArmed_) nav.damage(areaBannerRect(), Waveform::Ui);
         return;
     }
@@ -3534,14 +3603,14 @@ void ReaderScreen::endArea(Point to, Nav& nav) {
         const bool pendingBefore = layoutPending_;
         zoomToScreenRect(r, nav);
         if (!layoutPending_ && !pendingBefore) {
-            for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Ui);
+            for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(activePageArea()), Waveform::Ui);
         }
         if (nav.systemInk()) nav.setSystemInk(wantsSystemInk());
         return;
     }
     if (r != drawnBefore) {
-        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(pageArea()), Waveform::Fast);
-        for (const Rect& e : frameEdges(r, 3)) nav.damage(e.intersected(pageArea()), Waveform::Fast);
+        for (const Rect& e : frameEdges(drawnBefore, 3)) nav.damage(e.intersected(activePageArea()), Waveform::Fast);
+        for (const Rect& e : frameEdges(r, 3)) nav.damage(e.intersected(activePageArea()), Waveform::Fast);
     }
     if (areaArmed_) {
         areaArmed_ = false;
@@ -3558,7 +3627,7 @@ void ReaderScreen::dropArea(bool keepNotePopup) {
 }
 
 void ReaderScreen::cancelArea(Nav& nav) {
-    if (areaDrawing_) nav.damage(pageArea(), Waveform::Quality);
+    if (areaDrawing_) nav.damage(activePageArea(), Waveform::Quality);
     else if (areaArmed_ || zoomArmed_ || noteArmed_) nav.damage(areaBannerRect(), Waveform::Quality);
     if (notePopup_) nav.damage(notePopup_->rect(), Waveform::Quality);
     notePopup_.reset();
@@ -3593,7 +3662,7 @@ void ReaderScreen::onArea(const RenderEvent& e, Nav& nav) {
     areaSent_.erase(it);
     if (!e.ink) {
         nav.toast("This area couldn't be saved.");
-        nav.damage(pageArea(), Waveform::Quality);
+        nav.damage(activePageArea(), Waveform::Quality);
         return;
     }
     AnnotationRecord a;
@@ -3694,7 +3763,7 @@ bool ReaderScreen::openNoteAt(Point p, Nav& nav, bool forcePopup) {
         }
     }
     linkId_ = 0;
-    notePopup_ = std::make_unique<NotePopup>(*a, noteIcon(best->rect), pageArea(), recentChips(nav.library()),
+    notePopup_ = std::make_unique<NotePopup>(*a, noteIcon(best->rect), activePageArea(), recentChips(nav.library()),
                                              annotationReadOnly(nav.library(), *a));
     nav.damage(notePopup_->rect(), Waveform::Ui);
     return true;
@@ -3818,7 +3887,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     if (!penOnKindle_) {
         penOnKindle_ = true;
         nav.device().set(kPenOnKindleKey, "1");
-        if (!menus_ && !trimEditing_) nav.damage(footerArea(), Waveform::Ui);  // the pen controls come
+        if (!menus_ && !trimEditing_ && footerVisible()) nav.damage(footerArea(), Waveform::Ui);  // the pen controls come
     }
     const bool eraserNear = p.eraser && p.type != PenEvent::Type::Leave;
     const bool buttonHeld = p.button && p.type != PenEvent::Type::Leave;
@@ -3850,7 +3919,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
             const bool held = nav.nowMs() - areaDownMs_ >= GestureConfig{}.longpress_ms;
             areaDrawing_ = areaPen_ = false;
             for (const Rect& r : frameEdges(drawnBefore, 3))
-                nav.damage(r.intersected(pageArea()), Waveform::Ui);
+                nav.damage(r.intersected(activePageArea()), Waveform::Ui);
             if (held) {
                 onGesture(Gesture{GestureType::LongPress, at, at}, nav);
                 onGesture(Gesture{GestureType::LongPressUp, at, at}, nav);
@@ -3881,7 +3950,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         return true;
     }
     if (lift && wipeFrom_) {
-        nav.damage(footerArea().contains(*wipeFrom_) ? footerArea() : Rect{0, 0, W(), H()}, Waveform::Ui);
+        nav.damage(footerVisible() && footerArea().contains(*wipeFrom_) ? footerArea() : Rect{0, 0, W(), H()}, Waveform::Ui);
         wipeFrom_.reset();
     }
     if (lift) {
@@ -3912,8 +3981,10 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     // Side button held, set to Highlight or Underline: the stroke selects from where it starts
     // (no long press) and saves directly in the current colour when the pen lifts.
     if (p.type == PenEvent::Type::Down && p.button && penButtonMode_ != PenButtonMode::Select && ready() && penAllowed() &&
-        pageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos)) &&
-        !(zoomResetShown() && zoomResetHitRect().contains(p.pos))) {
+        activePageArea().contains(p.pos) && !(question_ && positionBannerRect().contains(p.pos)) &&
+        !(zoomResetShown() && zoomResetHitRect().contains(p.pos)) &&
+        !(backPillShown() && backPillHitRect().contains(p.pos)) &&
+        !(undoPillShown() && undoPillHitRect().contains(p.pos))) {
         startSelection(p.pos, nav);
         selDragging_ = true;  // nothing is saved before the pen lifts
         if ((!readOnly_ && !web_) || previewCanSave())
@@ -3921,7 +3992,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         penSelecting_ = true;
         return true;
     }
-    if (p.type == PenEvent::Type::Down && type_ == DocType::Pdf && pageArea().contains(p.pos) &&
+    if (p.type == PenEvent::Type::Down && type_ == DocType::Pdf && activePageArea().contains(p.pos) &&
         !(question_ && positionBannerRect().contains(p.pos))) {
         // Mark an area on: the pen draws the area (its Cancel is tapped as with a finger). With the
         // side button held the pen is a finger, which draws one the same way.
@@ -3934,13 +4005,15 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     }
     if (p.type == PenEvent::Type::Down) {
         // EPUB (Zotero has no ink there), menus, selection, the footer, the reading-position
-        // question's banner, the zoom reset pill, the pen set to tap or its side button held: the pen is a finger.
+        // question's banner, floating pills, the pen set to tap or its side button held: the pen is a finger.
         const bool onBanner = (question_ && positionBannerRect().contains(p.pos)) ||
-                              (zoomResetShown() && zoomResetHitRect().contains(p.pos));
+                              (zoomResetShown() && zoomResetHitRect().contains(p.pos)) ||
+                              (backPillShown() && backPillHitRect().contains(p.pos)) ||
+                              (undoPillShown() && undoPillHitRect().contains(p.pos));
         // A read-only group: no ink, nothing erased; the pen taps (the first time, a toast says why).
         const bool readOnly = type_ == DocType::Pdf && penWrites_ && !p.button && penAllowed() &&
-                              pageArea().contains(p.pos) && !onBanner && refuseReadOnly(nav, false);
-        if (type_ != DocType::Pdf || !penWrites_ || p.button || !penAllowed() || !pageArea().contains(p.pos) ||
+                              activePageArea().contains(p.pos) && !onBanner && refuseReadOnly(nav, false);
+        if (type_ != DocType::Pdf || !penWrites_ || p.button || !penAllowed() || !activePageArea().contains(p.pos) ||
             onBanner || readOnly) {
             if (nav.systemInk()) wipeFrom_ = p.pos;  // the system may have inked it: repaint on lift
             return false;
@@ -3957,7 +4030,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
         inkStroke_ = {p.pos};
         const Rect r{p.pos.x - inkWidthPx(), p.pos.y - inkWidthPx(), 2 * inkWidthPx() + 1, 2 * inkWidthPx() + 1};
         if (!nav.systemInk())  // the system's wet ink already shows the line
-            nav.paintNow(r.intersected(pageArea()), Waveform::Ink,
+            nav.paintNow(r.intersected(activePageArea()), Waveform::Ink,
                      [&](cairo_t* cr) { strokePaths(cr, {{p.pos}}, inkWidthPx(), inkRgb(inkColour_)); });
         return true;
     }
@@ -3975,7 +4048,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
     const int pad = inkWidthPx() + 1;
     const Rect r{std::min(a.x, b.x) - pad, std::min(a.y, b.y) - pad, std::abs(a.x - b.x) + 2 * pad + 1,
                  std::abs(a.y - b.y) + 2 * pad + 1};
-    nav.paintNow(r.intersected(pageArea()), Waveform::Ink,
+    nav.paintNow(r.intersected(activePageArea()), Waveform::Ink,
                  [&](cairo_t* cr) { strokePaths(cr, {{a, b}}, inkWidthPx(), inkRgb(inkColour_)); });
     return true;
 }
@@ -4030,7 +4103,7 @@ void ReaderScreen::onInk(const RenderEvent& e, Nav& nav) {
     }
     if (!e.ink) {
         nav.toast("This handwriting couldn't be saved.");
-        nav.damage(pageArea(), Waveform::Quality);
+        nav.damage(activePageArea(), Waveform::Quality);
         return;
     }
     AnnotationRecord a;
@@ -4153,7 +4226,7 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
         refreshHighlights(nav);
         changed = true;
     }
-    if (changed) nav.damage(pageArea(), Waveform::Quality);
+    if (changed) nav.damage(activePageArea(), Waveform::Quality);
 }
 
 // --- Scratchpad drawer (Scribbles.pdf) -------------------------------------------------------

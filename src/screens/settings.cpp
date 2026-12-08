@@ -42,10 +42,10 @@ constexpr SyncRows kSyncCompact{244, 360, 472, 588, 750, 954, 1140, 18};
 const SyncRows& syncRows() { return H() < 1450 ? kSyncCompact : kSyncRows; }
 
 struct DisplayRows {
-    int uiScale, pdfContrast, flash, fullscreen, rule;
+    int uiScale, pdfContrast, flash, fullscreen, hideFooter, rule;
 };
-constexpr DisplayRows kDisplayRows{256, 520, 784, 944, 30};
-constexpr DisplayRows kDisplayCompact{248, 504, 760, 910, 26};
+constexpr DisplayRows kDisplayRows{256, 520, 784, 944, 1134, 30};
+constexpr DisplayRows kDisplayCompact{248, 504, 760, 910, 1086, 26};
 const DisplayRows& displayRows() { return H() < 1450 ? kDisplayCompact : kDisplayRows; }
 
 struct AppRows {
@@ -111,6 +111,7 @@ Rect SettingsScreen::pdfContrastRect(int i) const { return fourButtonRect(i, dis
 Rect SettingsScreen::flashMinusRect() const { return {W() - kMargin - 460, displayRows().flash + 10, 120, 80}; }
 Rect SettingsScreen::flashPlusRect() const { return {W() - kMargin - 120, displayRows().flash + 10, 120, 80}; }
 Rect SettingsScreen::fullscreenToggleRect() const { return {W() - kMargin - 140, displayRows().fullscreen + 10, 140, 80}; }
+Rect SettingsScreen::hideFooterToggleRect() const { return {W() - kMargin - 140, displayRows().hideFooter + 10, 140, 80}; }
 
 // ---- App tab rects ----
 Rect SettingsScreen::pluginsRect() const {
@@ -178,6 +179,7 @@ void SettingsScreen::load(Nav& nav) {
     uiScale_ = s.uiScale;
     pdfContrast_ = s.pdfContrast;
     fullscreen_ = s.fullscreenReading;
+    hideFooter_ = s.hideFooter;
     scribblePageSize_ = s.scribblePageSize;
     autoUiScale_ = nav.autoUiScale();
     allOffline_ = lib.allAnnotationsOffline();
@@ -324,6 +326,12 @@ void SettingsScreen::draw(Canvas& canvas) {
         drawText(cr, "Hides the Kindle status bar while reading. Shown again when menus open.", value,
                  {kMargin, r.fullscreen + 58, w - 180, 90}, 2);
         drawToggle(cr, fullscreenToggleRect(), fullscreen_);
+        hRule(cr, r.hideFooter - r.rule, kMargin, W() - kMargin);
+
+        drawText(cr, "Hide bottom bar", label, {kMargin, r.hideFooter + 4, w - 180, 50}, 1);
+        drawText(cr, "Hides the reading footer for a full-height page. Controls stay in the menu.", value,
+                 {kMargin, r.hideFooter + 58, w - 180, 90}, 2);
+        drawToggle(cr, hideFooterToggleRect(), hideFooter_);
         return;
     }
 
@@ -517,6 +525,15 @@ void SettingsScreen::onGesture(const Gesture& g, Nav& nav) {
             saveSettings(nav.library(), nav.device(), st);
             fullscreen_ = st.fullscreenReading;
             nav.damage({0, displayRows().fullscreen, W(), 160}, Waveform::Ui);
+            return;
+        }
+        const Rect hfRow{kMargin, displayRows().hideFooter - displayRows().rule, W() - 2 * kMargin, 160};
+        if (hideFooterToggleRect().contains(g.pos) || hfRow.contains(g.pos)) {
+            AppSettings st = loadSettings(nav.library(), nav.device());
+            st.hideFooter = !hideFooter_;
+            saveSettings(nav.library(), nav.device(), st);
+            hideFooter_ = st.hideFooter;
+            nav.damage({0, displayRows().hideFooter, W(), 160}, Waveform::Ui);
             return;
         }
         return;

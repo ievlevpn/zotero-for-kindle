@@ -39,6 +39,10 @@ constexpr double kMinSize = 7, kMaxSize = 16, kSizeStep = 0.5;
 Rect ReaderMenus::topBarRect() { return {0, 0, W(), kTopH}; }
 Rect ReaderMenus::panelRect() { return {0, H() - kPanelH, W(), kPanelH}; }
 Rect ReaderMenus::backRect() { return {0, 0, 320, kTopH}; }
+Rect ReaderMenus::scratchIconRect() const {
+    if (!reader_.scribbleAvailable()) return {};
+    return {W() - kMargin - (showsPenOptions() ? 470 : 375), 30, 80, 80};
+}
 Rect ReaderMenus::penIconRect() { return {W() - kMargin - 375, 30, 80, 80}; }
 Rect ReaderMenus::searchRect() { return {W() - kMargin - 280, 30, 80, 80}; }
 Rect ReaderMenus::syncIconRect() { return {W() - kMargin - 185, 30, 80, 80}; }
@@ -766,7 +770,7 @@ void ReaderMenus::close(Nav& nav) {
 }
 
 void ReaderMenus::onPage(Nav& nav) {
-    nav.damage(ReaderScreen::pageArea(), Waveform::Quality);  // the page under the menus changed
+    nav.damage(reader_.activePageArea(), Waveform::Quality);  // the page under the menus changed
 }
 
 void ReaderMenus::onSyncEvent(const SyncEvent& e, Nav& nav) {
@@ -910,13 +914,14 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
     if (displayOpen_ && onDisplayTap(g.pos, nav)) return;
     if (penOpen_ && onPenTap(g.pos, nav)) return;
 
-    enum class Action { None, Back, Search, Sync, Contents, Zoom, MarkArea, AddNote, Notes, SavePreview, GoToPage, SliderTurn, Close };
+    enum class Action { None, Back, Scratch, Search, Sync, Contents, Zoom, MarkArea, AddNote, Notes, SavePreview, GoToPage, SliderTurn, Close };
     Action act = Action::None;
     int turnPage = 0;
     {
         MenuScaleScope scope(uiScale_);
         const auto frames = [&] { damageMenu(nav, cell(2).united(cell(3)), Waveform::Ui); };
         if (backRect().contains(g.pos)) act = Action::Back;
+        else if (const Rect sc = scratchIconRect(); !sc.empty() && sc.contains(g.pos)) act = Action::Scratch;
         else if (showsPenOptions() && penIconRect().contains(g.pos)) {
             penOpen_ = !penOpen_;
             if (displayOpen_) damageMenu(nav, displayPanelBounds(), Waveform::Quality);
@@ -989,6 +994,8 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
             else nav.sync().syncNow();
             nav.pop();
             return;
+        case Action::Scratch:
+            return reader_.openScratch(nav);  // closes menus and opens the Scratchpad drawer
         case Action::Search:
             nav.push(std::make_unique<BookSearchScreen>(reader_));
             return;
@@ -1051,8 +1058,29 @@ void ReaderMenus::draw(Canvas& canvas) {
         fillRect(cr, b, 235);
         centredText(cr, "Preview", badge, {b.x + 18, b.y, b.w - 36, b.h});
     } else {
-        const int rightReserve = showsPenOptions() ? 450 : 350;
-        centredText(cr, title, {kSerif, 9, 700}, {320, 30, W() - 320 - rightReserve, 90});
+        const bool hasScratch = !scratchIconRect().empty();
+        const int rightReserve = (showsPenOptions() ? 450 : 350) + (hasScratch ? 95 : 0);
+        centredText(cr, title, {kSerif, 9, 700}, {320, 30, std::max(0, W() - 320 - rightReserve), 90});
+    }
+    if (const Rect sc = scratchIconRect(); !sc.empty()) {
+        // Notepad/scratchpad icon: crisp rounded sheet with two faint ruled lines and pencil corner.
+        const double cx = sc.x + sc.w / 2.0, cy = sc.y + sc.h / 2.0;
+        cairo_save(cr);
+        gray(cr, kInk);
+        cairo_set_line_width(cr, 4.5);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        roundedRect(cr, cx - 18, cy - 22, 36, 44, 5);
+        cairo_stroke(cr);
+        cairo_set_line_width(cr, 3.5);
+        cairo_move_to(cr, cx - 9, cy - 8);
+        cairo_line_to(cr, cx + 9, cy - 8);
+        cairo_move_to(cr, cx - 9, cy + 4);
+        cairo_line_to(cr, cx + 9, cy + 4);
+        cairo_move_to(cr, cx - 9, cy + 15);
+        cairo_line_to(cr, cx + 2, cy + 15);
+        cairo_stroke(cr);
+        cairo_restore(cr);
     }
     if (showsPenOptions()) {
         const Rect pr = penIconRect();

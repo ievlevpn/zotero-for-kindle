@@ -22,7 +22,7 @@ bool isDeviceKey(const std::string& key) {
         "syncIntervalMinutes", "flashEvery",     "landscapeReading", "twoColumns",       "annotationColour",
         "penMode",             "penWidth",       "update:available", "update:checkedMs", "update:dismissed",
         "update:failedMs",     "colorScreen",    "pdfContrast",      "uiScale",          "fullscreenReading",
-        "scribblePageSize",    "scribbleSyncMode"};
+        "hideFooter",          "scribblePageSize", "scribbleSyncMode"};
     return keys.count(key) > 0;
 }
 

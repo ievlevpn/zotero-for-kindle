@@ -7,6 +7,7 @@
 #include "docs/document.h"
 #include "docs/engine_factory.h"
 #include "docs/trim_box.h"
+#include "screens/settings.h"
 #include "ui/canvas.h"
 
 using namespace zk;
@@ -408,4 +409,68 @@ TEST_CASE("reader: manual trim editor drags edges, persists per book, and re-ope
     ReaderRig otherBook(DocType::Pdf);
     CHECK_FALSE(otherBook.engineLayout().trimMargins);
     CHECK_FALSE(otherBook.engineLayout().hasTrimBox());
+}
+
+TEST_CASE("reader: Hide bottom bar expands pageArea, shows floating Back pill, and exposes Scratch in menus") {
+    ReaderRig rig(DocType::Pdf);
+    ScopedMetrics scribe(kScribe);  // 1860 x 2379: scribble controls available on PDF
+    rig.reader->onResize(rig.nav);
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().width == kScribe.width && rig.engineLayout().height == kScribe.height - 60; }));
+    CHECK_FALSE(rig.reader->hideFooter());
+    CHECK(rig.reader->footerVisible());
+    CHECK(rig.reader->activePageArea() == Rect{0, 0, kScribe.width, kScribe.height - 60});
+
+    // 1. Toggle Hide bottom bar in Settings -> Display and verify persistence.
+    SettingsScreen settings(Config{}, nullptr);
+    settings.onShow(rig.nav);
+    settings.onGesture(test::tapAt(settings.tabRect(1).center()), rig.nav);  // Display tab
+    REQUIRE(settings.activeTab() == SettingsScreen::Tab::Display);
+    {
+        Canvas c(kScribe.width, kScribe.height);
+        settings.draw(c);
+    }
+    settings.onGesture(test::tapAt(settings.hideFooterToggleRect().center()), rig.nav);
+    CHECK(loadSettings(rig.lib, rig.nav.device()).hideFooter);
+    CHECK_FALSE(loadSettings(rig.lib, rig.nav.device()).fullscreenReading);
+
+    // 2. Returning to ReaderScreen expands activePageArea and engine layout to full window height.
+    rig.reader->onShow(rig.nav);
+    CHECK(rig.reader->hideFooter());
+    CHECK_FALSE(rig.reader->footerVisible());
+    CHECK(rig.reader->activePageArea() == Rect{0, 0, kScribe.width, kScribe.height});
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().height == kScribe.height; }));
+
+    // 3. After a jump, floating Back pill appears and tapping it jumps back cleanly.
+    rig.reader->turnTo(5);
+    REQUIRE(rig.waitFor([&] { return rig.reader->page() == 5 && !rig.reader->turning(); }));
+    CHECK(rig.reader->backPillShown());
+    {
+        Canvas c(kScribe.width, kScribe.height);
+        rig.reader->draw(c);
+    }
+    rig.reader->onGesture(test::tapAt(ReaderScreen::backPillRect().center()), rig.nav);
+    REQUIRE(rig.waitFor([&] { return rig.reader->page() == 0 && !rig.reader->turning(); }));
+    CHECK_FALSE(rig.reader->backPillShown());
+
+    // 4. Reader menus expose the Scratchpad icon in the top bar; tapping it opens Scratchpad.
+    rig.reader->onGesture(test::tapAt({kScribe.width / 2, kScribe.height / 2}), rig.nav);
+    REQUIRE(rig.reader->menusOpen());
+    const Rect scratchIcon = rig.reader->menus()->scratchIconRect();
+    REQUIRE_FALSE(scratchIcon.empty());
+    {
+        Canvas c(kScribe.width, kScribe.height);
+        rig.reader->draw(c);
+    }
+    rig.reader->onGesture(test::tapAt(scratchIcon.center()), rig.nav);
+    CHECK_FALSE(rig.reader->menusOpen());
+    CHECK(rig.reader->scribbleOpen());
+
+    // 5. Turning Hide bottom bar back off (even with Fullscreen reading on) restores H - 60 height.
+    AppSettings st = loadSettings(rig.lib, rig.nav.device());
+    st.fullscreenReading = true;
+    st.hideFooter = false;
+    saveSettings(rig.lib, rig.nav.device(), st);
+    rig.reader->onShow(rig.nav);
+    CHECK(rig.reader->footerVisible());
+    REQUIRE(rig.waitFor([&] { return rig.engineLayout().height == kScribe.height - 60; }));
 }

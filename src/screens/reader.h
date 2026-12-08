@@ -100,8 +100,19 @@ public:
     bool turning() const { return turning_; }
     bool midTurn() const override { return turning_; }
 
-    static Rect pageArea();    // the window above the footer (1236 × 1487 on the PW5)
+    static Rect pageArea();    // default window above the 60 px footer (1236 × 1487 on the PW5)
     static Rect footerArea();  // the 60 px below it
+    bool hideFooter() const { return hideFooterSetting_; }
+    bool footerVisible() const { return !hideFooterSetting_; }
+    Rect activePageArea() const;  // full window when hideFooter is on, else pageArea()
+    bool scribbleAvailable() const { return scribbleControls(); }
+    void openScratch(Nav&);       // from ReaderMenus: closes menus and opens the Scratchpad drawer
+    static Rect backPillRect();
+    static Rect backPillHitRect();
+    bool backPillShown() const;
+    static Rect undoPillRect();
+    static Rect undoPillHitRect();
+    bool undoPillShown() const;
 
     int page() const { return page_; }
     bool ready() const { return image_ != nullptr; }
@@ -474,6 +485,7 @@ private:
     std::optional<PositionQuestion> question_;
     int twoColumnsSetting_ = -1;  // AppSettings::twoColumns
     bool fullscreenSetting_ = false;  // AppSettings::fullscreenReading
+    bool hideFooterSetting_ = false;  // AppSettings::hideFooter
     // Areas & Zoom to area.
     bool areaArmed_ = false, zoomArmed_ = false, areaDrawing_ = false;
     bool areaPen_ = false;  // drawn with the pen (its side button, Mark area, or Zoom area)

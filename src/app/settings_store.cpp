@@ -39,6 +39,7 @@ AppSettings loadSettings(Library& lib, const DeviceSettings& dev) {
     if (const auto v = dev.get("landscapeReading")) s.landscapeReading = *v == "1";
     if (const auto v = dev.get("colorScreen")) s.colorScreen = *v != "0";
     if (const auto v = dev.get("fullscreenReading")) s.fullscreenReading = *v == "1";
+    if (const auto v = dev.get("hideFooter")) s.hideFooter = *v == "1";
     auto j = nlohmann::json::parse(lib.metaValue("settings"), nullptr, false);
     if (j.is_object() && j.contains("homeScreen") && j["homeScreen"].is_string()) s.homeScreen = j["homeScreen"].get<std::string>();
     return s;
@@ -56,6 +57,7 @@ void saveSettings(Library& lib, DeviceSettings& dev, const AppSettings& s) {
     if (s.pdfContrast != 2 || dev.get("pdfContrast")) batch.emplace_back("pdfContrast", std::to_string(std::clamp(s.pdfContrast, 0, 3)));
     if (s.uiScale != 0 || dev.get("uiScale")) batch.emplace_back("uiScale", std::to_string(std::clamp(s.uiScale, 0, 3)));
     if (s.fullscreenReading || dev.get("fullscreenReading")) batch.emplace_back("fullscreenReading", s.fullscreenReading ? "1" : "0");
+    if (s.hideFooter || dev.get("hideFooter")) batch.emplace_back("hideFooter", s.hideFooter ? "1" : "0");
     if (s.scribblePageSize != 0 || dev.get("scribblePageSize"))
         batch.emplace_back("scribblePageSize", std::to_string(std::clamp(s.scribblePageSize, 0, 3)));
     if (s.scribbleSyncMode != 0 || dev.get("scribbleSyncMode"))

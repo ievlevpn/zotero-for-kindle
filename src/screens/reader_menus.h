@@ -34,6 +34,7 @@ public:
     static Rect topBarRect();
     static Rect panelRect();
     static Rect backRect();
+    Rect scratchIconRect() const;  // top bar: opens Scratchpad drawer (PDFs with scribble controls)
     static Rect penIconRect();   // top bar: opens Pen & Highlight panel (pen-enabled Kindles)
     static Rect searchRect();
     static Rect syncIconRect();
