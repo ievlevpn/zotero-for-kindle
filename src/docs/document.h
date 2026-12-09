@@ -126,6 +126,7 @@ struct HighlightBox {
     std::vector<std::vector<Point>> paths;  // Ink: device points
     int strokePx = 3;                       // Ink: pen width on the page
     std::string color;                      // the Zotero colour ("#ffd400"): drawn in it on color screens
+    bool hasComment = false;                // Highlight/Underline: carries a non-empty comment (quiet in-page dot)
 };
 
 // Text the reader selected, with everything Zotero needs to place an annotation on it.

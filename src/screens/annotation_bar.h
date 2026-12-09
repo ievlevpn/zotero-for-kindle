@@ -29,6 +29,8 @@
 #include "platform/input.h"
 #include "screens/plugin_entries.h"
 #include "store/records.h"
+#include "ui/gesture.h"
+#include "ui/text_field.h"
 
 namespace zk {
 
@@ -50,7 +52,7 @@ class Nav;
 class TagRow {
 public:
     static constexpr int kChips = 4;
-    static constexpr int kH = 110;  // 9.3 mm
+    static constexpr int kH = 66;      // lightweight inline typographic tag strip (no bulky pills)
     static constexpr int kAdd = 1000;  // hit(): + Tag
 
     TagRow() = default;
@@ -60,7 +62,7 @@ public:
     const std::vector<std::string>& chips() const { return chips_; }
     const std::vector<std::string>& on() const { return on_; }
     bool isOn(const std::string& tag) const;
-    void setOn(std::vector<std::string> on) { on_ = std::move(on); }
+    void setOn(std::vector<std::string> on);
     // The chips as now (after + Tag chose a tag, which leads them then).
     void setChips(std::vector<std::string> chips);
     Rect chipRect(int i) const { return chipRects_[static_cast<size_t>(i)]; }
@@ -114,6 +116,13 @@ public:
     // Edit: optional middle button to convert highlight <-> underline ("" when not convertible).
     const std::string& convertLabel() const { return convertLabel_; }
     void setConvertLabel(std::string label) { convertLabel_ = std::move(label); }
+    // Edit: optional inline comment shown at the top of the card (paginated when long).
+    void setComment(std::string comment);
+    const std::string& comment() const { return comment_; }
+    int commentPages() const { return std::max(1, static_cast<int>(commentStarts_.size())); }
+    int commentPage() const { return commentPage_; }
+    bool turnCommentPage(int delta);
+    Rect commentPreviewRect() const { return commentRect_; }
     int buttonCount() const { return buttons(); }
     // View: the line it shows ("by Anna"), and the comment under it ("" none).
     const std::string& label() const { return label_; }
@@ -136,8 +145,8 @@ public:
     void draw(cairo_t*, bool color = false) const;
     Hit hit(Point) const;
 
-    static constexpr int kH = 250 + 12 + TagRow::kH;
-    static constexpr int kTextH = 124;  // Text: the buttons' row alone
+    static constexpr int kH = 26 + 104 + 16 + TagRow::kH + 14 + 80 + 6;  // Editorial Card (no comment)
+    static constexpr int kTextH = 96;  // Text: the editorial action row alone
 
 private:
     int buttons() const {
@@ -146,16 +155,18 @@ private:
              : mode_ == Mode::View   ? 0
                                      : 2 + !convertLabel_.empty();
     }
-    int height() const {
-        return mode_ == Mode::Text ? kTextH : mode_ == Mode::View ? (comment_.empty() ? kTextH : kViewLabelH + commentH_ + 44) : kH;
-    }
-    static constexpr int kViewLabelH = 90;  // View with a comment: the label's row above it
+    int height() const;
+    static constexpr int kViewLabelH = 82;  // View with a comment: the label's row above it
+    int cardWidth() const;
+    void layoutComment();
     void place(int h);
 
     Mode mode_;
-    Rect anchor_, rect_;
+    Rect anchor_, rect_, commentRect_;
     std::string colour_, label_, comment_, convertLabel_;
-    int commentH_ = 0;  // View: the comment's height (two lines at most)
+    int commentH_ = 0;  // Edit/View: rendered comment text height
+    std::vector<int> commentTops_, commentStarts_;
+    int commentPage_ = 0;
     bool more_ = false, working_ = false;
     std::vector<PluginAction> actions_;
     TagRow tags_;
@@ -204,7 +215,10 @@ public:
 
     void draw(cairo_t*, bool color = false) const;  // `color`: as AnnotationBar::draw
     Result onTap(Point, Nav&);
+    Result onGesture(const Gesture&, Nav&);  // full gesture handling in Comment mode (tap cursor, double-tap word, drag select)
+    bool onSwipe(Direction, Nav&);  // flips inline comment pages when paginated; returns true if handled
     Result onKey(const KeyEvent&, Nav&);
+    const TextField& commentField() const { return commentField_; }
 
 private:
     enum class State { Bar, Confirm, Comment };
@@ -214,7 +228,7 @@ private:
     AnnotationRecord annotation_;
     AnnotationBar bar_;
     State state_ = State::Bar;
-    std::string comment_;
+    TextField commentField_;
     std::string base_;  // the comment as the box opened with it: unchanged, nothing is saved
     Rect commentBox_;  // placed when the comment opens, above the keyboard as it is then
     bool changed_ = false;

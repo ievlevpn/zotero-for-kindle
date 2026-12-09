@@ -655,17 +655,21 @@ std::vector<HighlightBox> EpubEngine::highlights(int page, const std::vector<Ann
             ldomXPointer startXp = view_->getDocument()->createXPointer(Utf8ToUnicode(s.c_str()));
             ldomXPointer endXp = view_->getDocument()->createXPointer(Utf8ToUnicode(e.c_str()));
             if (startXp.isNull() || endXp.isNull()) continue;
+            const bool hasComment = a.comment.find_first_not_of(" \t\r\n") != std::string::npos;
             for (const Rect& box : windowRects(startXp, endXp)) {
                 out.push_back({a.key, box, shadeOf(a.color), a.type == "underline"});
                 out.back().color = a.color;
+                out.back().hasComment = hasComment;
             }
             continue;
         }
         auto r = dom_->resolve(cfiOf(a));
         if (!r) continue;
+        const bool hasComment = a.comment.find_first_not_of(" \t\r\n") != std::string::npos;
         for (const Rect& box : windowRects(r->start, r->end)) {
             out.push_back({a.key, box, shadeOf(a.color), a.type == "underline"});
             out.back().color = a.color;
+            out.back().hasComment = hasComment;
         }
     }
     return out;

@@ -25,6 +25,7 @@
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
+#include "ui/text_edit.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 
@@ -171,13 +172,15 @@ Rect drawnRect(const HighlightBox& b) {
     Rect r = b.rect;
     if (b.kind == HighlightBox::Kind::Text) r = {r.x, r.y, std::max(r.w, 40), std::max(r.h, b.fontPx + 8)};
     if (b.kind == HighlightBox::Kind::Note) r = r.united(noteIcon(b.rect));
+    if (b.kind == HighlightBox::Kind::Highlight && b.hasComment)
+        r = r.united({b.rect.x + b.rect.w - 6, b.rect.y - 8, 22, 24});
     return {r.x - 6, r.y - 6, r.w + 12, r.h + 12};
 }
 
 bool sameBox(const HighlightBox& a, const HighlightBox& b) {
     return a.annotationKey == b.annotationKey && a.rect == b.rect && a.shade == b.shade && a.underline == b.underline &&
            a.kind == b.kind && a.text == b.text && a.fontPx == b.fontPx && a.paths == b.paths && a.strokePx == b.strokePx &&
-           a.color == b.color;
+           a.color == b.color && a.hasComment == b.hasComment;
 }
 
 // What changed between two sets of highlight boxes: the boxes only one of them has, where they draw.
@@ -283,13 +286,21 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
     }
     cairo_surface_mark_dirty(c.surface());
 
-    // Text boxes, sticky notes, image areas and ink (PDF).
+    // Text boxes, sticky notes, image areas, ink (PDF), and quiet superscript comment dots.
     cairo_t* cr = c.cr();
     cairo_save(cr);
-    cairo_rectangle(cr, viewClip.x, viewClip.y, viewClip.w, viewClip.h);
+    const Rect cairoClip = viewClip.intersected(c.paintRegion());
+    cairo_rectangle(cr, cairoClip.x, cairoClip.y, cairoClip.w, cairoClip.h);
     cairo_clip(cr);
     if (panY != 0) cairo_translate(cr, 0, -panY);
+    std::vector<const HighlightBox*> commentEnds;
     for (const auto& b : boxes) {
+        if (b.kind == HighlightBox::Kind::Highlight && b.hasComment && !b.rect.empty()) {
+            auto it = std::find_if(commentEnds.begin(), commentEnds.end(),
+                                   [&](const HighlightBox* o) { return o->annotationKey == b.annotationKey; });
+            if (it != commentEnds.end()) *it = &b;
+            else commentEnds.push_back(&b);
+        }
         switch (b.kind) {
             case HighlightBox::Kind::Highlight:
                 break;
@@ -368,6 +379,24 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
                 cairo_stroke(cr);
                 break;
         }
+    }
+    // Option A: quiet superscript dot at the top-right end of the last rect for commented highlights/underlines.
+    for (const HighlightBox* b : commentEnds) {
+        const double cx = std::min(b->rect.x + b->rect.w + 3.0, double(viewClip.x + viewClip.w - 9));
+        const double cy = std::max(b->rect.y + 4.0, double(viewClip.y + panY + 9));
+        cairo_new_path(cr);
+        gray(cr, 255);
+        cairo_arc(cr, cx, cy, 8.0, 0, 2 * M_PI);
+        cairo_fill(cr);
+        if (color) {
+            const uint32_t v = zoteroRgb(b->color);
+            cairo_set_source_rgb(cr, ((v >> 16) & 0xff) * 0.62 / 255.0, ((v >> 8) & 0xff) * 0.62 / 255.0,
+                                 (v & 0xff) * 0.62 / 255.0);
+        } else {
+            gray(cr, kInk);
+        }
+        cairo_arc(cr, cx, cy, 5.5, 0, 2 * M_PI);
+        cairo_fill(cr);
     }
     cairo_restore(cr);
 }
@@ -1173,6 +1202,8 @@ void ReaderScreen::openMenus(Nav& nav) {
 
 bool ReaderScreen::dragsAtOnceFrom(Point at) const {
     return areaArmed_ || zoomArmed_ || (trimEditing_ && !trimWaitingPage_ && trimPreviewArea().contains(at)) ||
+           (editor_ && editor_->commenting() && editor_->rect().contains(at)) ||
+           (note_ && noteRect().contains(at)) ||
            (menus_ && menus_->dragsFrom(at)) || (scribble_ && !scribblePinArmed_ && scribble_->dragsAtOnceFrom(at));
 }
 
@@ -1528,7 +1559,14 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         if (positionBannerRect().contains(g.pos)) return;
     }
     if (editor_) {
-        if (editor_->commenting() && g.type != GestureType::Tap) return;  // typing: only a tap ends it
+        if (editor_->commenting()) {
+            if (g.type == GestureType::Tap || g.type == GestureType::DragStart || g.type == GestureType::DragMove ||
+                g.type == GestureType::DragEnd) {
+                if (editor_->onGesture(g, nav) == AnnotationEditor::Result::Closed) closeEditor(nav);
+            }
+            return;  // typing: swipes/long-presses keep it open
+        }
+        if (g.type == GestureType::Swipe && editor_->bar().rect().contains(g.start) && editor_->onSwipe(g.dir, nav)) return;
         if (g.type == GestureType::Tap && editor_->onTap(g.pos, nav) == AnnotationEditor::Result::Open) {
             if (editor_->takeChanged()) {
                 refreshHighlights(nav);
@@ -1544,15 +1582,19 @@ void ReaderScreen::onGesture(const Gesture& g, Nav& nav) {
         if (g.type == GestureType::Tap) return;
     }
     if (note_) {  // typing a note: Cancel discards; Save or tap elsewhere saves (empty: discards)
+        const Rect n = noteRect();
         if (g.type == GestureType::Tap) {
-            if (noteCancelRect(noteRect()).contains(g.pos)) return closeSelection(nav);
-            if (noteSaveRect(noteRect()).contains(g.pos) || !noteRect().contains(g.pos)) {
+            if (noteCancelRect(n).contains(g.pos)) return closeSelection(nav);
+            if (noteSaveRect(n).contains(g.pos) || !n.contains(g.pos)) {
                 const std::string text = note_->text();
                 if (notePlace_) return saveNote(text, nav);
                 if (text.find_first_not_of(" \t\n") == std::string::npos) return closeSelection(nav);
                 return saveSelection("highlight", text, nav);
             }
         }
+        const Rect text{n.x + 30, n.y + 84, n.w - 60, 110};
+        const Rect hit{n.x + 16, n.y + 72, n.w - 32, n.h - 100};
+        handleMultiLineEditGesture(*note_, g, {kSerif, 9, 400, false, kInk}, text, 2, hit, n, nav);
         return;
     }
     if (selecting_ || selection_) {
@@ -2330,6 +2372,7 @@ void ReaderScreen::saveSelection(const std::string& type, const std::string& com
     a.pageLabel = selection_->pageLabel;
     a.localOnly = !selection_->roundTrips;  // §7.5: never upload a place that doesn't round-trip
     a.tags = selTags_;  // the chips marked on the bar
+    const bool hasComment = comment.find_first_not_of(" \t\r\n") != std::string::npos;
     if (previewCanSave()) {
         a.key = "preview-ann-" + std::to_string(++previewAnnSeq_);
         const std::string key = a.key;
@@ -2337,6 +2380,7 @@ void ReaderScreen::saveSelection(const std::string& type, const std::string& com
         for (const Rect& r : selection_->rects) {
             HighlightBox b{key, r, shadeOf(colour_), type == "underline"};
             b.color = colour_;
+            b.hasComment = hasComment;
             highlights_.push_back(std::move(b));
         }
         nav.device().set(kColourKey, colour_);
@@ -2351,6 +2395,7 @@ void ReaderScreen::saveSelection(const std::string& type, const std::string& com
     for (const Rect& r : selection_->rects) {
         HighlightBox b{key, r, shadeOf(colour_), type == "underline"};
         b.color = colour_;
+        b.hasComment = hasComment;
         highlights_.push_back(std::move(b));
     }
     plugins::annotationEvent(nav.plugins(), nav.library(), "highlightCreated", key);
@@ -2688,7 +2733,7 @@ void ReaderScreen::draw(Canvas& canvas) {
         const TextStyle style{kSerif, 9, 400, false, empty ? kTertiary : kInk};
         const Rect text{n.x + 30, n.y + 84, n.w - 60, 110};
         if (empty) drawText(cr, "Type a note…", style, text, 2);
-        else drawTextLines(cr, note_->text(), style, text, firstOfLastLines(note_->text(), style, text.w, 2), 2);  // the end, where typing is
+        else drawEditableMultiLine(cr, *note_, style, text, 2, true);
         drawText(cr, "Return saves", {kSans, 6, 400, false, kTertiary}, {n.x + 30, n.y + n.h - 56, n.w - 60, 40}, 1,
                  Align::Right);
     }

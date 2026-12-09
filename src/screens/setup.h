@@ -71,6 +71,7 @@ public:
     void onGesture(const Gesture&, Nav&) override;
     void onKey(const KeyEvent&, Nav&) override;
     void onTick(Nav&) override;
+    bool dragsAtOnceFrom(Point at) const override;
     bool showsTabBar() const override { return false; }
 
     Mode mode() const { return mode_; }

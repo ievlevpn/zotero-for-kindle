@@ -39,6 +39,7 @@ public:
     void onKey(const KeyEvent&, Nav&) override;
     void onTick(Nav&) override;
     bool wantsKeyboard() const override { return searching_; }
+    bool dragsAtOnceFrom(Point at) const override;
     KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return !searching_; }
     static Rect searchRect();  // the tab's search icon

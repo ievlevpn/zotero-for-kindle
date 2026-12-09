@@ -921,6 +921,7 @@ std::vector<HighlightBox> PdfEngine::highlights(int page, const std::vector<Anno
             if (Rect{x0, y0, x1 - x0, y1 - y0}.intersected(frame).empty()) continue;  // on another view
             HighlightBox b{a.key, {x0, y0, x1 - x0, y1 - y0}, shadeOf(a.color), a.type == "underline"};
             b.color = a.color;
+            b.hasComment = a.comment.find_first_not_of(" \t\r\n") != std::string::npos;
             if (a.type == "text") {
                 b.kind = HighlightBox::Kind::Text;
                 b.text = a.comment;

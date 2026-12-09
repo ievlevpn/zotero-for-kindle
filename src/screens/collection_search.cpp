@@ -11,6 +11,7 @@
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
+#include "ui/text_edit.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 
@@ -131,7 +132,7 @@ void CollectionSearchScreen::draw(Canvas& canvas) {
     const bool empty = field_.text().empty();
     const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
     if (empty) centredText(cr, "Find a collection…", {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
-    else centredInputText(cr, field_.text() + "|", {kSans, 9, 400, false, kInk}, textBox);
+    else drawEditableSingleLine(cr, field_, {kSans, 9, 400, false, kInk}, textBox, true);
     const auto rects = resultRects();
     for (size_t i = 0; i < rects.size(); ++i) {
         const Result& r = shown_[firstShown() + i];
@@ -143,6 +144,8 @@ void CollectionSearchScreen::draw(Canvas& canvas) {
                  {kMargin, kHeaderH + 120, W() - 2 * kMargin, 100}, 2, Align::Center);
     if (sheet_) sheet_->draw(cr);
 }
+
+bool CollectionSearchScreen::dragsAtOnceFrom(Point at) const { return !sheet_ && SearchScreen::fieldRect().contains(at); }
 
 void CollectionSearchScreen::onGesture(const Gesture& g, Nav& nav) {
     if (sheet_) {  // any tap closes it; its buttons pin or keep, as in the Collections tab
@@ -179,11 +182,21 @@ void CollectionSearchScreen::onGesture(const Gesture& g, Nav& nav) {
         }
         return;
     }
+    const Rect f = SearchScreen::fieldRect();
+    const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
+    if ((g.type == GestureType::DragStart || g.type == GestureType::DragMove || g.type == GestureType::DragEnd) &&
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, f, f, nav)) {
+        return;
+    }
     if (g.type != GestureType::Tap) return;
-    if (headerBackRect().contains(g.pos) && !SearchScreen::fieldRect().contains(g.pos)) return leave(nav);
-    if (SearchScreen::fieldRect().contains(g.pos)) {
-        onShow(nav);  // the keyboard back (hidden by a sheet), the results above it
-        nav.redrawAll(Waveform::Quality);
+    if (headerBackRect().contains(g.pos) && !f.contains(g.pos)) return leave(nav);
+    if (f.contains(g.pos)) {
+        const Rect kbBefore = nav.keyboard().bounds();
+        nav.keyboard().show(KeyboardMode::Handwriting);
+        const Rect kb = nav.keyboard().bounds();
+        bottom_ = kb.empty() ? H() : kb.y;
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, f, f, nav);
+        if (kbBefore != kb || field_.text().empty()) nav.redrawAll(Waveform::Quality);
         return;
     }
     const auto rects = resultRects();

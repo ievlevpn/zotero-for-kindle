@@ -4,6 +4,7 @@
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
+#include "ui/text_edit.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 
@@ -108,7 +109,7 @@ void BookSearchScreen::draw(Canvas& canvas) {
         centredText(cr, reader_.webPage() ? "Search in this page…" : "Search in this book…",
                     {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
     } else {
-        centredInputText(cr, field_.text() + (keyboardShown_ ? "|" : ""), {kSans, 9, 400, false, kInk}, textBox);
+        drawEditableSingleLine(cr, field_, {kSans, 9, 400, false, kInk}, textBox, keyboardShown_);
     }
     if (!empty && !keyboardShown_) centredText(cr, "×", {kSans, 11, 500, false, kSecondary}, clearFieldRect());
     if (searching_) {
@@ -157,14 +158,26 @@ void BookSearchScreen::onKey(const KeyEvent& k, Nav& nav) {
     nav.damage(field(), becameEmpty ? Waveform::Ui : Waveform::Fast);
 }
 
+bool BookSearchScreen::dragsAtOnceFrom(Point at) const {
+    return field().contains(at) && (field_.text().empty() || !clearFieldRect().contains(at));
+}
+
 void BookSearchScreen::onGesture(const Gesture& g, Nav& nav) {
     if (g.type == GestureType::Swipe && !hits_.empty()) {
         const bool moved = g.dir == Direction::Up ? pager_.next() : g.dir == Direction::Down && pager_.prev();
         if (moved) nav.damage({0, kHeaderH, W(), areaBottom_ - kHeaderH}, Waveform::Quality);
         return;
     }
+    const Rect f = field();
+    const int rightPad = field_.text().empty() ? 24 : 88;
+    const Rect textBox{f.x + 96, f.y, f.w - 96 - rightPad, f.h};
+    const Rect editHit{f.x, f.y, f.w - (field_.text().empty() ? 0 : 88), f.h};
+    if ((g.type == GestureType::DragStart || g.type == GestureType::DragMove || g.type == GestureType::DragEnd) &&
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, editHit, f, nav)) {
+        return;
+    }
     if (g.type != GestureType::Tap) return;
-    if (headerBackRect().contains(g.pos) && !field().contains(g.pos)) {
+    if (headerBackRect().contains(g.pos) && !f.contains(g.pos)) {
         leave(nav);
         return;
     }
@@ -181,17 +194,18 @@ void BookSearchScreen::onGesture(const Gesture& g, Nav& nav) {
         nav.damage({0, 0, W(), H()}, Waveform::Quality);
         return;
     }
-    if (field().contains(g.pos)) {
+    if (f.contains(g.pos)) {
         keyboardShown_ = true;
         nav.keyboard().show(KeyboardMode::Handwriting);
         const Rect kb = nav.keyboard().bounds();
         const int nextBottom = kb.empty() ? H() : kb.y;
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, f, f, nav);
         if (nextBottom != areaBottom_) {  // opened without it (a selection's Search): hits above it now
             areaBottom_ = nextBottom;
             updatePager();
             nav.damage({0, kHeaderH, W(), H() - kHeaderH}, Waveform::Quality);
-        } else {
-            nav.damage(field(), Waveform::Fast);
+        } else if (field_.text().empty()) {
+            nav.damage(f, Waveform::Fast);
         }
         return;
     }

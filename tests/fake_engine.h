@@ -81,7 +81,10 @@ public:
         std::vector<HighlightBox> out = boxes(page, anns);
         for (auto& b : out)  // each in its annotation's colour
             for (const auto& a : anns)
-                if (a.key == b.annotationKey) b.color = a.color;
+                if (a.key == b.annotationKey) {
+                    b.color = a.color;
+                    b.hasComment = a.comment.find_first_not_of(" \t\r\n") != std::string::npos;
+                }
         return out;
     }
     std::vector<HighlightBox> boxes(int page, const std::vector<AnnotationRecord>& anns) {

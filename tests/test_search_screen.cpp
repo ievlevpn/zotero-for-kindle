@@ -138,3 +138,57 @@ TEST_CASE("search fix: a sync that changed nothing repaints nothing") {
     rig.screen.onSyncEvent(e, rig.nav);
     CHECK(rig.nav.damages.empty());
 }
+
+TEST_CASE("text field: cursor placement, mid-string edit, double-tap word select, drag select (Latin and Cyrillic)") {
+    if (!std::filesystem::exists("assets/fonts-device/Bookerly-Regular.ttf")) return;
+    addFontDir("assets/fonts-device");
+
+    TextField f;
+    f.setText("alpha beta gamma");
+    CHECK(f.cursor() == f.text().size());
+    CHECK_FALSE(f.hasSelection());
+
+    // Move cursor into the middle and insert / backspace at cursor.
+    f.setCursor(10);  // right after "alpha beta"
+    f.apply({KeyEvent::Code::Text, "!"});
+    CHECK(f.text() == "alpha beta! gamma");
+    CHECK(f.cursor() == 11);
+    f.apply({KeyEvent::Code::Backspace, ""});
+    CHECK(f.text() == "alpha beta gamma");
+
+    // Double-tap selects whole word; typing replaces selection.
+    f.handleTap(7, {200, 50}, 100);
+    CHECK_FALSE(f.hasSelection());
+    CHECK(f.handleTap(7, {205, 52}, 300));
+    CHECK(f.hasSelection());
+    CHECK(f.selectedText() == "beta");
+    f.apply({KeyEvent::Code::Text, "DELTA"});
+    CHECK(f.text() == "alpha DELTA gamma");
+    CHECK_FALSE(f.hasSelection());
+
+    // Cyrillic UTF-8 double-tap & drag selection (backward drag: end < anchor).
+    f.setText("привет мир тест");
+    const size_t mirStart = f.text().find("мир");
+    f.selectWordAt(mirStart + 2);  // inside multi-byte UTF-8 word "мир"
+    CHECK(f.selectedText() == "мир");
+    f.apply({KeyEvent::Code::Backspace, ""});
+    CHECK(f.text() == "привет  тест");
+
+    // Drag selection in SearchScreen field (dragsAtOnceFrom + visual hit-testing).
+    Rig rig;
+    rig.type("hello world");
+    const Rect fieldR = SearchScreen::fieldRect();
+    CHECK(rig.screen.dragsAtOnceFrom(fieldR.center()));
+    // Tap near the left edge of the text box to place cursor at start, then type "say ".
+    const Point leftEdge{fieldR.x + 96, fieldR.y + fieldR.h / 2};
+    rig.screen.onGesture(Gesture{GestureType::Tap, leftEdge, leftEdge, Direction::None, 100}, rig.nav);
+    rig.type("say ");
+    // Verify drawing with selection renders cleanly without error.
+    const Point dragEnd{fieldR.x + 260, fieldR.y + fieldR.h / 2};
+    rig.screen.onGesture(Gesture{GestureType::DragStart, dragEnd, leftEdge}, rig.nav);
+    rig.screen.onGesture(Gesture{GestureType::DragEnd, dragEnd, leftEdge}, rig.nav);
+    Canvas c(1236, 1547);
+    rig.screen.draw(c);
+    rig.screen.onKey({KeyEvent::Code::Return, ""}, rig.nav);
+    CHECK(rig.screen.results().rows().empty());  // "say hello world" searched without crash
+}

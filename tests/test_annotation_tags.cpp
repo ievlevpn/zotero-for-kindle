@@ -623,7 +623,7 @@ TEST_CASE("annotation tags: a book's notes have the Tag filter too, with its tag
 
 // ---- fit -----------------------------------------------------------------------------------------
 
-TEST_CASE("annotation tags: the tag row fits the bar on the PW5, KT4 and Scribe, chips at least 9 mm tall") {
+TEST_CASE("annotation tags: the lightweight inline tag row fits the bar on PW5, KT4 and Scribe") {
     for (const Metrics* m : {&kPw5, &kKt4, &kScribe}) {
         ScopedMetrics s(*m);
         INFO(m->device);
@@ -642,8 +642,8 @@ TEST_CASE("annotation tags: the tag row fits the bar on the PW5, KT4 and Scribe,
                 for (int i = 0; i < 4; ++i) all.push_back(row.chipRect(i));
                 all.push_back(row.addRect());
                 for (size_t i = 0; i < all.size(); ++i) {
-                    CHECK(all[i].h >= 106);  // 9 mm at 300 ppi
-                    CHECK(all[i].w >= 106);
+                    CHECK(all[i].h >= 60);  // lightweight inline tag strip, easy touch target without bulky pills
+                    CHECK(all[i].w >= 64);
                     CHECK(inside(all[i], row.rect()));
                     for (size_t j = i + 1; j < all.size(); ++j) CHECK(all[i].intersected(all[j]).empty());
                 }
@@ -663,7 +663,7 @@ TEST_CASE("annotation tags: the tag row fits the bar on the PW5, KT4 and Scribe,
             NotePopup p(n, icon, page, {"methodology-and-identification", "to-cite", "replication", "later"});
             CHECK(inside(p.rect(), page));
             CHECK(inside(p.tags().rect(), p.rect()));
-            CHECK(p.tags().addRect().h >= 106);
+            CHECK(p.tags().addRect().h >= 60);
             CHECK(inside(p.tags().addRect(), p.tags().rect()));
             for (int i = 0; i < 4; ++i) CHECK(inside(p.tags().chipRect(i), p.tags().rect()));
         }
@@ -672,6 +672,65 @@ TEST_CASE("annotation tags: the tag row fits the bar on the PW5, KT4 and Scribe,
         CHECK(NotesScreen::tagButtonRect().x + NotesScreen::tagButtonRect().w <= NotesScreen::searchRect().x);
         CHECK(inside(BookNotesScreen::tagButtonRect(), {0, 0, m->width, kHeaderH}));
     }
+}
+
+TEST_CASE("annotation tags: multi-word substring search and case-sensitive priority ranking") {
+    Db db{Db::open(":memory:")};
+    Library lib{db};
+    FakeNav nav{lib};
+    TagPickerScreen::Options o;
+    o.source = [](Library&) {
+        return TagPickerScreen::Tags{
+            {"abc cde", 5},
+            {"xcdex", 4},
+            {"cde", 3},
+            {"Cde", 2},
+            {"abc Cde", 1},
+            {"тест слово", 2},
+            {"Слово Тест", 1},
+        };
+    };
+    TagPickerScreen picker([](const std::string&) {}, o);
+    picker.onShow(nav);
+
+    // Typing "cde" matches "abc cde", prioritizing exact case and word boundaries.
+    type(picker, nav, "cde");
+    REQUIRE(picker.suggestions().size() == 5);
+    CHECK(picker.suggestions()[0].first == "cde");      // exact case
+    CHECK(picker.suggestions()[1].first == "Cde");      // exact folded
+    CHECK(picker.suggestions()[2].first == "abc cde");  // case-sensitive word-start
+    CHECK(picker.suggestions()[3].first == "xcdex");    // case-sensitive substring
+    CHECK(picker.suggestions()[4].first == "abc Cde");  // case-insensitive word-start
+
+    // Trailing space (common with handwriting keyboard) still finds "abc cde".
+    picker.onKey({KeyEvent::Code::Text, " "}, nav);
+    REQUIRE(picker.suggestions().size() == 5);
+    CHECK(picker.suggestions()[2].first == "abc cde");
+
+    // Out-of-order multi-word query "cde abc" finds both "abc cde" and "abc Cde", exact-case first.
+    type(picker, nav, "abc");
+    REQUIRE(picker.suggestions().size() == 2);
+    CHECK(picker.suggestions()[0].first == "abc cde");
+    CHECK(picker.suggestions()[1].first == "abc Cde");
+
+    // Typing "Cde" prioritizes matching uppercase "Cde" and "abc Cde" ahead of lowercase matches.
+    TagPickerScreen picker2([](const std::string&) {}, o);
+    picker2.onShow(nav);
+    type(picker2, nav, "Cde");
+    REQUIRE(picker2.suggestions().size() == 5);
+    CHECK(picker2.suggestions()[0].first == "Cde");      // exact case
+    CHECK(picker2.suggestions()[1].first == "cde");      // exact folded
+    CHECK(picker2.suggestions()[2].first == "abc Cde");  // case-sensitive word-start
+    CHECK(picker2.suggestions()[3].first == "abc cde");  // case-insensitive word-start
+    CHECK(picker2.suggestions()[4].first == "xcdex");    // case-insensitive substring
+
+    // Cyrillic case-insensitive search with case-matching priority.
+    TagPickerScreen picker3([](const std::string&) {}, o);
+    picker3.onShow(nav);
+    type(picker3, nav, "Тест");
+    REQUIRE(picker3.suggestions().size() == 2);
+    CHECK(picker3.suggestions()[0].first == "Слово Тест");  // matching case prioritized
+    CHECK(picker3.suggestions()[1].first == "тест слово");  // case-insensitive match still found
 }
 
 // ---- goldens (PW5) -----------------------------------------------------------------------------------

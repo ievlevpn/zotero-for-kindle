@@ -11,6 +11,8 @@
 
 namespace zk {
 
+class TextField;
+
 struct TextStyle {
     const char* family;
     double size_pt;
@@ -76,5 +78,12 @@ std::string markupEscape(std::string_view s);
 
 // Family name of the font actually used for the first glyph run of `utf8` (for tests).
 std::string resolvedFamily(std::string_view utf8, const TextStyle& style);
+
+// Editable text rendering & hit-testing (caret + inverted selection highlight, UTF-8 safe).
+void drawEditableSingleLine(cairo_t* cr, const TextField& field, const TextStyle& style, Rect box, bool showCursor = true);
+size_t hitTestSingleLine(const TextField& field, const TextStyle& style, Rect box, Point p);
+void drawEditableMultiLine(cairo_t* cr, const TextField& field, const TextStyle& style, Rect box, int visibleLines,
+                           bool showCursor = true);
+size_t hitTestMultiLine(const TextField& field, const TextStyle& style, Rect box, int visibleLines, Point p);
 
 }  // namespace zk

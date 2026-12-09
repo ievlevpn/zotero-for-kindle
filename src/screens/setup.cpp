@@ -8,6 +8,7 @@
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
+#include "ui/text_edit.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 #include "zotero/api.h"
@@ -431,8 +432,13 @@ void SetupScreen::draw(Canvas& canvas) {
         cairo_set_line_width(cr, focus_ == i ? 4 : 3);
         roundedRect(cr, f.x + 2, f.y + 2, f.w - 4, f.h - 4, 14);
         cairo_stroke(cr);
-        const std::string v = shownValue(i) + (focus_ == i ? "|" : "");
-        centredText(cr, v, {kSans, 8.5, 400}, {f.x + 28, f.y, f.w - 56, f.h}, Align::Left);
+        const Rect textBox{f.x + 28, f.y, f.w - 56, f.h};
+        if (focus_ == i && i != 3 && !fields_[i].text().empty()) {
+            drawEditableSingleLine(cr, fields_[i], {kSans, 8.5, 400}, textBox, true);
+        } else {
+            const std::string v = shownValue(i) + (focus_ == i ? "|" : "");
+            centredText(cr, v, {kSans, 8.5, 400}, textBox, Align::Left);
+        }
     };
 
     drawField(0);
@@ -484,7 +490,18 @@ void SetupScreen::draw(Canvas& canvas) {
     }
 }
 
+bool SetupScreen::dragsAtOnceFrom(Point at) const {
+    if (mode_ != Mode::Manual || checking_ || focus_ < 0 || focus_ == 3) return false;
+    return fieldRect(focus_).contains(at);
+}
+
 void SetupScreen::onGesture(const Gesture& g, Nav& nav) {
+    if (mode_ == Mode::Manual && !checking_ && focus_ >= 0 && focus_ != 3 &&
+        (g.type == GestureType::DragStart || g.type == GestureType::DragMove || g.type == GestureType::DragEnd)) {
+        const Rect f = fieldRect(focus_);
+        const Rect textBox{f.x + 28, f.y, f.w - 56, f.h};
+        if (handleSingleLineEditGesture(fields_[focus_], g, {kSans, 8.5, 400}, textBox, f, f, nav)) return;
+    }
     if (g.type != GestureType::Tap) return;
     if (canGoBack_ && headerBackRect().contains(g.pos)) {
         nav.keyboard().hide();
@@ -532,9 +549,16 @@ void SetupScreen::onGesture(const Gesture& g, Nav& nav) {
     const int visibleFields = webdavOpen_ ? kFields : 1;
     for (int i = 0; i < visibleFields; ++i) {
         if (fieldRect(i).contains(g.pos)) {
+            const bool alreadyFocused = (focus_ == i);
             focus_ = i;
             nav.keyboard().show();
-            nav.redrawAll(Waveform::Quality);
+            if (alreadyFocused && i != 3 && !fields_[i].text().empty()) {
+                const Rect f = fieldRect(i);
+                const Rect textBox{f.x + 28, f.y, f.w - 56, f.h};
+                handleSingleLineEditGesture(fields_[i], g, {kSans, 8.5, 400}, textBox, f, f, nav);
+            } else {
+                nav.redrawAll(Waveform::Quality);
+            }
             return;
         }
     }

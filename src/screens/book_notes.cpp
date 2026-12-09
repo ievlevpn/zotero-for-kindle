@@ -67,6 +67,7 @@ void BookNotesScreen::reload(Nav& nav) {
 }
 
 bool BookNotesScreen::wantsKeyboard() const { return editor_ && editor_->wantsKeyboard(); }
+bool BookNotesScreen::dragsAtOnceFrom(Point at) const { return editor_ && editor_->commenting() && editor_->rect().contains(at); }
 
 void BookNotesScreen::closeEditor(Nav& nav) {
     if (!editor_) return;
@@ -115,11 +116,18 @@ void BookNotesScreen::draw(Canvas& canvas) {
 
 void BookNotesScreen::onGesture(const Gesture& g, Nav& nav) {
     if (editor_) {
+        if (editor_->commenting()) {
+            if (g.type == GestureType::Tap || g.type == GestureType::DragStart || g.type == GestureType::DragMove ||
+                g.type == GestureType::DragEnd) {
+                if (editor_->onGesture(g, nav) == AnnotationEditor::Result::Closed) closeEditor(nav);
+            }
+            return;  // typing: swipes/long-presses keep it open
+        }
         // Lifting the finger (or drifting slightly) after the opening LongPress must not close the editor.
         if (g.type == GestureType::LongPressUp || g.type == GestureType::DragStart ||
             g.type == GestureType::DragMove || g.type == GestureType::DragEnd)
             return;
-        if (editor_->commenting() && g.type != GestureType::Tap) return;  // typing: only a tap ends it
+        if (g.type == GestureType::Swipe && editor_->bar().rect().contains(g.start) && editor_->onSwipe(g.dir, nav)) return;
         if (g.type == GestureType::Tap && editor_->onTap(g.pos, nav) == AnnotationEditor::Result::Open) {
             if (editor_->takeChanged()) {
                 reload(nav);

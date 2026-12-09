@@ -26,6 +26,7 @@ public:
     void onShow(Nav&) override;
     void onTick(Nav&) override;
     bool wantsKeyboard() const override { return keyboardShown_; }
+    bool dragsAtOnceFrom(Point at) const override;
     KeyboardMode keyboardMode() const override { return KeyboardMode::Handwriting; }
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return true; }  // turns with the reader

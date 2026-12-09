@@ -1,4 +1,5 @@
 #include "ui/text.h"
+#include "ui/text_field.h"
 
 #include <algorithm>
 
@@ -243,6 +244,207 @@ std::string resolvedFamily(std::string_view utf8, const TextStyle& style) {
     std::string family = pango_font_description_get_family(desc);
     pango_font_description_free(desc);
     return family;
+}
+
+namespace {
+
+size_t advanceUtf8(const std::string& s, int byteIndex, int trailing) {
+    size_t idx = std::min(static_cast<size_t>(std::max(0, byteIndex)), s.size());
+    for (int i = 0; i < trailing && idx < s.size(); ++i) {
+        const char* next = g_utf8_next_char(s.c_str() + idx);
+        idx = static_cast<size_t>(next - s.c_str());
+    }
+    return std::min(idx, s.size());
+}
+
+int computeSingleLineScroll(PangoLayout* layout, const TextField& field, Rect box, int& outLogicalW, int& outLogicalH,
+                            int& outCaretX) {
+    PangoRectangle logical{};
+    pango_layout_get_pixel_extents(layout, nullptr, &logical);
+    outLogicalW = logical.width;
+    outLogicalH = logical.height;
+    PangoRectangle strong{};
+    pango_layout_get_cursor_pos(layout, static_cast<int>(field.cursor()), &strong, nullptr);
+    outCaretX = PANGO_PIXELS(strong.x);
+    const int availW = std::max(1, box.w - 6);
+    int sx = field.scrollX();
+    if (logical.width <= availW) {
+        sx = 0;
+    } else {
+        if (outCaretX < sx) sx = outCaretX;
+        if (outCaretX > sx + availW) sx = outCaretX - availW;
+        sx = std::clamp(sx, 0, std::max(0, logical.width - availW));
+    }
+    field.setScrollX(sx);
+    return sx;
+}
+
+int computeMultiLineFirst(PangoLayout* layout, const TextField& field, const std::vector<int>& tops, int visibleLines) {
+    const int totalLines = std::max(1, static_cast<int>(tops.size()) - 1);
+    int cursorLine = 0, xPos = 0;
+    pango_layout_index_to_line_x(layout, static_cast<int>(field.cursor()), FALSE, &cursorLine, &xPos);
+    int fl = field.firstLine();
+    if (cursorLine < fl) fl = cursorLine;
+    if (cursorLine >= fl + visibleLines) fl = cursorLine - visibleLines + 1;
+    fl = std::clamp(fl, 0, std::max(0, totalLines - visibleLines));
+    field.setFirstLine(fl);
+    return fl;
+}
+
+}  // namespace
+
+void drawEditableSingleLine(cairo_t* cr, const TextField& field, const TextStyle& style, Rect box, bool showCursor) {
+    const std::string& text = field.text();
+    if (text.empty() || box.w <= 0) return;
+    Layout l = makeLayout(cr, text, style, 20000, 0, Align::Left);
+    int lw = 0, lh = 0, caretX = 0;
+    const int sx = computeSingleLineScroll(l.layout, field, box, lw, lh, caretX);
+    const int y0 = box.y + (box.h - lh) / 2;
+
+    cairo_save(cr);
+    cairo_rectangle(cr, box.x, box.y, box.w, box.h);
+    cairo_clip(cr);
+
+    const double g = style.gray / 255.0;
+    cairo_set_source_rgb(cr, g, g, g);
+    cairo_move_to(cr, box.x - sx, y0);
+    pango_cairo_show_layout(cr, l.layout);
+
+    if (field.hasSelection()) {
+        PangoLayoutLine* line = pango_layout_get_line_readonly(l.layout, 0);
+        if (line) {
+            int* ranges = nullptr;
+            int nRanges = 0;
+            pango_layout_line_get_x_ranges(line, static_cast<int>(field.selStart()), static_cast<int>(field.selEnd()),
+                                           &ranges, &nRanges);
+            for (int r = 0; r < nRanges; ++r) {
+                const int rx0 = box.x - sx + PANGO_PIXELS(ranges[2 * r]);
+                const int rx1 = box.x - sx + PANGO_PIXELS(ranges[2 * r + 1]);
+                const int rw = std::max(2, rx1 - rx0);
+                cairo_save(cr);
+                cairo_rectangle(cr, rx0, y0, rw, lh);
+                cairo_set_source_rgb(cr, 0, 0, 0);
+                cairo_fill_preserve(cr);
+                cairo_clip(cr);
+                cairo_set_source_rgb(cr, 1, 1, 1);
+                cairo_move_to(cr, box.x - sx, y0);
+                pango_cairo_show_layout(cr, l.layout);
+                cairo_restore(cr);
+            }
+            g_free(ranges);
+        }
+    } else if (showCursor) {
+        cairo_set_source_rgb(cr, g, g, g);
+        cairo_rectangle(cr, box.x - sx + caretX, y0 + 2, 3, std::max(8, lh - 4));
+        cairo_fill(cr);
+    }
+
+    cairo_restore(cr);
+    cairo_new_path(cr);
+}
+
+size_t hitTestSingleLine(const TextField& field, const TextStyle& style, Rect box, Point p) {
+    const std::string& text = field.text();
+    if (text.empty() || box.w <= 0) return 0;
+    Layout l = makeLayout(nullptr, text, style, 20000, 0, Align::Left);
+    int lw = 0, lh = 0, caretX = 0;
+    const int sx = computeSingleLineScroll(l.layout, field, box, lw, lh, caretX);
+    const int lx = (p.x - box.x + sx) * PANGO_SCALE;
+    if (lx <= 0) return 0;
+    if (lx >= lw * PANGO_SCALE) return text.size();
+    int index = 0, trailing = 0;
+    pango_layout_xy_to_index(l.layout, lx, 0, &index, &trailing);
+    return advanceUtf8(text, index, trailing);
+}
+
+void drawEditableMultiLine(cairo_t* cr, const TextField& field, const TextStyle& style, Rect box, int visibleLines,
+                           bool showCursor) {
+    const std::string& text = field.text();
+    if (text.empty() || box.w <= 0 || visibleLines <= 0) return;
+    Layout l = makeLayout(cr, text, style, box.w, 0, Align::Left);
+    const std::vector<int> tops = topsOf(l.layout);
+    const int fl = computeMultiLineFirst(l.layout, field, tops, visibleLines);
+
+    cairo_save(cr);
+    cairo_rectangle(cr, box.x - 2, box.y - 2, box.w + 6, box.h + 4);
+    cairo_clip(cr);
+
+    showLines(cr, l.layout, style.gray, box, fl, visibleLines);
+
+    if (field.hasSelection()) {
+        const int selA = static_cast<int>(field.selStart());
+        const int selB = static_cast<int>(field.selEnd());
+        PangoLayoutIter* it = pango_layout_get_iter(l.layout);
+        int topPango = 0;
+        for (int i = 0; i < fl + visibleLines; ++i) {
+            PangoRectangle logical{};
+            pango_layout_iter_get_line_extents(it, nullptr, &logical);
+            if (i == fl) topPango = logical.y;
+            if (i >= fl) {
+                PangoLayoutLine* line = pango_layout_iter_get_line_readonly(it);
+                const int lineStart = line->start_index;
+                const int lineEnd = lineStart + line->length;
+                const int a = std::max(selA, lineStart);
+                const int b = std::min(selB, lineEnd);
+                if (a < b) {
+                    int* ranges = nullptr;
+                    int nRanges = 0;
+                    pango_layout_line_get_x_ranges(line, a, b, &ranges, &nRanges);
+                    const int baseline = pango_layout_iter_get_baseline(it);
+                    const int ly = box.y + PANGO_PIXELS(logical.y - topPango);
+                    const int lh = std::max(4, PANGO_PIXELS(logical.height));
+                    for (int r = 0; r < nRanges; ++r) {
+                        const int rx0 = box.x + PANGO_PIXELS(ranges[2 * r]);
+                        const int rx1 = box.x + PANGO_PIXELS(ranges[2 * r + 1]);
+                        const int rw = std::max(2, rx1 - rx0);
+                        cairo_save(cr);
+                        cairo_rectangle(cr, rx0, ly, rw, lh);
+                        cairo_set_source_rgb(cr, 0, 0, 0);
+                        cairo_fill_preserve(cr);
+                        cairo_clip(cr);
+                        cairo_set_source_rgb(cr, 1, 1, 1);
+                        cairo_move_to(cr, box.x + logical.x / double(PANGO_SCALE),
+                                      box.y + (baseline - topPango) / double(PANGO_SCALE));
+                        pango_cairo_show_layout_line(cr, line);
+                        cairo_restore(cr);
+                    }
+                    g_free(ranges);
+                }
+            }
+            if (!pango_layout_iter_next_line(it)) break;
+        }
+        pango_layout_iter_free(it);
+    } else if (showCursor) {
+        PangoRectangle strong{};
+        pango_layout_get_cursor_pos(l.layout, static_cast<int>(field.cursor()), &strong, nullptr);
+        const int topPx = fl < static_cast<int>(tops.size()) ? tops[static_cast<size_t>(fl)] : 0;
+        const int cx = box.x + PANGO_PIXELS(strong.x);
+        const int cy = box.y + PANGO_PIXELS(strong.y) - topPx;
+        const int ch = std::max(8, PANGO_PIXELS(strong.height));
+        const double g = style.gray / 255.0;
+        cairo_set_source_rgb(cr, g, g, g);
+        cairo_rectangle(cr, cx, cy + 2, 3, std::max(8, ch - 4));
+        cairo_fill(cr);
+    }
+
+    cairo_restore(cr);
+    cairo_new_path(cr);
+}
+
+size_t hitTestMultiLine(const TextField& field, const TextStyle& style, Rect box, int visibleLines, Point p) {
+    const std::string& text = field.text();
+    if (text.empty() || box.w <= 0 || visibleLines <= 0) return 0;
+    Layout l = makeLayout(nullptr, text, style, box.w, 0, Align::Left);
+    const std::vector<int> tops = topsOf(l.layout);
+    const int fl = computeMultiLineFirst(l.layout, field, tops, visibleLines);
+    const int minY = tops[static_cast<size_t>(fl)];
+    const int lastIdx = std::min(static_cast<int>(tops.size()) - 1, fl + visibleLines);
+    const int maxY = std::max(minY, tops[static_cast<size_t>(lastIdx)] - 1);
+    const int lx = std::max(0, p.x - box.x) * PANGO_SCALE;
+    const int ly = std::clamp(minY + (p.y - box.y), minY, maxY) * PANGO_SCALE;
+    int index = 0, trailing = 0;
+    pango_layout_xy_to_index(l.layout, lx, ly, &index, &trailing);
+    return advanceUtf8(text, index, trailing);
 }
 
 }  // namespace zk

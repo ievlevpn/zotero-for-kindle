@@ -5,6 +5,7 @@
 #include "ui/metrics.h"
 #include "ui/paint.h"
 #include "ui/text.h"
+#include "ui/text_edit.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
 
@@ -152,7 +153,7 @@ void SearchScreen::draw(Canvas& canvas) {
     const std::string placeholder = scopeKey_.empty() ? "Search your library…" : "Search in " + scopeName_ + "…";
     const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
     if (empty) centredText(cr, placeholder, {kSans, 9, 400, false, kTertiary}, textBox, Align::Left);
-    else centredInputText(cr, field_.text() + "|", {kSans, 9, 400, false, kInk}, textBox);
+    else drawEditableSingleLine(cr, field_, {kSans, 9, 400, false, kInk}, textBox, true);
     if (const Rect c = scopeRect(); !c.empty()) {  // "In: Economics ✕"
         gray(cr, kInk);
         cairo_set_line_width(cr, 3);
@@ -212,10 +213,18 @@ void SearchScreen::onGesture(const Gesture& g, Nav& nav) {
         leave(nav);
         return;
     }
-    if (g.type == GestureType::Tap && fieldRect().contains(g.pos)) {
+    const Rect f = fieldRect();
+    const Rect textBox{f.x + 96, f.y, f.w - 120, f.h};
+    if (g.type == GestureType::Tap && f.contains(g.pos)) {
+        const Rect kbBefore = nav.keyboard().bounds();
         nav.keyboard().show(KeyboardMode::Handwriting);
         layout(nav);
-        nav.redrawAll(Waveform::Quality);
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, f, f, nav);
+        if (kbBefore != nav.keyboard().bounds() || field_.text().empty()) nav.redrawAll(Waveform::Quality);
+        return;
+    }
+    if ((g.type == GestureType::DragStart || g.type == GestureType::DragMove || g.type == GestureType::DragEnd) &&
+        handleSingleLineEditGesture(field_, g, {kSans, 9, 400, false, kInk}, textBox, f, f, nav)) {
         return;
     }
     if (g.type == GestureType::Tap && scopeRect().contains(g.pos)) {  // ✕: the whole library

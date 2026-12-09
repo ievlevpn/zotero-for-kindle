@@ -612,7 +612,7 @@ TEST_CASE("snapshots: the reader opens a web page; the selection bar has no colo
     CHECK_FALSE(bar->hasColours());
     CHECK(bar->rect().h == AnnotationBar::kTextH);
     CHECK(bar->hit(bar->buttonRect(0).center()).action == AnnotationBar::Action::Search);
-    CHECK(bar->buttonRect(0).w == bar->rect().w - 40);  // the one button, the bar's width
+    CHECK(bar->buttonRect(0).w == bar->rect().w - 5);  // single full-width editorial action (minus shadow margin)
     CHECK(bar->hit(bar->buttonRect(1).center()).action == AnnotationBar::Action::None);
 
     // Search: this page's search, for those words, at once; nothing saved.

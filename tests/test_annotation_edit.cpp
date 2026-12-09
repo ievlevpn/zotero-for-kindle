@@ -300,3 +300,91 @@ TEST_CASE("annotation edit: a comment left as it was saves nothing (Return or a 
     rig.tap({600, 100});
     CHECK_FALSE(rig.lib.annotation("EDITME01")->dirty);
 }
+
+TEST_CASE("annotation edit: commented highlight shows superscript dot, inline comment preview, swipe paging, and tap-to-edit") {
+    Rig rig;
+    // Initially no comment: no comment dot, no inline preview rect.
+    REQUIRE(rig.reader->highlights().size() == 1);
+    CHECK_FALSE(rig.reader->highlights()[0].hasComment);
+    rig.tap(kOnBox);
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->bar().commentPreviewRect().empty());
+    const int bareHeight = rig.editor()->bar().rect().h;
+    rig.tap({600, 1200});  // close
+
+    // Add a multi-page comment to the highlight.
+    auto a = *rig.lib.annotation("EDITME01");
+    a.comment.clear();
+    for (int i = 0; i < 24; ++i) a.comment += "Compare this assumption with Theorem 3.2 in Kallenberg. ";
+    rig.lib.upsertAnnotation(a);
+    SyncEvent ready;
+    ready.kind = SyncEvent::Kind::AnnotationsReady;
+    ready.attachmentKey = "EP000003";
+    rig.reader->onSyncEvent(ready, rig.nav);
+    REQUIRE(rig.waitFor([&] { return !rig.reader->highlights().empty() && rig.reader->highlights()[0].hasComment; }));
+
+    // Rendering draws the superscript dot at the top-right end of the highlight box.
+    Canvas c(1236, 1547);
+    rig.reader->draw(c);
+    cairo_surface_flush(c.surface());
+    const auto* px = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(c.surface()));
+    const int stride = cairo_image_surface_get_stride(c.surface()) / 4;
+    // Highlight box is {100, 200, 600, 50}; dot centre is at (703, 204).
+    const uint32_t dotPixel = px[204 * stride + 703] & 0xff;
+    CHECK(dotPixel < 60);  // dark ink dot
+
+    // Tapping the highlight opens the Editorial Card with inline comment preview & pagination.
+    rig.tap(kOnBox);
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->bar().rect().h > bareHeight);
+    CHECK_FALSE(rig.editor()->bar().commentPreviewRect().empty());
+    CHECK(rig.editor()->bar().commentPages() > 1);
+    CHECK(rig.editor()->bar().commentPage() == 0);
+
+    // Swiping left on the card flips to page 2 without closing the editor.
+    const Point cardMid = rig.editor()->bar().rect().center();
+    rig.reader->onGesture(Gesture{GestureType::Swipe, {cardMid.x - 150, cardMid.y}, cardMid, Direction::Left}, rig.nav);
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->bar().commentPage() == 1);
+
+    // Tapping the comment preview itself opens the comment editor directly.
+    rig.tap(rig.editor()->bar().commentPreviewRect().center());
+    REQUIRE(rig.editor());
+    CHECK(rig.editor()->commenting());
+}
+
+TEST_CASE("annotation edit: comment box supports cursor movement, double-tap word select, and drag selection") {
+    Rig rig;
+    auto a = *rig.lib.annotation("EDITME01");
+    a.comment = "hello world again";
+    rig.lib.upsertAnnotation(a);
+    rig.tap(kOnBox);
+    rig.tap(rig.editor()->bar().buttonRect(0).center());  // Edit note
+    REQUIRE(rig.editor()->commenting());
+    const Rect box = rig.editor()->rect();
+    CHECK(rig.reader->dragsAtOnceFrom(box.center()));
+
+    // Double-tap on the first word ("hello") selects it, then typing replaces only that word.
+    const Point onHello{box.x + 65, box.y + 105};
+    rig.reader->onGesture(Gesture{GestureType::Tap, onHello, onHello, Direction::None, 100}, rig.nav);
+    rig.reader->onGesture(Gesture{GestureType::Tap, onHello, onHello, Direction::None, 250}, rig.nav);
+    CHECK(rig.editor()->commentField().hasSelection());
+    CHECK(rig.editor()->commentField().selectedText() == "hello");
+    rig.reader->onKey(KeyEvent{KeyEvent::Code::Text, "hi"}, rig.nav);
+    CHECK(rig.editor()->commentField().text() == "hi world again");
+
+    // Drag across the start of the text and press Backspace to delete the selection.
+    const Point dragStart{box.x + 30, box.y + 105};
+    const Point dragEnd{box.x + 150, box.y + 105};
+    rig.reader->onGesture(Gesture{GestureType::DragStart, dragEnd, dragStart}, rig.nav);
+    rig.reader->onGesture(Gesture{GestureType::DragEnd, dragEnd, dragStart}, rig.nav);
+    CHECK(rig.editor()->commentField().hasSelection());
+    rig.reader->onKey(KeyEvent{KeyEvent::Code::Backspace, ""}, rig.nav);
+    CHECK_FALSE(rig.editor()->commentField().hasSelection());
+    CHECK(rig.editor()->commentField().text().size() < std::string("hi world again").size());
+
+    // Save via Return persists the edited comment.
+    const std::string finalComment = rig.editor()->commentField().text();
+    rig.reader->onKey(KeyEvent{KeyEvent::Code::Return, ""}, rig.nav);
+    CHECK(rig.lib.annotation("EDITME01")->comment == finalComment);
+}
