@@ -2,6 +2,10 @@
 #include "ui/text_field.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <tuple>
 
 #include <fontconfig/fontconfig.h>
 #include <pango/pangocairo.h>
@@ -16,6 +20,8 @@ constexpr double kDpi = 300.0;
 
 // FreeType/fontconfig font map on every platform, so the desktop renders like the device.
 // Recreated after addFontDir: a map caches the font set it was created with.
+std::atomic<uint64_t> gFontGen{1};
+
 PangoFontMap*& fontMapSlot() {
     static PangoFontMap* map = nullptr;
     return map;
@@ -27,12 +33,60 @@ PangoFontMap* fontMap() {
     return map;
 }
 
+struct FontKey {
+    std::string family;
+    int sizePango;
+    int weight;
+    bool italic;
+    bool operator<(const FontKey& o) const {
+        return std::tie(sizePango, weight, italic, family) < std::tie(o.sizePango, o.weight, o.italic, o.family);
+    }
+};
+
+struct FontDescCache {
+    std::map<FontKey, PangoFontDescription*> map;
+    ~FontDescCache() {
+        for (auto& [k, d] : map) pango_font_description_free(d);
+    }
+    const PangoFontDescription* get(const TextStyle& style) {
+        FontKey key{style.family ? style.family : "", static_cast<int>(style.size_pt * PANGO_SCALE), style.weight, style.italic};
+        auto it = map.find(key);
+        if (it != map.end()) return it->second;
+        PangoFontDescription* desc = pango_font_description_new();
+        pango_font_description_set_family(desc, key.family.c_str());
+        pango_font_description_set_size(desc, key.sizePango);
+        pango_font_description_set_weight(desc, static_cast<PangoWeight>(key.weight));
+        pango_font_description_set_style(desc, key.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+        map.emplace(std::move(key), desc);
+        return desc;
+    }
+};
+
+const PangoFontDescription* fontDescFor(const TextStyle& style) {
+    thread_local FontDescCache cache;
+    return cache.get(style);
+}
+
 struct Layout {
-    PangoContext* ctx;
-    PangoLayout* layout;
+    PangoContext* ctx = nullptr;
+    PangoLayout* layout = nullptr;
+    bool hasMatrix = false;
+    Layout() = default;
     Layout(PangoContext* c, PangoLayout* l) : ctx(c), layout(l) {}
     Layout(const Layout&) = delete;
-    Layout(Layout&& o) noexcept : ctx(o.ctx), layout(o.layout) { o.ctx = nullptr, o.layout = nullptr; }
+    Layout(Layout&& o) noexcept : ctx(o.ctx), layout(o.layout), hasMatrix(o.hasMatrix) { o.ctx = nullptr, o.layout = nullptr; }
+    Layout& operator=(Layout&& o) noexcept {
+        if (this != &o) {
+            if (layout) g_object_unref(layout);
+            if (ctx) g_object_unref(ctx);
+            ctx = o.ctx;
+            layout = o.layout;
+            hasMatrix = o.hasMatrix;
+            o.ctx = nullptr;
+            o.layout = nullptr;
+        }
+        return *this;
+    }
     ~Layout() {
         if (layout) g_object_unref(layout);
         if (ctx) g_object_unref(ctx);
@@ -41,46 +95,73 @@ struct Layout {
 
 void configure(Layout& l, cairo_t* cr, std::string_view utf8, const TextStyle& style, int width,
                int max_lines, Align align) {
-    if (cr) pango_cairo_update_context(cr, l.ctx);
-    pango_cairo_context_set_resolution(l.ctx, kDpi);
-    pango_layout_context_changed(l.layout);
+    if (cr) {
+        pango_cairo_update_context(cr, l.ctx);
+        pango_cairo_context_set_resolution(l.ctx, kDpi);
+        l.hasMatrix = true;
+        pango_layout_context_changed(l.layout);
+    } else if (l.hasMatrix) {
+        pango_context_set_matrix(l.ctx, nullptr);
+        pango_cairo_context_set_font_options(l.ctx, nullptr);
+        pango_cairo_context_set_resolution(l.ctx, kDpi);
+        l.hasMatrix = false;
+        pango_layout_context_changed(l.layout);
+    }
 
-    PangoFontDescription* desc = pango_font_description_new();
-    pango_font_description_set_family(desc, style.family);
-    pango_font_description_set_size(desc, static_cast<int>(style.size_pt * PANGO_SCALE));
-    pango_font_description_set_weight(desc, static_cast<PangoWeight>(style.weight));
-    pango_font_description_set_style(desc, style.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
-    pango_layout_set_font_description(l.layout, desc);
-    pango_font_description_free(desc);
-
+    pango_layout_set_font_description(l.layout, fontDescFor(style));
     pango_layout_set_width(l.layout, width * PANGO_SCALE);
     pango_layout_set_wrap(l.layout, PANGO_WRAP_WORD_CHAR);
     if (max_lines > 0) {
         pango_layout_set_height(l.layout, -max_lines);
         pango_layout_set_ellipsize(l.layout, PANGO_ELLIPSIZE_END);
+    } else {
+        pango_layout_set_height(l.layout, -1);  // Pango's default unset height (0 truncates to 1 line!)
+        pango_layout_set_ellipsize(l.layout, PANGO_ELLIPSIZE_NONE);
     }
+    pango_layout_set_justify(l.layout, align == Align::Justify ? TRUE : FALSE);
     switch (align) {
-        case Align::Left: pango_layout_set_alignment(l.layout, PANGO_ALIGN_LEFT); break;
+        case Align::Left:
+        case Align::Justify: pango_layout_set_alignment(l.layout, PANGO_ALIGN_LEFT); break;
         case Align::Center: pango_layout_set_alignment(l.layout, PANGO_ALIGN_CENTER); break;
         case Align::Right: pango_layout_set_alignment(l.layout, PANGO_ALIGN_RIGHT); break;
-        case Align::Justify:
-            pango_layout_set_alignment(l.layout, PANGO_ALIGN_LEFT);
-            pango_layout_set_justify(l.layout, TRUE);
-            break;
     }
+    // Always clear leftover attributes before plain text (a reused layout may have held markup).
+    pango_layout_set_attributes(l.layout, nullptr);
     if (style.markup) pango_layout_set_markup(l.layout, utf8.data(), static_cast<int>(utf8.size()));
     else pango_layout_set_text(l.layout, utf8.data(), static_cast<int>(utf8.size()));
 }
 
 long gLayouts = 0;
 
-Layout makeLayout(cairo_t* cr, std::string_view utf8, const TextStyle& style, int width, int max_lines,
-                  Align align) {
+Layout makeOwnedLayout(cairo_t* cr, std::string_view utf8, const TextStyle& style, int width, int max_lines,
+                       Align align) {
     ++gLayouts;
     PangoContext* ctx = pango_font_map_create_context(fontMap());
+    pango_cairo_context_set_resolution(ctx, kDpi);
     Layout l{ctx, pango_layout_new(ctx)};
     configure(l, cr, utf8, style, width, max_lines, align);
     return l;
+}
+
+// Reusable per-thread PangoContext + PangoLayout: avoids creating/destroying a context and layout
+// on every drawText/measureText call (~80–150x per UI repaint on Kindle ARM).
+Layout& scratchLayout(cairo_t* cr, std::string_view utf8, const TextStyle& style, int width, int max_lines,
+                      Align align) {
+    struct Slot {
+        uint64_t gen = 0;
+        Layout layout;
+    };
+    thread_local Slot slot;
+    const uint64_t gen = gFontGen.load(std::memory_order_acquire);
+    if (slot.gen != gen || !slot.layout.layout) {
+        PangoContext* ctx = pango_font_map_create_context(fontMap());
+        pango_cairo_context_set_resolution(ctx, kDpi);
+        slot.layout = Layout{ctx, pango_layout_new(ctx)};
+        slot.gen = gen;
+    }
+    ++gLayouts;
+    configure(slot.layout, cr, utf8, style, width, max_lines, align);
+    return slot.layout;
 }
 
 TextResult resultOf(PangoLayout* layout, std::string_view utf8) {
@@ -105,12 +186,13 @@ void addFontDir(const std::string& dir) {
         g_object_unref(map);  // live contexts keep their own reference
         map = nullptr;
     }
+    gFontGen.fetch_add(1, std::memory_order_release);
 }
 
 TextResult drawText(cairo_t* cr, std::string_view utf8, const TextStyle& style, Rect box, int max_lines,
                     Align align) {
     if (utf8.empty()) return {};
-    Layout l = makeLayout(cr, utf8, style, box.w, max_lines, align);
+    Layout& l = scratchLayout(cr, utf8, style, box.w, max_lines, align);
     // The box height is a limit too: drop lines (ellipsizing the last) until the text fits.
     for (TextResult m = resultOf(l.layout, utf8); m.height > box.h && max_lines > 1; m = resultOf(l.layout, utf8)) {
         max_lines = std::min(max_lines, m.lines) - 1;
@@ -126,6 +208,20 @@ TextResult drawText(cairo_t* cr, std::string_view utf8, const TextStyle& style, 
     return resultOf(l.layout, utf8);
 }
 
+TextResult drawTextCenteredY(cairo_t* cr, std::string_view utf8, const TextStyle& style, Rect box, Align align) {
+    if (utf8.empty()) return {};
+    Layout& l = scratchLayout(cr, utf8, style, box.w, 1, align);
+    const TextResult r = resultOf(l.layout, utf8);
+    const double g = style.gray / 255.0;
+    cairo_save(cr);
+    cairo_set_source_rgb(cr, g, g, g);
+    cairo_move_to(cr, box.x, box.y + (box.h - r.height) / 2);
+    pango_cairo_show_layout(cr, l.layout);
+    cairo_restore(cr);
+    cairo_new_path(cr);
+    return r;
+}
+
 int firstOfLastLines(std::string_view utf8, const TextStyle& style, int width, int count) {
     if (utf8.empty()) return 0;
     return std::max(0, measureText(utf8, style, width, 0).lines - count);
@@ -135,7 +231,7 @@ long layoutsMade() { return gLayouts; }
 
 TextResult measureText(std::string_view utf8, const TextStyle& style, int width, int max_lines) {
     if (utf8.empty()) return {};
-    Layout l = makeLayout(nullptr, utf8, style, width, max_lines, Align::Left);
+    Layout& l = scratchLayout(nullptr, utf8, style, width, max_lines, Align::Left);
     return resultOf(l.layout, utf8);
 }
 
@@ -182,14 +278,14 @@ void showLines(cairo_t* cr, PangoLayout* layout, uint8_t gray, Rect box, int fir
 
 std::vector<int> lineTops(std::string_view utf8, const TextStyle& style, int width) {
     if (utf8.empty()) return {0};
-    Layout l = makeLayout(nullptr, utf8, style, width, 0, Align::Left);
+    Layout& l = scratchLayout(nullptr, utf8, style, width, 0, Align::Left);
     return topsOf(l.layout);
 }
 
 void drawTextLines(cairo_t* cr, std::string_view utf8, const TextStyle& style, Rect box, int first, int count,
                    Align align) {
     if (utf8.empty() || count <= 0) return;
-    Layout l = makeLayout(cr, utf8, style, box.w, 0, align);
+    Layout& l = scratchLayout(cr, utf8, style, box.w, 0, align);
     showLines(cr, l.layout, style.gray, box, first, count);
 }
 
@@ -200,7 +296,7 @@ KeptText::KeptText(std::string_view utf8, const TextStyle& style, int width, int
     }
     // Laid out without a cairo context, as lineTops and measureText are: the plugin screens draw
     // untransformed, so the lines come out as a layout made for the canvas would.
-    Layout l = makeLayout(nullptr, utf8, style, width, max_lines, align);
+    Layout l = makeOwnedLayout(nullptr, utf8, style, width, max_lines, align);
     tops_ = topsOf(l.layout);
     layout_ = l.layout;
     ctx_ = l.ctx;
@@ -236,7 +332,7 @@ std::string markupEscape(std::string_view s) {
 
 std::string resolvedFamily(std::string_view utf8, const TextStyle& style) {
     if (utf8.empty()) return {};
-    Layout l = makeLayout(nullptr, utf8, style, 100000, 1, Align::Left);
+    Layout& l = scratchLayout(nullptr, utf8, style, 100000, 1, Align::Left);
     PangoLayoutLine* line = pango_layout_get_line_readonly(l.layout, 0);
     if (!line || !line->runs) return {};
     auto* run = static_cast<PangoGlyphItem*>(line->runs->data);
@@ -296,7 +392,7 @@ int computeMultiLineFirst(PangoLayout* layout, const TextField& field, const std
 void drawEditableSingleLine(cairo_t* cr, const TextField& field, const TextStyle& style, Rect box, bool showCursor) {
     const std::string& text = field.text();
     if (text.empty() || box.w <= 0) return;
-    Layout l = makeLayout(cr, text, style, 20000, 0, Align::Left);
+    Layout& l = scratchLayout(cr, text, style, 20000, 0, Align::Left);
     int lw = 0, lh = 0, caretX = 0;
     const int sx = computeSingleLineScroll(l.layout, field, box, lw, lh, caretX);
     const int y0 = box.y + (box.h - lh) / 2;
@@ -346,7 +442,7 @@ void drawEditableSingleLine(cairo_t* cr, const TextField& field, const TextStyle
 size_t hitTestSingleLine(const TextField& field, const TextStyle& style, Rect box, Point p) {
     const std::string& text = field.text();
     if (text.empty() || box.w <= 0) return 0;
-    Layout l = makeLayout(nullptr, text, style, 20000, 0, Align::Left);
+    Layout& l = scratchLayout(nullptr, text, style, 20000, 0, Align::Left);
     int lw = 0, lh = 0, caretX = 0;
     const int sx = computeSingleLineScroll(l.layout, field, box, lw, lh, caretX);
     const int lx = (p.x - box.x + sx) * PANGO_SCALE;
@@ -361,7 +457,7 @@ void drawEditableMultiLine(cairo_t* cr, const TextField& field, const TextStyle&
                            bool showCursor) {
     const std::string& text = field.text();
     if (text.empty() || box.w <= 0 || visibleLines <= 0) return;
-    Layout l = makeLayout(cr, text, style, box.w, 0, Align::Left);
+    Layout& l = scratchLayout(cr, text, style, box.w, 0, Align::Left);
     const std::vector<int> tops = topsOf(l.layout);
     const int fl = computeMultiLineFirst(l.layout, field, tops, visibleLines);
 
@@ -434,7 +530,7 @@ void drawEditableMultiLine(cairo_t* cr, const TextField& field, const TextStyle&
 size_t hitTestMultiLine(const TextField& field, const TextStyle& style, Rect box, int visibleLines, Point p) {
     const std::string& text = field.text();
     if (text.empty() || box.w <= 0 || visibleLines <= 0) return 0;
-    Layout l = makeLayout(nullptr, text, style, box.w, 0, Align::Left);
+    Layout& l = scratchLayout(nullptr, text, style, box.w, 0, Align::Left);
     const std::vector<int> tops = topsOf(l.layout);
     const int fl = computeMultiLineFirst(l.layout, field, tops, visibleLines);
     const int minY = tops[static_cast<size_t>(fl)];

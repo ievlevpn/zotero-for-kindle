@@ -51,11 +51,10 @@ struct RenderEvent {
 };
 
 // Rendered pages kept around the current one (the current, then the next, the previous and the one
-// after the next) are at most this many bytes. Color pages: three gray pages of the largest screen
-// (the Scribe's 1860 × 2480), so only two color ones on a Colorsoft (spec §Design 5: fewer pages,
-// the same memory). Gray pages: four of the largest screen there is (the Scribe ColorSoft's
-// 1986 × 2648), so two quick turns ahead are both already drawn there too.
-constexpr size_t kPageCacheBytes = size_t{3} * 1860 * 2480;
+// after the next) are at most this many bytes. Color pages: up to four ColorSoft RGB pages (~23 MB)
+// so both backward turns (current - 1) and quick double-taps hit the cache; Scribe ColorSoft caps
+// safely at two via pageCacheBudget's 2-page floor. Gray pages: four of the largest screen.
+constexpr size_t kPageCacheBytes = size_t{4} * 1236 * 1547 * 3;
 constexpr size_t kGrayPageCacheBytes = size_t{4} * 1986 * 2648;
 // The budget for pages of `pageBytes` each: kPageCacheBytes (for gray ones four pages, at most
 // kGrayPageCacheBytes), but always room for the current page and the next (a Scribe ColorSoft's color page is about the whole
@@ -115,6 +114,9 @@ public:
     // Empties the engine's resource cache (the app went to the background); pages drawn stay.
     void trimCaches();
     bool poll(RenderEvent&);  // UI thread, non-blocking
+    // Non-blocking UI-thread cache hit: returns a pre-rendered page immediately even while the
+    // worker thread is busy rendering another page or counting words in the background.
+    std::optional<RenderEvent> cachedPage(int page, uint64_t expectedLayoutId) const;
 
     // Waits (up to the timeout) for workers whose readers are gone to finish; before exit.
     static void waitForAll(int timeoutMs);

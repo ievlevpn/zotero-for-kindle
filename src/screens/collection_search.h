@@ -21,7 +21,7 @@ public:
         CollectionEntry entry;
         std::string path;  // "Economics › Labour markets"
     };
-    static constexpr int64_t kPauseMs = 700;
+    static constexpr int64_t kPauseMs = 350;
 
     explicit CollectionSearchScreen(std::function<void(const ItemRow&)> openItem, StatusFn status = {});
     void draw(Canvas&) override;

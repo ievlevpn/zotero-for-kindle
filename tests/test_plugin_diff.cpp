@@ -282,7 +282,9 @@ TEST_CASE("plugin diff: a section holding covers (a grid in a column, an item pi
         CHECK(diffTrees(la, layoutTree(b, blocksArea(), 0, &before)).empty());
         const auto d = diffTrees(la, lb);
         REQUIRE(d.size() == 1);
-        CHECK(d[0].rect == lb.children[1].rect);
+        // Recursive diff damages only the changed cover/grid inside the section, not unchanged sibling text.
+        CHECK(d[0].rect.intersected(lb.children[1].rect) == d[0].rect);
+        CHECK(d[0].rect.w * d[0].rect.h < lb.children[1].rect.w * lb.children[1].rect.h);
         CHECK(d[0].wave == Waveform::Quality);
     }
     // A column of text only is still Ui.
@@ -366,4 +368,30 @@ TEST_CASE("plugin diff: a block holding covers that appears or goes (a moved tri
     const auto d = diffTrees(layoutTree(c, blocksArea(), 0), layoutTree(e, blocksArea(), 0));
     REQUIRE(d.size() == 1);
     CHECK(d[0].wave == Waveform::Ui);
+}
+
+TEST_CASE("plugin diff: toggling one nested text inside a 2-column broadsheet only damages that widget") {
+    if (!fonts()) return;
+    ScopedMetrics m(kPw5);
+    const char* sheet = R"({"kind":"column","children":[
+      {"kind":"text","text":"THE MORNING GAZETTE","style":"title"},
+      {"kind":"row","children":[
+        {"kind":"column","width":"60%","children":[
+          {"kind":"text","text":"Article One","style":"body"},
+          {"kind":"text","id":"read1","text":"Mark read","style":"meta"}
+        ]},
+        {"kind":"column","width":"40%","children":[
+          {"kind":"text","text":"Weather: 12C","style":"body"},
+          {"kind":"text","text":"Agenda: 09:30","style":"meta"}
+        ]}
+      ]}
+    ]})";
+    const Block a = tree(sheet), b = tree(with(sheet, "\"Mark read\"", "\"Read\""));
+    const Laid la = layoutTree(a, blocksArea(), 0), lb = layoutTree(b, blocksArea(), 0);
+    const auto d = diffTrees(la, lb);
+    REQUIRE(d.size() == 1);
+    // Only the changed leaf text rect in the left column is damaged (not the masthead or right column).
+    CHECK(d[0].rect.w < blocksArea().w * 3 / 4);
+    CHECK(d[0].rect.h < 100);
+    CHECK(d[0].wave == Waveform::Fast);
 }

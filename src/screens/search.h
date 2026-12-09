@@ -18,7 +18,7 @@ namespace zk {
 
 class SearchScreen final : public Screen {
 public:
-    static constexpr int64_t kPauseMs = 700;
+    static constexpr int64_t kPauseMs = 350;
 
     // scopeKey/scopeName: a collection to search in ("": the whole library).
     explicit SearchScreen(std::function<void(const ItemRow&)> openItem, StatusFn status = {}, std::string scopeKey = {},

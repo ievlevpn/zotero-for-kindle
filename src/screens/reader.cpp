@@ -827,142 +827,145 @@ void ReaderScreen::pumpEvents(Nav& nav, bool visible) {
                         nav.damage(footerArea(), Waveform::Ui);
                 }
                 break;
-            case RenderEvent::Kind::Page: {
-                const bool first = image_ == nullptr;
-                const bool chapterChanged = !first && e.chapter != chapter_;
-                const bool turned = turning_;
-                // The re-layout's page (or a later one): one posted before it keeps the old numbering.
-                const bool relaid = layoutPending_ && e.layoutId == layoutId_;
-                if ((e.page != page_ || relaid) && (selecting_ || selection_ || editor_ || areaDrawing_ || note_)) {  // the page changed under them
-                    if (note_ || (editor_ && editor_->wantsKeyboard())) nav.keyboard().hide();
-                    editor_.reset();
-                    dropSelection();
-                }
-                if (e.page != page_) dropArea();
-                // The same page again (new highlights, a bookmark, the time left): only what changed
-                // is repainted, not the whole page twice over (a saved highlight was drawn already).
-                const bool samePage = !first && !turned && !relaid && e.page == page_ && e.image == image_ &&
-                                      e.pageBox == pageBox_ && !chapterChanged;
-                const std::vector<HighlightBox> highlightsBefore = samePage ? highlights_ : std::vector<HighlightBox>{};
-                const std::string footerBefore = backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight();
-                const bool marksMoved = markPlaces_ != e.bookmarkPlaces;
-                image_ = e.image;
-                highlights_ = e.highlights;
-                pageBox_ = e.pageBox;
-                pageView_ = e.pageView;
-                // Saved ink is drawn by the page once the page carries its annotation.
-                inkSaved_.erase(std::remove_if(inkSaved_.begin(), inkSaved_.end(),
-                                               [&](const SavedInk& s) {
-                                                   if (s.page != e.page) return true;
-                                                   for (const auto& b : e.highlights)
-                                                       if (b.annotationKey == s.key) return true;
-                                                   return false;
-                                               }),
-                                inkSaved_.end());
-                areaSaved_.erase(std::remove_if(areaSaved_.begin(), areaSaved_.end(),
-                                                [&](const SavedArea& s) {
-                                                    if (s.page != e.page) return true;
-                                                    for (const auto& b : e.highlights)
-                                                        if (b.annotationKey == s.key) return true;
-                                                    return false;
-                                                }),
-                                 areaSaved_.end());
-                page_ = e.page;
-                pageCount_ = e.pageCount;
-                views_ = std::max(1, e.viewsPerPage);
-                chapter_ = e.chapter;
-                progress_ = e.progress;
-                wordsLeft_ = e.wordsLeftInChapter;
-                position_ = e.position;
-                if (turned && turnTarget_ >= 0 && e.page == turnTarget_)
-                    log(LogLevel::Debug, "turn to page %d: posted after %lld ms", e.page,
-                        static_cast<long long>(nav.nowMs() - turnAskedMs_));
-                if (turnTarget_ < 0 || e.page == turnTarget_) {  // else posted before a later turn overtook it
-                    turning_ = false;
-                    turnTarget_ = -1;
-                }
-                if (relaid) {
-                    layoutPending_ = false;
-                    zoomResetPending_ = false;
-                    inkUndo_.clear();  // its page numbers are views of the old layout
-                    inkSaved_.clear();  // its screen coordinates belonged to the old layout
-                    areaSaved_.clear();
-                    if (trimEditing_ && trimWaitingPage_) {
-                        trimWaitingPage_ = false;
-                        if (trimSuggestOnLand_ && image_) {
-                            const TrimBox suggested = suggestTrimBox(*image_, pageBox_);
-                            trimX0_ = suggested.x0;
-                            trimY0_ = suggested.y0;
-                            trimX1_ = suggested.x1;
-                            trimY1_ = suggested.y1;
-                            trimSuggestOnLand_ = false;
-                        }
-                        trimDrawnX0_ = trimX0_;
-                        trimDrawnY0_ = trimY0_;
-                        trimDrawnX1_ = trimX1_;
-                        trimDrawnY1_ = trimY1_;
-                    }
-                }
-                if (preview_) {
-                    if (preview_->savePosition) preview_->savePosition(position_.value);
-                } else {
-                    nav.library().saveReading(row_.key, row_.attachmentKey, position_.value, progress_);
-                }
-                markPlaces_ = e.bookmarkPlaces;
-                links_ = e.links;
-                if (turned) linkPopup_.reset();  // a pop-up belongs to the page it opened on
-                if (e.landed && arriving_) {  // a jump landed; one onto the page it left needs no Back
-                    arriving_ = false;
-                    if (!back_.empty() && back_.back().page == page_) back_.pop_back();
-                }
-                // On Zotero's page, Zotero's exact place (not this page's start) stays the Kindle's.
-                if (!e.zoteroPosition.empty() && !web_ && !preview_)
-                    nav.library().setLocalPosition(row_.attachmentKey,
-                                                   page_ / views_ == remotePage_ ? remoteValue_ : e.zoteroPosition);
-                if (!placeAfterFirstPage_.empty()) {
-                    placeId_ = worker_->placeZotero(std::move(placeAfterFirstPage_));
-                    placeAfterFirstPage_.clear();
-                }
-                if (relaid && pendingGo_) {  // Go to page or the slider, asked while the pages were counted again
-                    const PendingGo go = *pendingGo_;
-                    pendingGo_.reset();
-                    // A PDF page stays that page (in its views now); a book's page, the same place in it.
-                    const int to = type_ == DocType::Pdf ? go.page / go.views * views_
-                                   : go.count > 1     ? static_cast<int>(std::lround(static_cast<double>(go.page) *
-                                                                                      std::max(0, pageCount_ - 1) / (go.count - 1)))
-                                                      : 0;
-                    turnTo(std::clamp(to, 0, std::max(0, pageCount_ - 1)));
-                }
-                if (bookmarkArriving_ && !turning_ && !layoutPending_ && !position_.value.empty()) {
-                    bookmarkArriving_ = false;
-                    if (!bookmarked()) toggleBookmark(nav);  // a tap made blind adds, never removes
-                }
-                if (!visible) break;
-                Waveform w = Waveform::Quality;
-                // A new chapter flashes in a book; a PDF's sections come too often for that.
-                const bool chapterFlash = chapterChanged && type_ != DocType::Pdf;
-                if (turned && (++turns_ % flashEvery_ == 0 || chapterFlash)) w = Waveform::Full;
-                if (!turned && chapterChanged) w = Waveform::Full;
-                if (menus_) {
-                    menus_->onPage(nav);
-                } else if (trimEditing_) {
-                    nav.damage({0, 0, W(), H()}, Waveform::Quality);
-                } else if (samePage) {
-                    for (const Rect& r : changedBoxes(highlightsBefore, highlights_))
-                        nav.damage(r.intersected(activePageArea()), Waveform::Quality);
-                    if (marksMoved) nav.damage(bookmarkRect(), Waveform::Quality);
-                    if (footerVisible() &&
-                        backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight() != footerBefore)
-                        nav.damage(footerArea(), Waveform::Quality);
-                } else {
-                    nav.damage(activePageArea(), w);
-                    if (footerVisible()) nav.damage(footerArea(), Waveform::Quality);
-                }
+            case RenderEvent::Kind::Page:
+                onPageEvent(e, nav, visible);
                 break;
-            }
         }
     }
     if (menus_ && visible) menus_->onTick(nav);
+}
+
+void ReaderScreen::onPageEvent(const RenderEvent& e, Nav& nav, bool visible) {
+    const bool first = image_ == nullptr;
+    const bool chapterChanged = !first && e.chapter != chapter_;
+    const bool turned = turning_;
+    // The re-layout's page (or a later one): one posted before it keeps the old numbering.
+    const bool relaid = layoutPending_ && e.layoutId == layoutId_;
+    if ((e.page != page_ || relaid) && (selecting_ || selection_ || editor_ || areaDrawing_ || note_)) {  // the page changed under them
+        if (note_ || (editor_ && editor_->wantsKeyboard())) nav.keyboard().hide();
+        editor_.reset();
+        dropSelection();
+    }
+    if (e.page != page_) dropArea();
+    // The same page again (new highlights, a bookmark, the time left): only what changed
+    // is repainted, not the whole page twice over (a saved highlight was drawn already).
+    const bool samePage = !first && !turned && !relaid && e.page == page_ && e.image == image_ &&
+                          e.pageBox == pageBox_ && !chapterChanged;
+    const std::vector<HighlightBox> highlightsBefore = samePage ? highlights_ : std::vector<HighlightBox>{};
+    const std::string footerBefore = backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight();
+    const bool marksMoved = markPlaces_ != e.bookmarkPlaces;
+    image_ = e.image;
+    highlights_ = e.highlights;
+    pageBox_ = e.pageBox;
+    pageView_ = e.pageView;
+    // Saved ink is drawn by the page once the page carries its annotation.
+    inkSaved_.erase(std::remove_if(inkSaved_.begin(), inkSaved_.end(),
+                                   [&](const SavedInk& s) {
+                                       if (s.page != e.page) return true;
+                                       for (const auto& b : e.highlights)
+                                           if (b.annotationKey == s.key) return true;
+                                       return false;
+                                   }),
+                    inkSaved_.end());
+    areaSaved_.erase(std::remove_if(areaSaved_.begin(), areaSaved_.end(),
+                                    [&](const SavedArea& s) {
+                                        if (s.page != e.page) return true;
+                                        for (const auto& b : e.highlights)
+                                            if (b.annotationKey == s.key) return true;
+                                        return false;
+                                    }),
+                     areaSaved_.end());
+    page_ = e.page;
+    pageCount_ = e.pageCount;
+    views_ = std::max(1, e.viewsPerPage);
+    chapter_ = e.chapter;
+    progress_ = e.progress;
+    wordsLeft_ = e.wordsLeftInChapter;
+    position_ = e.position;
+    if (turned && turnTarget_ >= 0 && e.page == turnTarget_)
+        log(LogLevel::Debug, "turn to page %d: posted after %lld ms", e.page,
+            static_cast<long long>(nav.nowMs() - turnAskedMs_));
+    if (turnTarget_ < 0 || e.page == turnTarget_) {  // else posted before a later turn overtook it
+        turning_ = false;
+        turnTarget_ = -1;
+    }
+    if (relaid) {
+        layoutPending_ = false;
+        zoomResetPending_ = false;
+        inkUndo_.clear();  // its page numbers are views of the old layout
+        inkSaved_.clear();  // its screen coordinates belonged to the old layout
+        areaSaved_.clear();
+        if (trimEditing_ && trimWaitingPage_) {
+            trimWaitingPage_ = false;
+            if (trimSuggestOnLand_ && image_) {
+                const TrimBox suggested = suggestTrimBox(*image_, pageBox_);
+                trimX0_ = suggested.x0;
+                trimY0_ = suggested.y0;
+                trimX1_ = suggested.x1;
+                trimY1_ = suggested.y1;
+                trimSuggestOnLand_ = false;
+            }
+            trimDrawnX0_ = trimX0_;
+            trimDrawnY0_ = trimY0_;
+            trimDrawnX1_ = trimX1_;
+            trimDrawnY1_ = trimY1_;
+        }
+    }
+    if (preview_) {
+        if (preview_->savePosition) preview_->savePosition(position_.value);
+    } else {
+        nav.library().saveReading(row_.key, row_.attachmentKey, position_.value, progress_);
+    }
+    markPlaces_ = e.bookmarkPlaces;
+    links_ = e.links;
+    if (turned) linkPopup_.reset();  // a pop-up belongs to the page it opened on
+    if (e.landed && arriving_) {  // a jump landed; one onto the page it left needs no Back
+        arriving_ = false;
+        if (!back_.empty() && back_.back().page == page_) back_.pop_back();
+    }
+    // On Zotero's page, Zotero's exact place (not this page's start) stays the Kindle's.
+    if (!e.zoteroPosition.empty() && !web_ && !preview_)
+        nav.library().setLocalPosition(row_.attachmentKey,
+                                       page_ / views_ == remotePage_ ? remoteValue_ : e.zoteroPosition);
+    if (!placeAfterFirstPage_.empty()) {
+        placeId_ = worker_->placeZotero(std::move(placeAfterFirstPage_));
+        placeAfterFirstPage_.clear();
+    }
+    if (relaid && pendingGo_) {  // Go to page or the slider, asked while the pages were counted again
+        const PendingGo go = *pendingGo_;
+        pendingGo_.reset();
+        // A PDF page stays that page (in its views now); a book's page, the same place in it.
+        const int to = type_ == DocType::Pdf ? go.page / go.views * views_
+                       : go.count > 1     ? static_cast<int>(std::lround(static_cast<double>(go.page) *
+                                                                          std::max(0, pageCount_ - 1) / (go.count - 1)))
+                                          : 0;
+        turnTo(std::clamp(to, 0, std::max(0, pageCount_ - 1)));
+    }
+    if (bookmarkArriving_ && !turning_ && !layoutPending_ && !position_.value.empty()) {
+        bookmarkArriving_ = false;
+        if (!bookmarked()) toggleBookmark(nav);  // a tap made blind adds, never removes
+    }
+    if (!visible) return;
+    Waveform w = Waveform::Quality;
+    // A new chapter flashes in a book; a PDF's sections come too often for that.
+    const bool chapterFlash = chapterChanged && type_ != DocType::Pdf;
+    if (turned && (++turns_ % flashEvery_ == 0 || chapterFlash)) w = Waveform::Full;
+    if (!turned && chapterChanged) w = Waveform::Full;
+    if (menus_) {
+        menus_->onPage(nav);
+    } else if (trimEditing_) {
+        nav.damage({0, 0, W(), H()}, Waveform::Quality);
+    } else if (samePage) {
+        for (const Rect& r : changedBoxes(highlightsBefore, highlights_))
+            nav.damage(r.intersected(activePageArea()), Waveform::Quality);
+        if (marksMoved) nav.damage(bookmarkRect(), Waveform::Quality);
+        if (footerVisible() &&
+            backLabel().value_or("") + '\x1f' + footerLeft() + '\x1f' + footerRight() != footerBefore)
+            nav.damage(footerArea(), Waveform::Quality);
+    } else {
+        nav.damage(activePageArea(), w);
+        if (footerVisible()) nav.damage(footerArea(), Waveform::Quality);
+    }
 }
 
 void ReaderScreen::turn(int delta, Nav& nav) {
@@ -998,6 +1001,11 @@ void ReaderScreen::turn(int delta, Nav& nav) {
     turnTarget_ = target;
     turnAskedMs_ = nav.nowMs();
     worker_->show(target);
+    // Instant UI-thread cache hit: display the pre-rendered page immediately without blocking
+    // behind a background prefetch or word-count running on the worker thread.
+    if (!layout_.hasZoom() && !layoutPending_) {
+        if (auto cached = worker_->cachedPage(target, layoutId_)) onPageEvent(*cached, nav, true);
+    }
 }
 
 void ReaderScreen::turnWithZoom(int delta, Nav& nav, float nx0, float ny0, float nx1, float ny1) {
@@ -2140,13 +2148,36 @@ bool ReaderScreen::editAt(Point p, Nav& nav) {
 
 void ReaderScreen::closeEditor(Nav& nav) {
     if (!editor_) return;
-    if (editor_->takeChanged()) {
+    const Rect cardRect = editor_->rect();
+    const std::string key = editor_->key();
+    const bool isImage = editor_->annotation().type == "image";
+    const bool changed = editor_->takeChanged();
+    bool deleted = false;
+    if (changed) {
+        if (previewCanSave()) {
+            deleted = std::none_of(previewAnnotations_.begin(), previewAnnotations_.end(),
+                                   [&](const AnnotationRecord& r) { return r.key == key; });
+        } else {
+            auto now = nav.library().annotation(key);
+            deleted = !now || now->deletedHere;
+        }
         refreshHighlights(nav);
         if (!previewCanSave()) nav.sync().pushSoon();
     }
     editor_.reset();
     newAreaKey_.clear();
-    nav.damage(activePageArea(), Waveform::Quality);
+    if (deleted) {
+        nav.damage(activePageArea(), Waveform::Quality);
+    } else {
+        nav.damage(cardRect.intersected({0, 0, W(), H()}), Waveform::Quality);
+        if (isImage) {
+            Rect anchor;
+            for (const auto& h : highlights_)
+                if (h.annotationKey == key) anchor = anchor.united(h.rect);
+            if (!anchor.empty())
+                for (const Rect& r : frameEdges(anchor, 3)) nav.damage(r.intersected(activePageArea()), Waveform::Ui);
+        }
+    }
 }
 
 void ReaderScreen::refreshHighlights(Nav& nav) { sendAnnotations(nav, false); }

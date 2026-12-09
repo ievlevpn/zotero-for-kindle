@@ -373,6 +373,7 @@ private:
     void refreshHighlights(Nav&);
     void sendAnnotations(Nav&, bool onlyIfChanged);
     void turn(int delta, Nav&);
+    void onPageEvent(const RenderEvent& e, Nav& nav, bool visible);
     void turnWithZoom(int delta, Nav&, float nx0, float ny0, float nx1, float ny1);
     void openMenus(Nav&);
     bool penAllowed() const;

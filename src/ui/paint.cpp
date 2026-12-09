@@ -29,8 +29,7 @@ void roundedRect(cairo_t* cr, double x, double y, double w, double h, double rad
 void hRule(cairo_t* cr, int y, int x0, int x1, uint8_t g) { fillRect(cr, {x0, y, x1 - x0, 2}, g); }
 
 void centredText(cairo_t* cr, const std::string& s, const TextStyle& st, Rect box, Align a) {
-    TextResult m = measureText(s, st, box.w, 1);
-    drawText(cr, s, st, {box.x, box.y + (box.h - m.height) / 2, box.w, m.height + 4}, 1, a);
+    drawTextCenteredY(cr, s, st, box, a);
 }
 
 void centredInputText(cairo_t* cr, const std::string& s, const TextStyle& st, Rect box) {

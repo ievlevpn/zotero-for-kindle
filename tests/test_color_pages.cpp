@@ -139,9 +139,10 @@ TEST_CASE("color pages: a color page counts three bytes a pixel, and fewer of th
     CHECK(pageCacheBudget(1236u * 1487, true) == 4u * 1236 * 1487);  // a small screen: four pages, no more
     CHECK(pagesToKeep(5, 100, 1986u * 2446, true) == std::vector<int>{5, 6, 4, 7});  // Scribe ColorSoft, gray
     // Color (a Colorsoft's page): this page and the next, within the same memory.
-    CHECK(pagesToKeep(5, 100, pageBytes(rgb)) == std::vector<int>{5, 6});
-    CHECK(3 * pageBytes(rgb) > kPageCacheBytes);
-    CHECK(2 * pageBytes(rgb) <= kPageCacheBytes);
+    // ColorSoft color pages: up to 4 fit in kPageCacheBytes (current, +1, -1, +2).
+    CHECK(pagesToKeep(5, 100, pageBytes(rgb)) == std::vector<int>{5, 6, 4, 7});
+    CHECK(4 * pageBytes(rgb) <= kPageCacheBytes);
+    // Larger screens (e.g. Scribe ColorSoft) still cap at 2 pages via the 2-page floor.
     // A Scribe ColorSoft's color page (about the whole gray budget): this page and the next still.
     const size_t scribeColor = size_t{3} * 1860 * 2319;
     CHECK(pagesToKeep(5, 100, scribeColor) == std::vector<int>{5, 6});
@@ -206,14 +207,14 @@ TEST_CASE("color pages: the worker opens in color, boosts the page, keeps fewer 
     REQUIRE_FALSE(page->image->rgb.empty());
     CHECK(page->image->rgb[0] > 200);  // boosted away from gray
     CHECK(page->image->rgb[1] < 100);
-    CHECK(rig.settledRenders() == 2);  // page 5 and 6: a third color page doesn't fit
+    CHECK(rig.settledRenders() == 4);  // pages 5, 6, 4 and 7 fit the 4-page ColorSoft budget
     rig.worker->setColor(false, 25);
     page = rig.waitPage();
     REQUIRE(page);
     CHECK(page->page == 5);
     CHECK(page->image->rgb.empty());
     CHECK(page->image->gray[0] == 5);
-    CHECK(rig.settledRenders() == 2 + 4);  // again, gray: 5, then 6, 4 and 7
+    CHECK(rig.settledRenders() == 4 + 4);  // again, gray: 5, then 6, 4 and 7
 }
 
 TEST_CASE("color pages: a burst of turns and jumps with color pages never holds more than the budget") {

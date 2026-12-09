@@ -39,6 +39,9 @@ void addFontDir(const std::string& dir);
 // one), draws at box.x, box.y.
 TextResult drawText(cairo_t* cr, std::string_view utf8, const TextStyle& style, Rect box, int max_lines,
                     Align align = Align::Left);
+// Single-line text vertically centred in `box` using one layout pass (no separate measureText).
+TextResult drawTextCenteredY(cairo_t* cr, std::string_view utf8, const TextStyle& style, Rect box,
+                             Align align = Align::Center);
 
 TextResult measureText(std::string_view utf8, const TextStyle& style, int width, int max_lines);
 // How many Pango layouts drawText/measureText have made so far (for tests: a bound on a painter's cost).

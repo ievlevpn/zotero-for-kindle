@@ -273,6 +273,7 @@ void App::showTop() {
     screenSizes_[s->serial()] = sz;
     if (s->wantsKeyboard()) keyboard().show(s->keyboardMode());
     else keyboard().hide();
+    applyOrientation();  // send O:L/O:U before onShow so WM rotation starts immediately
     caller_ = s;
     guard([&] {
         s->onShow(*this);
@@ -280,9 +281,8 @@ void App::showTop() {
     });
     caller_ = nullptr;
     deliverHeld(s);
+    applyFullscreen();  // send PC:N/PC:T as soon as onShow loaded fullscreenReading
     redrawAll(Waveform::Quality);
-    applyOrientation();
-    applyFullscreen();
 }
 
 void App::applyOrientation() {
@@ -328,9 +328,9 @@ void App::resized() {
         guard([&] { s->onResize(*this); });
         caller_ = nullptr;
     }
-    // Width unchanged while reading (system status bar appearing/hiding in fullscreen mode):
+    // Width unchanged (e.g. system status bar appearing/hiding in fullscreen mode):
     // repaint cleanly with Quality instead of a full-screen black flash.
-    redrawAll(sameWidth && s && s->isReading() ? Waveform::Quality : Waveform::Full);
+    redrawAll(sameWidth ? Waveform::Quality : Waveform::Full);
 }
 
 void App::deliverHeld(Screen* s) {

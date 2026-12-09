@@ -21,7 +21,7 @@ class NotesScreen final : public Screen {
 public:
     // Opens a book, at a highlight when given (the open flow: downloads first if needed).
     using OpenBook = std::function<void(const ItemRow&, std::optional<AnnotationRecord> at)>;
-    static constexpr int64_t kPauseMs = 700;  // typing: the results follow after this pause (or Return)
+    static constexpr int64_t kPauseMs = 350;  // typing: the results follow after this pause (or Return)
 
     explicit NotesScreen(OpenBook open = {}, bool searching = false) : open_(std::move(open)), searching_(searching) {}
 

@@ -170,6 +170,12 @@ struct RenderWorker::Impl {
     std::vector<TocEntry> toc;
     std::vector<int> tocPages;
     std::map<int, Entry> cache;
+    mutable std::mutex snapMutex;
+    std::map<int, RenderEvent> readyPages;
+    uint64_t readyLayoutId = 0;
+    uint64_t readyEpoch = 0;
+    std::atomic<uint64_t> snapEpoch{0};
+    uint64_t stepEpoch = 0;
     Layout activeLayout;
     int savedFullPage = -1;
     std::optional<Entry> savedFullEntry;
@@ -206,8 +212,30 @@ struct RenderWorker::Impl {
                 return std::abs(a.first - current) < std::abs(b.first - current);
             });
             used -= pageBytes(*far->second.image);
+            const int dropped = far->first;
             cache.erase(far);
+            std::lock_guard<std::mutex> lock(snapMutex);
+            readyPages.erase(dropped);
         }
+    }
+    void clearSnapshots() {
+        std::lock_guard<std::mutex> lock(snapMutex);
+        readyPages.clear();
+    }
+    void publishSnapshot(int page, RenderEvent ev) {
+        std::lock_guard<std::mutex> lock(snapMutex);
+        if (snapEpoch.load(std::memory_order_acquire) != stepEpoch) return;
+        if (readyLayoutId != ev.layoutId || readyEpoch != stepEpoch) {
+            readyPages.clear();
+            readyLayoutId = ev.layoutId;
+            readyEpoch = stepEpoch;
+        }
+        readyPages[page] = std::move(ev);
+    }
+    void pruneSnapshots(const std::vector<int>& keep) {
+        std::lock_guard<std::mutex> lock(snapMutex);
+        for (auto it = readyPages.begin(); it != readyPages.end();)
+            it = std::find(keep.begin(), keep.end(), it->first) == keep.end() ? readyPages.erase(it) : std::next(it);
     }
     void notePeak() {
         size_t sum = 0;
@@ -261,7 +289,7 @@ struct RenderWorker::Impl {
         return wordsOnPage[page] = engine->wordsBetween(page, page + 1);
     }
     // The pages `page`'s time left counts exactly: up to the next chapter, at most kWordsLookahead.
-    std::pair<int, int> wordsWindow(int page) {
+    std::pair<int, int> wordsWindow(int page) const {
         int next = pageCount;
         for (int tp : tocPages)
             if (tp > page) {
@@ -298,7 +326,7 @@ struct RenderWorker::Impl {
     }
     int postedWordsPage = -1;  // the page a Page or Words event last gave the time left of, and that
     int64_t postedWords = 0;   // time left
-    RenderEvent pageEvent(int page) {
+    RenderEvent buildPageSnapshot(int page, bool countWords) {
         Entry& e = entry(page);
         RenderEvent ev;
         ev.kind = RenderEvent::Kind::Page;
@@ -309,19 +337,40 @@ struct RenderWorker::Impl {
         ev.highlights = e.highlights;
         ev.chapter = engine->chapterAt(page);
         ev.progress = pageCount > 1 ? static_cast<double>(page) / (pageCount - 1) : 1.0;
-        ev.wordsLeftInChapter = wordsLeft(page, false);  // the rest while idle: not before the page
-        postedWordsPage = page;
-        postedWords = ev.wordsLeftInChapter;
+        ev.wordsLeftInChapter = countWords ? wordsLeft(page, false) : wordsLeftPeek(page);
         ev.position = engine->positionOfPage(page);
         ev.zoteroPosition = engine->zoteroPosition(page);
         ev.bookmarkPlaces = bookmarkPlaces;
         ev.links = e.links;
         ev.pageBox = e.pageBox;
         ev.pageView = e.pageView;
+        ev.layoutId = layoutId;
+        return ev;
+    }
+    int64_t wordsLeftPeek(int page) const {
+        const auto [exactEnd, next] = wordsWindow(page);
+        if (exactEnd <= page) return 0;
+        int64_t sum = 0;
+        int counted = 0;
+        for (int p = page; p < exactEnd; ++p) {
+            auto it = wordsOnPage.find(p);
+            if (it == wordsOnPage.end()) continue;
+            sum += it->second;
+            ++counted;
+        }
+        if (counted == 0) return 0;
+        return counted == exactEnd - page ? sum + sum * (next - exactEnd) / (exactEnd - page) : sum * (next - page) / counted;
+    }
+    RenderEvent pageEvent(int page) {
+        RenderEvent ev = buildPageSnapshot(page, true);
+        postedWordsPage = page;
+        postedWords = ev.wordsLeftInChapter;
+        publishSnapshot(page, ev);
         return ev;
     }
     void relaid(int page) {
         cache.clear();
+        clearSnapshots();
         wordsOnPage.clear();
         postedWordsPage = -1;
         toc = engine->toc();  // keep original outline hierarchy order for ContentsScreen
@@ -344,6 +393,7 @@ struct RenderWorker::Impl {
         log(LogLevel::Error, "render worker: %s", what);
         engine.reset();
         cache.clear();
+        clearSnapshots();
         savedFullPage = -1;
         savedFullEntry.reset();
         savedFullHighlightsDirty = false;
@@ -433,6 +483,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         color = colorRequest;
         colorRequest.reset();
         gen = generation;
+        stepEpoch = snapEpoch.load(std::memory_order_acquire);
     }
     if (o) {
         engine = make(o->type);
@@ -473,6 +524,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         colorPages = color->first;
         boostPct = color->second;
         cache.clear();
+        clearSnapshots();
         savedFullPage = -1;
         savedFullEntry.reset();
         savedFullHighlightsDirty = false;
@@ -481,6 +533,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
     if (marks) {
         bookmarks = std::move(*marks);
         placeBookmarks();
+        clearSnapshots();
         postCurrent = true;
     }
     // Ink first: its device points belong to the layout they were drawn on.
@@ -497,6 +550,14 @@ void RenderWorker::Impl::step(bool& postCurrent) {
     if (a) {
         anns = std::move(*a);
         for (auto& [p, e] : cache) e.highlights = engine->highlights(p, anns);
+        {
+            std::lock_guard<std::mutex> lock(snapMutex);
+            if (snapEpoch.load(std::memory_order_acquire) == stepEpoch) {
+                readyEpoch = stepEpoch;
+                for (auto& [p, ev] : readyPages)
+                    if (auto it = cache.find(p); it != cache.end()) ev.highlights = it->second.highlights;
+            }
+        }
         if (savedFullEntry) savedFullHighlightsDirty = true;
         postCurrent = true;
     }
@@ -530,6 +591,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
                     }
                 }
                 cache.clear();
+                clearSnapshots();
                 if (wasZoomed && !nowZoomed && savedFullEntry && savedFullPage == current) {
                     Entry restored = std::move(*savedFullEntry);
                     if (savedFullHighlightsDirty) restored.highlights = engine->highlights(current, anns);
@@ -547,6 +609,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
             savedFullEntry.reset();
             savedFullHighlightsDirty = false;
             cache.clear();
+            clearSnapshots();
         } else {
             savedFullPage = -1;
             savedFullEntry.reset();
@@ -612,6 +675,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         const std::vector<int> keep = pagesToKeep(current, pageCount, keptPageBytes(), !colorPages);
         for (auto it = cache.begin(); it != cache.end();)
             it = std::find(keep.begin(), keep.end(), it->first) == keep.end() ? cache.erase(it) : std::next(it);
+        pruneSnapshots(keep);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (generation != gen) return;  // overtaken while rendering: don't post
@@ -623,10 +687,16 @@ void RenderWorker::Impl::step(bool& postCurrent) {
     if (activeLayout.hasZoom()) return;
     for (int p : toPrerender()) {
         if (hasNewWork()) return;
-        entry(p);
+        publishSnapshot(p, buildPageSnapshot(p, false));
     }
     // Then the time left: the window's pages one at a time, the corrected value posted once all are.
     while (!hasNewWork() && countAhead()) {
+    }
+    if (!hasNewWork()) {
+        std::lock_guard<std::mutex> lock(snapMutex);
+        if (snapEpoch.load(std::memory_order_acquire) == stepEpoch) {
+            for (auto& [p, ev] : readyPages) ev.wordsLeftInChapter = wordsLeftPeek(p);
+        }
     }
     if (hasNewWork() || postedWordsPage != current) return;
     const int64_t exact = wordsLeft(current, true);
@@ -688,7 +758,10 @@ template <class F> void request(RenderWorker::Impl& impl, F&& change) {
 }  // namespace
 
 void RenderWorker::setColor(bool on, int boostPct) {
-    request(*impl_, [&] { impl_->colorRequest = std::make_pair(on, boostPct); });
+    request(*impl_, [&] {
+        impl_->colorRequest = std::make_pair(on, boostPct);
+        impl_->snapEpoch.fetch_add(1, std::memory_order_release);
+    });
 }
 
 void RenderWorker::open(std::string path, DocType type, Layout layout, DocPosition start, std::string zoteroStart, bool color,
@@ -699,6 +772,7 @@ void RenderWorker::open(std::string path, DocType type, Layout layout, DocPositi
         impl_->layout.reset();
         impl_->target = {};
         ++impl_->generation;
+        impl_->snapEpoch.fetch_add(1, std::memory_order_release);
     });
 }
 
@@ -709,6 +783,7 @@ uint64_t RenderWorker::setLayout(Layout layout, DocPosition keep) {
         impl_->layoutRequestId = id = impl_->nextLayoutId++;
         impl_->target = {};
         ++impl_->generation;
+        impl_->snapEpoch.fetch_add(1, std::memory_order_release);
     });
     return id;
 }
@@ -755,7 +830,10 @@ void RenderWorker::trimCaches() {
 }
 
 void RenderWorker::setBookmarks(std::vector<DocPosition> marks) {
-    request(*impl_, [&] { impl_->bookmarkRequest = std::move(marks); });
+    request(*impl_, [&] {
+        impl_->bookmarkRequest = std::move(marks);
+        impl_->snapEpoch.fetch_add(1, std::memory_order_release);
+    });
 }
 
 uint64_t RenderWorker::placeZotero(std::string json) {
@@ -777,7 +855,10 @@ uint64_t RenderWorker::search(std::string query) {
 }
 
 void RenderWorker::highlightsFor(std::vector<AnnotationRecord> anns) {
-    request(*impl_, [&] { impl_->annotations = std::move(anns); });
+    request(*impl_, [&] {
+        impl_->annotations = std::move(anns);
+        impl_->snapEpoch.fetch_add(1, std::memory_order_release);
+    });
 }
 
 uint64_t RenderWorker::select(int page, Point from, Point to) {
@@ -831,6 +912,17 @@ bool RenderWorker::poll(RenderEvent& out) {
     out = std::move(impl_->events.front());
     impl_->events.pop_front();
     return true;
+}
+
+std::optional<RenderEvent> RenderWorker::cachedPage(int page, uint64_t expectedLayoutId) const {
+    std::lock_guard<std::mutex> lock(impl_->snapMutex);
+    if (impl_->readyEpoch != impl_->snapEpoch.load(std::memory_order_acquire)) return std::nullopt;
+    if (impl_->readyLayoutId != expectedLayoutId) return std::nullopt;
+    auto it = impl_->readyPages.find(page);
+    if (it == impl_->readyPages.end()) return std::nullopt;
+    RenderEvent ev = it->second;
+    ev.landed = true;
+    return ev;
 }
 
 }  // namespace zk

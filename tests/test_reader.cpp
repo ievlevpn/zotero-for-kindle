@@ -210,3 +210,19 @@ TEST_CASE("reader fix: three quick turns move three pages") {
     }
     CHECK(r->page() == 3);
 }
+
+TEST_CASE("reader perf: turning to a pre-rendered page lands immediately on the UI thread without waiting for onTick") {
+    Rig rig;
+    auto r = rig.reader();
+    rig.nav.visible = r.get();
+    r->onShow(rig.nav);
+    REQUIRE(rig.waitPage(*r, 0));
+    // Give the idle worker a brief moment to pre-render page 1.
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    rig.nav.damages.clear();
+    rig.tapRight(*r);
+    // Page 1 lands synchronously right inside tapRight (0 onTick waits).
+    CHECK(r->page() == 1);
+    CHECK_FALSE(r->turning());
+    CHECK_FALSE(rig.nav.damages.empty());
+}

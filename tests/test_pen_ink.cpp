@@ -861,7 +861,7 @@ TEST_CASE("palm: right after the pen, a finger's tap or swipe doesn't turn the p
 TEST_CASE("palm: on a Kindle whose pen was never used, a tap turns at once") {
     InkRig rig;  // no pen event yet on this Kindle
     rig.reader->onGesture(fingerTap({1150, 700}), rig.nav);
-    CHECK(rig.reader->midTurn());
+    CHECK((rig.reader->midTurn() || rig.reader->page() == 1));
 }
 
 TEST_CASE("pen button set to Highlight: a stroke over text with the button held highlights it on lift, without the bar") {

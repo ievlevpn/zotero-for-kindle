@@ -53,19 +53,40 @@ bool touching(Rect a, Rect b) {
     return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h + kGap && b.y <= a.y + a.h + kGap;
 }
 
-}  // namespace
+bool sameContainerChrome(const Laid& a, const Laid& b) {
+    if (a.block->kind != b.block->kind || a.rect != b.rect || a.first != b.first || a.count != b.count) return false;
+    const K k = a.block->kind;
+    if (k == K::Column || k == K::Row) return true;
+    if (k == K::Box) {
+        return a.block->border == b.block->border && a.block->fill == b.block->fill &&
+               a.block->radius == b.block->radius && a.block->pad == b.block->pad;
+    }
+    return false;
+}
 
-std::vector<Damage> diffTrees(const Laid& before, const Laid& after) {
-    std::vector<Damage> out;
-    const bool pageTurned = before.page != after.page;
+void diffChildren(const Laid& before, const Laid& after, bool pageTurned, std::vector<Damage>& out) {
     const size_t n = std::max(before.children.size(), after.children.size());
     for (size_t i = 0; i < n; ++i) {
         const Laid* a = i < before.children.size() ? &before.children[i] : nullptr;
         const Laid* b = i < after.children.size() ? &after.children[i] : nullptr;
         if (a && b && same(*a, *b)) continue;
+        // Recurse into unchanged Column/Row/Box containers so toggling one article or button
+        // inside a broadsheet (e.g. Gazette) only repaints that widget, not the entire column.
+        if (!pageTurned && a && b && sameContainerChrome(*a, *b)) {
+            diffChildren(*a, *b, false, out);
+            continue;
+        }
         const Rect r = (a ? a->rect : Rect{}).united(b ? b->rect : Rect{});
         if (!r.empty()) out.push_back({r, waveFor(a, b, pageTurned)});
     }
+}
+
+}  // namespace
+
+std::vector<Damage> diffTrees(const Laid& before, const Laid& after) {
+    std::vector<Damage> out;
+    const bool pageTurned = before.page != after.page;
+    diffChildren(before, after, pageTurned, out);
     if (before.pages != after.pages || pageTurned) {
         const Rect r = pageIndicatorRect(before).united(pageIndicatorRect(after));
         if (!r.empty()) out.push_back({r, pageTurned ? Waveform::Quality : Waveform::Ui});
