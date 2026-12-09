@@ -548,3 +548,42 @@ TEST_CASE("reader preview save mode: temporary highlights, Save menu button, and
     CHECK(res2.action == "discard");
     CHECK(res2.annotations.empty());
 }
+
+TEST_CASE("reader preview mode: Preview badge stays clear of the Search icon even with a long title") {
+    addFontDir("assets/fonts-device");
+    Db db{Db::open(":memory:")};
+    Library lib{db};
+    FakeNav nav{lib};
+    ItemRow row;
+    row.key = "preview:long";
+    row.title = "On the Absurdity of Disembodied Brains at the End of Theoretical Inquiry";
+    row.attachmentKey = "preview:long";
+    row.badge = "WEB";
+    auto reader = std::make_unique<ReaderScreen>(
+        row, "gazette.html", DocType::Epub,
+        [] { return std::make_unique<RenderWorker>([](DocType) { return std::unique_ptr<DocumentEngine>(std::make_unique<FakeEngine>()); }); },
+        6);
+    reader->setPreview({});
+    nav.visible = reader.get();
+    reader->onShow(nav);
+    for (int i = 0; i < 400 && !reader->ready(); ++i) {
+        reader->onTick(nav);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(reader->ready());
+    reader->onGesture(tapAt({ReaderScreen::pageArea().w / 2, ReaderScreen::pageArea().h / 2}), nav);
+    REQUIRE(reader->menus() != nullptr);
+
+    // Search icon sits next to Contents (no Sync icon gap) and clear of the Preview badge.
+    const Rect sr = reader->menus()->activeSearchRect();
+    CHECK(sr.x > ReaderMenus::searchRect().x);
+    CHECK(sr.x + sr.w < ReaderMenus::contentsIconRect().x);
+
+    Canvas c(1236, 1547);
+    reader->draw(c);
+    cairo_surface_flush(c.surface());
+    const auto* px = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(c.surface()));
+    const int stride = cairo_image_surface_get_stride(c.surface()) / 4;
+    // The 24 px margin immediately left of Search must be pure white (no gray 235 Preview badge).
+    for (int x = sr.x - 18; x < sr.x - 2; ++x) CHECK((px[60 * stride + x] & 0xff) == 255);
+}

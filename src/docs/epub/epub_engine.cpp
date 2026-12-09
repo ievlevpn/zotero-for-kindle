@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <regex>
 #include <fstream>
 #include <set>
@@ -244,7 +245,11 @@ void EpubEngine::setLayout(const Layout& l) {
     std::lock_guard<std::recursive_mutex> lock(crengineMutex());
     linksPage_ = -1;  // laid out again: the cached links' boxes are gone
     if (l == layout_ && view_) return;
+    Layout prev = layout_;
+    prev.pdfContrast = l.pdfContrast;
+    const bool contrastOnly = (prev == l && view_);
     layout_ = l;
+    if (contrastOnly) return;  // render-only darkening: no EPUB/HTML re-pagination needed
     applyLayout();
     if (view_) settle();
 }
@@ -263,6 +268,15 @@ PageImage EpubEngine::render(int page) {
     view_->goToPage(crPage(page));
     img.width = layout_.width;
     img.height = layout_.height;
+    const int contrastLevel = std::clamp(layout_.pdfContrast, 0, 3);
+    auto makeContrastLut = [](int level, uint8_t lut[256]) {
+        static constexpr double kGammas[4] = {1.0, 1.35, 1.75, 2.30};
+        const double gamma = kGammas[level];
+        lut[0] = 0;
+        lut[255] = 255;
+        for (int i = 1; i < 255; ++i)
+            lut[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * std::pow(i / 255.0, gamma)), 0L, 255L));
+    };
     if (color_) {  // 32-bit 0xAARRGGBB pixels, as R, G, B
         LVColorDrawBuf buf(layout_.width, layout_.height, 32);
         view_->Draw(buf, false);
@@ -276,6 +290,28 @@ PageImage EpubEngine::render(int page) {
                 out[2] = static_cast<uint8_t>(row[x]);
             }
         }
+        if (contrastLevel > 0) {
+            uint8_t lut[256];
+            makeContrastLut(contrastLevel, lut);
+            // Darken neutral text/grays for reflective e-ink while preserving saturated images.
+            for (size_t i = 0; i + 2 < img.rgb.size(); i += 3) {
+                const int r = img.rgb[i], g = img.rgb[i + 1], b = img.rgb[i + 2];
+                const int hi = std::max({r, g, b});
+                const int lo = std::min({r, g, b});
+                const int chroma = hi - lo;
+                if (chroma == 0) {
+                    img.rgb[i] = img.rgb[i + 1] = img.rgb[i + 2] = lut[r];
+                } else {
+                    const int y = (77 * r + 150 * g + 29 * b) >> 8;
+                    if (y > 0) {
+                        const int targetY = (lut[y] * (255 - chroma) + y * chroma) / 255;
+                        img.rgb[i] = static_cast<uint8_t>(std::min(255, (r * targetY + y / 2) / y));
+                        img.rgb[i + 1] = static_cast<uint8_t>(std::min(255, (g * targetY + y / 2) / y));
+                        img.rgb[i + 2] = static_cast<uint8_t>(std::min(255, (b * targetY + y / 2) / y));
+                    }
+                }
+            }
+        }
         return img;
     }
     LVGrayDrawBuf buf(layout_.width, layout_.height, 8);
@@ -283,6 +319,11 @@ PageImage EpubEngine::render(int page) {
     img.gray.resize(static_cast<size_t>(img.width) * img.height);
     for (int y = 0; y < img.height; ++y)
         std::copy_n(buf.GetScanLine(y), img.width, img.gray.begin() + static_cast<size_t>(y) * img.width);
+    if (contrastLevel > 0) {
+        uint8_t lut[256];
+        makeContrastLut(contrastLevel, lut);
+        for (uint8_t& px : img.gray) px = lut[px];
+    }
     return img;
 }
 

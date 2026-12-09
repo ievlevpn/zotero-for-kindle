@@ -36,7 +36,9 @@ public:
     static Rect backRect();
     Rect scratchIconRect() const;  // top bar: opens Scratchpad drawer (PDFs with scribble controls)
     static Rect penIconRect();   // top bar: opens Pen & Highlight panel (pen-enabled Kindles)
+    Rect activePenIconRect() const;
     static Rect searchRect();
+    Rect activeSearchRect() const;
     static Rect syncIconRect();
     static Rect contentsIconRect();
     static Rect zoomAreaRect();  // PDF: "Zoom area", the fifth cell
@@ -63,6 +65,8 @@ public:
     static Rect displayPanelRect();
     Rect displayPanelBounds() const;    // PDF: 3-4 pure display rows; EPUB: 5-6 typography/layout rows
     static Rect pdfContrastRect(int i);  // PDF Display: 0 Off, 1 Light, 2 Medium, 3 Dark
+    static Rect contrastRect(int i);     // EPUB/HTML Display: 0 Off, 1 Light, 2 Medium, 3 Dark
+    Rect displayContrastRect(int i) const;
     static Rect fontRowRect();  // "Font  Bookerly ›": opens the font pop-up
     static Rect sizeMinusRect();
     static Rect sizePlusRect();

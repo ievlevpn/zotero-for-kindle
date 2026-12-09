@@ -309,8 +309,8 @@ void SettingsScreen::draw(Canvas& canvas) {
         for (int i = 0; i < 4; ++i) drawButton(cr, uiScaleRect(i), kUiScaleLabels[i], i == uiScale_);
         hRule(cr, r.pdfContrast - r.rule, kMargin, W() - kMargin);
 
-        drawText(cr, "PDF contrast", label, {kMargin, r.pdfContrast, w, 50}, 1);
-        drawText(cr, "Darkens thin PDF text and faint scans for e-ink (Medium recommended).", value,
+        drawText(cr, "Page contrast", label, {kMargin, r.pdfContrast, w, 50}, 1);
+        drawText(cr, "Darkens thin text, web articles, and scans for e-ink (Medium recommended).", value,
                  {kMargin, r.pdfContrast + 54, w, 80}, 2);
         for (int i = 0; i < 4; ++i) drawButton(cr, pdfContrastRect(i), kPdfContrastLabels[i], i == pdfContrast_);
         hRule(cr, r.flash - r.rule, kMargin, W() - kMargin);

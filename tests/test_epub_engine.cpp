@@ -246,3 +246,49 @@ TEST_CASE("epub engine: a text-only open neither reads nor writes crengine's doc
     REQUIRE(again);
     CHECK(again->pageCount() > 100);
 }
+
+TEST_CASE("epub engine: e-ink contrast darkens gray HTML text (e.g. Gazette articles) without changing white paper") {
+    namespace fs = std::filesystem;
+    const fs::path html = test::uniqueTempPath("zk-gazette-contrast") / "article.html";
+    fs::create_directories(html.parent_path());
+    {
+        std::ofstream out(html);
+        out << "<!doctype html><html><head><meta charset=\"utf-8\"><style>"
+               "body{color:#111} .byline{color:#555}"
+               "</style></head><body><h1>On the Absurdity</h1>"
+               "<div class=\"byline\">2026-12-07</div>"
+               "<p>Sample paragraph text for e-ink contrast check.</p></body></html>";
+    }
+    UserError err;
+    auto e = loadEngine(DocType::Epub, env(), &err);
+    REQUIRE(e);
+    REQUIRE(e->open(html.string(), &err));
+    Layout l;
+    l.pdfContrast = 0;
+    e->setLayout(l);
+    const PageImage raw = e->render(0);
+    l.pdfContrast = 2;  // Medium (1.75 gamma)
+    e->setLayout(l);
+    const PageImage med = e->render(0);
+    l.pdfContrast = 3;  // Dark (2.30 gamma)
+    e->setLayout(l);
+    const PageImage dark = e->render(0);
+
+    REQUIRE(raw.gray.size() == med.gray.size());
+    REQUIRE(med.gray.size() == dark.gray.size());
+    int64_t sumRaw = 0, sumMed = 0, sumDark = 0;
+    int whiteKept = 0;
+    for (size_t i = 0; i < raw.gray.size(); ++i) {
+        sumRaw += raw.gray[i];
+        sumMed += med.gray[i];
+        sumDark += dark.gray[i];
+        if (raw.gray[i] == 255) {
+            CHECK(med.gray[i] == 255);
+            ++whiteKept;
+        }
+    }
+    CHECK(whiteKept > 1000);
+    CHECK(sumMed < sumRaw);   // Medium visibly darkens mid-tone text/grays
+    CHECK(sumDark < sumMed);  // Dark darkens further
+    fs::remove_all(html.parent_path());
+}

@@ -600,7 +600,7 @@ void ReaderScreen::onShow(Nav& nav) {
     fullscreenSetting_ = appSet.fullscreenReading;
     hideFooterSetting_ = appSet.hideFooter;
     if (worker_) {  // back from a pushed panel: the book stays open (its notes may have changed)
-        if (type_ == DocType::Pdf && layout_.pdfContrast != appSet.pdfContrast) {
+        if (layout_.pdfContrast != appSet.pdfContrast) {
             Layout next = layout_;
             next.pdfContrast = appSet.pdfContrast;
             applyLayout(next, nav);
@@ -619,7 +619,7 @@ void ReaderScreen::onShow(Nav& nav) {
     }
     twoColumnsSetting_ = appSet.twoColumns;
     layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_, hideFooterSetting_);
-    if (type_ == DocType::Pdf) layout_.pdfContrast = appSet.pdfContrast;
+    layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
     {
         auto parseAction = [](const std::string& s, PenAction def) {

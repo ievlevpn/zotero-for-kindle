@@ -361,7 +361,11 @@ TEST_CASE("display panel: no Color row on a gray panel") {
     REQUIRE(rig.waitPage(*r, 0));
     rig.openDisplay(*r);
     CHECK_FALSE(ReaderMenus::colorRowShown());
-    CHECK(ReaderMenus::displayPanelRect().h == 580);
+    CHECK(ReaderMenus::displayPanelRect().h == 690);
+    // Contrast row is available on EPUB/HTML too (defaults to Medium = 2, tappable to Dark = 3).
+    CHECK(r->layout().pdfContrast == 2);
+    r->onGesture(tapAt(ReaderMenus::contrastRect(3).center()), rig.nav);
+    CHECK(r->layout().pdfContrast == 3);
 }
 
 TEST_CASE("display panel: a color panel offers Color, on by default; Off is kept and asked of the app") {

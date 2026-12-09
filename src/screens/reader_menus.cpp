@@ -41,10 +41,15 @@ Rect ReaderMenus::panelRect() { return {0, H() - kPanelH, W(), kPanelH}; }
 Rect ReaderMenus::backRect() { return {0, 0, 320, kTopH}; }
 Rect ReaderMenus::scratchIconRect() const {
     if (!reader_.scribbleAvailable()) return {};
-    return {W() - kMargin - (showsPenOptions() ? 470 : 375), 30, 80, 80};
+    const int nextX = showsPenOptions() ? activePenIconRect().x : activeSearchRect().x;
+    return {nextX - 95, 30, 80, 80};
 }
 Rect ReaderMenus::penIconRect() { return {W() - kMargin - 375, 30, 80, 80}; }
+Rect ReaderMenus::activePenIconRect() const { return {activeSearchRect().x - 95, 30, 80, 80}; }
 Rect ReaderMenus::searchRect() { return {W() - kMargin - 280, 30, 80, 80}; }
+Rect ReaderMenus::activeSearchRect() const {
+    return reader_.preview() ? Rect{W() - kMargin - 185, 30, 80, 80} : searchRect();
+}
 Rect ReaderMenus::syncIconRect() { return {W() - kMargin - 185, 30, 80, 80}; }
 Rect ReaderMenus::contentsIconRect() { return {W() - kMargin - 90, 30, 90, 80}; }
 Rect ReaderMenus::zoomAreaRect() { return buttonRect(4, 7); }
@@ -79,12 +84,12 @@ Rect ReaderMenus::lightPanelRect() { return {0, H() - kPanelH - kLightH, W(), kL
 Rect ReaderMenus::lightSliderRect() { return {kMargin + 120, H() - kPanelH - kLightH + 50, W() - 2 * kMargin - 240, 70}; }
 
 // Display panel layout:
-// - EPUB: 5 rows (Font, Size, Margins, Spacing, Orientation) + optional Color = 580 (+110) px.
+// - EPUB/HTML: 6 rows (Font, Size, Margins, Spacing, Contrast, Orientation) + optional Color.
 // - PDF:  3 rows (View, Contrast, Orientation) + optional Color = 370 (+110) px (no pen controls here!).
 // Compacts row height/step cleanly in landscape on shorter screens so rows never overlap the top bar.
 namespace {
 struct DisplayLayout {
-    int padTop = 24, rowH = 90, step = 110, rows = 5, totalH = kDisplayH;
+    int padTop = 24, rowH = 90, step = 110, rows = 6, totalH = kDisplayH;
 };
 
 DisplayLayout displayLayoutForRows(int rows) {
@@ -98,7 +103,7 @@ DisplayLayout displayLayoutForRows(int rows) {
     return {padTop, rowH, step, rows, totalH};
 }
 
-DisplayLayout displayLayout() { return displayLayoutForRows(metrics().colorPanel ? 6 : 5); }
+DisplayLayout displayLayout() { return displayLayoutForRows(metrics().colorPanel ? 7 : 6); }
 DisplayLayout pdfDisplayLayout() { return displayLayoutForRows(metrics().colorPanel ? 4 : 3); }
 
 int displayRowY(int row) {
@@ -257,6 +262,13 @@ Rect ReaderMenus::pdfContrastRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 4;
     return {kMargin + 240 + i * w, pdfRowY(1), w - 12, pdfDisplayLayout().rowH};
 }
+Rect ReaderMenus::contrastRect(int i) {
+    const int w = (W() - 2 * kMargin - 240) / 4;
+    return {kMargin + 240 + i * w, displayRowY(4), w - 12, displayLayout().rowH};
+}
+Rect ReaderMenus::displayContrastRect(int i) const {
+    return showsTextOptions() ? contrastRect(i) : pdfContrastRect(i);
+}
 Rect ReaderMenus::fontRowRect() { return {kMargin, displayRowY(0), W() - 2 * kMargin, displayLayout().rowH}; }
 Rect ReaderMenus::sizeMinusRect() { return {kMargin + 240, displayRowY(1), 160, displayLayout().rowH}; }
 Rect ReaderMenus::sizePlusRect() { return {W() - kMargin - 160, displayRowY(1), 160, displayLayout().rowH}; }
@@ -270,7 +282,7 @@ Rect ReaderMenus::spacingRect(int i) {
 }
 Rect ReaderMenus::orientationRect(int i) {
     const int w = (W() - 2 * kMargin - 240) / 3;
-    return {kMargin + 240 + i * w, displayRowY(4), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(5), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::displayOrientationRect(int i) const {
     if (showsTextOptions()) return orientationRect(i);
@@ -280,7 +292,7 @@ Rect ReaderMenus::displayOrientationRect(int i) const {
 Rect ReaderMenus::colorRect(int i) {
     if (!colorRowShown()) return {};
     const int w = (W() - 2 * kMargin - 240) / 2;
-    return {kMargin + 240 + i * w, displayRowY(5), w - 12, displayLayout().rowH};
+    return {kMargin + 240 + i * w, displayRowY(6), w - 12, displayLayout().rowH};
 }
 Rect ReaderMenus::displayColorRect(int i) const {
     if (!colorRowShown()) return {};
@@ -561,9 +573,9 @@ bool ReaderMenus::onDisplayTap(Point p, Nav& nav) {
                         applyLayout = true;
                     }
                 }
-            for (int i = 0; i < 4; ++i)
-                if (pdfContrastRect(i).contains(p)) setContrast = i;
         }
+        for (int i = 0; i < 4; ++i)
+            if (displayContrastRect(i).contains(p)) setContrast = i;
         if (reader_.landscape() && showsTextOptions() && displayOrientationRect(2).contains(p)) toggleTwoCols = true;
         for (int i = 0; i < 2; ++i)
             if (displayColorRect(i).contains(p)) setColor = (i == 0);
@@ -640,11 +652,11 @@ void ReaderMenus::drawDisplay(cairo_t* cr) {
         const int view = l.columnView ? 2 : l.trimMargins ? 1 : 0;
         const char* names[] = {"Page", view == 1 ? "Trim · Edit" : "Trim", "Columns"};
         for (int i = 0; i < 3; ++i) drawButton(cr, pdfViewRect(i), names[i], view == i);
-        static const char* contrasts[] = {"Off", "Light", "Medium", "Dark"};
-        const Rect c0 = pdfContrastRect(0);
-        centredText(cr, "Contrast", label, {kMargin, c0.y, 220, c0.h}, Align::Left);
-        for (int i = 0; i < 4; ++i) drawButton(cr, pdfContrastRect(i), contrasts[i], l.pdfContrast == i);
     }
+    static const char* contrasts[] = {"Off", "Light", "Medium", "Dark"};
+    const Rect c0 = displayContrastRect(0);
+    centredText(cr, "Contrast", label, {kMargin, c0.y, 220, c0.h}, Align::Left);
+    for (int i = 0; i < 4; ++i) drawButton(cr, displayContrastRect(i), contrasts[i], l.pdfContrast == i);
     const Rect o0 = displayOrientationRect(0);
     centredText(cr, "Orientation", label, {kMargin, o0.y, 220, o0.h}, Align::Left);
     for (int i = 0; i < 2; ++i) drawButton(cr, displayOrientationRect(i), i ? "Landscape" : "Portrait", landscape_ == (i == 1));
@@ -939,7 +951,7 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
         const auto frames = [&] { damageMenu(nav, cell(2).united(cell(3)), Waveform::Ui); };
         if (backRect().contains(g.pos)) act = Action::Back;
         else if (const Rect sc = scratchIconRect(); !sc.empty() && sc.contains(g.pos)) act = Action::Scratch;
-        else if (showsPenOptions() && penIconRect().contains(g.pos)) {
+        else if (showsPenOptions() && activePenIconRect().contains(g.pos)) {
             penOpen_ = !penOpen_;
             if (displayOpen_) damageMenu(nav, displayPanelBounds(), Waveform::Quality);
             if (lightOpen_) damageMenu(nav, lightPanelRect(), Waveform::Quality);
@@ -948,7 +960,7 @@ void ReaderMenus::onGesture(const Gesture& raw, Nav& nav) {
             damageMenu(nav, topBarRect(), Waveform::Ui);
             frames();
             return;
-        } else if (searchRect().contains(g.pos)) act = Action::Search;
+        } else if (activeSearchRect().contains(g.pos)) act = Action::Search;
         else if (!reader_.preview() && syncIconRect().contains(g.pos)) {
             syncing_ = true;
             damageMenu(nav, topBarRect(), Waveform::Ui);
@@ -1064,20 +1076,24 @@ void ReaderMenus::draw(Canvas& canvas) {
     cairo_stroke(cr);
     centredText(cr, reader_.preview() ? "Back" : "Library", {kSans, 8.5, 500}, {kMargin + 44, 30, 220, 90}, Align::Left);
     const std::string title = reader_.row().title.empty() ? "Untitled" : reader_.row().title;
+    const Rect sr = activeSearchRect();
+    int rightIconX = sr.x;
+    if (showsPenOptions()) rightIconX = std::min(rightIconX, activePenIconRect().x);
+    if (const Rect sc = scratchIconRect(); !sc.empty()) rightIconX = std::min(rightIconX, sc.x);
+    const int titleRight = rightIconX - 24;
     if (reader_.preview()) {  // the title, and a quiet "Preview" badge: it isn't in the library
-        const Rect room{320, 30, W() - 320 - 260, 90};
+        const Rect room{320, 30, std::max(0, titleRight - 320), 90};
         const TextStyle badge{kSans, 6, 700};
-        const int bw = measureText("Preview", badge, room.w, 1).width + 36;
-        const int tw = std::min(room.w - bw - 20, measureText(title, {kSerif, 9, 700}, room.w, 1).width);
-        const int x = room.x + (room.w - tw - 20 - bw) / 2;
-        centredText(cr, title, {kSerif, 9, 700}, {x, room.y, tw, room.h}, Align::Left);
-        const Rect b{x + tw + 20, room.y + (room.h - 50) / 2, bw, 50};
+        const int bw = measureText("Preview", badge, std::max(1, room.w), 1).width + 36;
+        const int maxTitleW = std::max(0, room.w - bw - 20);
+        const int tw = maxTitleW > 0 ? std::min(maxTitleW, measureText(title, {kSerif, 9, 700}, maxTitleW, 1).width) : 0;
+        const int x = room.x + std::max(0, (room.w - tw - (tw > 0 ? 20 : 0) - bw) / 2);
+        if (tw > 0) centredText(cr, title, {kSerif, 9, 700}, {x, room.y, tw, room.h}, Align::Left);
+        const Rect b{x + tw + (tw > 0 ? 20 : 0), room.y + (room.h - 50) / 2, std::min(bw, room.w), 50};
         fillRect(cr, b, 235);
-        centredText(cr, "Preview", badge, {b.x + 18, b.y, b.w - 36, b.h});
+        centredText(cr, "Preview", badge, {b.x + 18, b.y, std::max(0, b.w - 36), b.h});
     } else {
-        const bool hasScratch = !scratchIconRect().empty();
-        const int rightReserve = (showsPenOptions() ? 450 : 350) + (hasScratch ? 95 : 0);
-        centredText(cr, title, {kSerif, 9, 700}, {320, 30, std::max(0, W() - 320 - rightReserve), 90});
+        centredText(cr, title, {kSerif, 9, 700}, {320, 30, std::max(0, titleRight - 320), 90});
     }
     if (const Rect sc = scratchIconRect(); !sc.empty()) {
         // Notepad/scratchpad icon: crisp rounded sheet with two faint ruled lines and pencil corner.
@@ -1100,7 +1116,7 @@ void ReaderMenus::draw(Canvas& canvas) {
         cairo_restore(cr);
     }
     if (showsPenOptions()) {
-        const Rect pr = penIconRect();
+        const Rect pr = activePenIconRect();
         if (penOpen_) {
             gray(cr, kInk);
             cairo_set_line_width(cr, 3);
@@ -1109,7 +1125,6 @@ void ReaderMenus::draw(Canvas& canvas) {
         }
         drawPenTopIcon(cr, pr.x + pr.w / 2.0, pr.y + pr.h / 2.0, kInk);
     }
-    const Rect sr = searchRect();
     searchIcon(cr, sr.x + sr.w / 2.0 - 4, sr.y + sr.h / 2.0 - 4, kInk);
     if (!reader_.preview()) {
         const Rect sy = syncIconRect();
