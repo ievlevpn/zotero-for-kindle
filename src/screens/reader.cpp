@@ -57,7 +57,7 @@ void fitLayout(Layout& l, DocType type, int twoColumns, bool hideFooter = false)
 
 Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int twoColumns, bool hideFooter = false) {
     Layout l;
-    auto j = nlohmann::json::parse(lib.metaValue(layoutKey(itemKey)), nullptr, false);
+    auto j = itemKey.empty() ? nlohmann::json{} : nlohmann::json::parse(lib.metaValue(layoutKey(itemKey)), nullptr, false);
     if (j.is_object()) {
         l.font = j.value("font", l.font);
         l.sizePt = j.value("sizePt", l.sizePt);
@@ -83,6 +83,7 @@ Layout loadLayout(Library& lib, const std::string& itemKey, DocType type, int tw
 }
 
 void saveLayout(Library& lib, const std::string& itemKey, const Layout& l) {
+    if (itemKey.empty()) return;
     nlohmann::json j{{"font", l.font},
                      {"sizePt", l.sizePt},
                      {"marginLevel", l.marginLevel},
@@ -642,7 +643,8 @@ void ReaderScreen::onShow(Nav& nav) {
         return;
     }
     twoColumnsSetting_ = appSet.twoColumns;
-    layout_ = loadLayout(nav.library(), row_.key, type_, twoColumnsSetting_, hideFooterSetting_);
+    const std::string layoutStoreKey = preview_ ? (type_ == DocType::Epub ? std::string("preview:epub") : std::string{}) : row_.key;
+    layout_ = loadLayout(nav.library(), layoutStoreKey, type_, twoColumnsSetting_, hideFooterSetting_);
     layout_.pdfContrast = appSet.pdfContrast;
     if (const std::string c = nav.device().get(kColourKey).value_or(""); !c.empty()) colour_ = c;
     {
@@ -1219,7 +1221,9 @@ void ReaderScreen::applyLayout(const Layout& wanted, Nav& nav) {
     turnTarget_ = -1;  // setLayout drops a turn on its way: the re-layout's page ends it
     for (auto& b : back_) b.page = -1;  // their pages are counted again: Back keeps the place, not the number
     placeRemoteAgain();
-    if (!preview_) saveLayout(nav.library(), row_.key, l);  // a preview's lasts while it is open
+    // Persist layout for library books (per item) and reflowable previews like Gazette (shared font/size/margins).
+    const std::string layoutStoreKey = preview_ ? (type_ == DocType::Epub ? std::string("preview:epub") : std::string{}) : row_.key;
+    if (!layoutStoreKey.empty()) saveLayout(nav.library(), layoutStoreKey, l);
     layoutId_ = worker_->setLayout(l, position_);
 }
 

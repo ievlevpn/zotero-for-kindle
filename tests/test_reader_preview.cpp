@@ -587,3 +587,48 @@ TEST_CASE("reader preview mode: Preview badge stays clear of the Search icon eve
     // The 24 px margin immediately left of Search must be pure white (no gray 235 Preview badge).
     for (int x = sr.x - 18; x < sr.x - 2; ++x) CHECK((px[60 * stride + x] & 0xff) == 255);
 }
+
+TEST_CASE("reader preview mode: Gazette/HTML font, size, margins, and spacing persist across articles") {
+    Db db{Db::open(":memory:")};
+    Library lib{db};
+    FakeNav nav{lib};
+    addFontDir("assets/fonts-device");
+
+    auto openArticle = [&](const std::string& key, const std::string& title) {
+        ItemRow row;
+        row.title = title;
+        row.attachmentKey = "preview:" + key;
+        row.badge = "WEB";
+        auto r = std::make_unique<ReaderScreen>(
+            row, key + ".html", DocType::Epub,
+            [] { return std::make_unique<RenderWorker>([](DocType) { return std::unique_ptr<DocumentEngine>(std::make_unique<FakeEngine>()); }); },
+            6);
+        r->setPreview({});
+        nav.visible = r.get();
+        r->onShow(nav);
+        for (int i = 0; i < 400 && !r->ready(); ++i) {
+            r->onTick(nav);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        REQUIRE(r->ready());
+        return r;
+    };
+
+    // Change font, font size, line spacing, and margin in Article 1, then close it.
+    auto first = openArticle("g1", "First Gazette Article");
+    Layout wanted = first->layout();
+    wanted.font = "Caecilia";
+    wanted.sizePt = 13.5;
+    wanted.lineSpacingPct = 150;
+    wanted.marginLevel = 2;
+    first->applyLayout(wanted, nav);
+    first->onClose(nav);
+    CHECK(nav.syncFake.syncs == 0);
+
+    // Opening a brand-new Article 2 restores the chosen Gazette typography.
+    auto second = openArticle("g2", "Second Gazette Article");
+    CHECK(second->layout().font == "Caecilia");
+    CHECK(second->layout().sizePt == doctest::Approx(13.5));
+    CHECK(second->layout().lineSpacingPct == 150);
+    CHECK(second->layout().marginLevel == 2);
+}
