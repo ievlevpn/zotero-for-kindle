@@ -179,8 +179,9 @@ Rect drawnRect(const HighlightBox& b) {
 
 bool sameBox(const HighlightBox& a, const HighlightBox& b) {
     return a.annotationKey == b.annotationKey && a.rect == b.rect && a.shade == b.shade && a.underline == b.underline &&
-           a.kind == b.kind && a.text == b.text && a.fontPx == b.fontPx && a.paths == b.paths && a.strokePx == b.strokePx &&
-           a.color == b.color && a.hasComment == b.hasComment;
+           a.kind == b.kind && a.text == b.text && a.fontPx == b.fontPx && a.paths == b.paths &&
+           a.smoothPaths == b.smoothPaths && a.strokePx == b.strokePx && a.color == b.color &&
+           a.hasComment == b.hasComment;
 }
 
 // What changed between two sets of highlight boxes: the boxes only one of them has, where they draw.
@@ -193,6 +194,28 @@ std::vector<Rect> changedBoxes(const std::vector<HighlightBox>& before, const st
     missing(before, after);
     missing(after, before);
     return out;
+}
+
+void appendSmoothStroke(cairo_t* cr, const std::vector<StrokeVec2>& pts) {
+    if (pts.empty()) return;
+    cairo_move_to(cr, pts[0].x, pts[0].y);
+    if (pts.size() == 1) {
+        cairo_line_to(cr, pts[0].x + 0.1, pts[0].y);
+        return;
+    }
+    const auto segs = buildSmoothStrokePath(pts);
+    for (const auto& seg : segs) {
+        if (seg.line) cairo_line_to(cr, seg.end.x, seg.end.y);
+        else cairo_curve_to(cr, seg.c1.x, seg.c1.y, seg.c2.x, seg.c2.y, seg.end.x, seg.end.y);
+    }
+}
+
+void appendSmoothStroke(cairo_t* cr, const std::vector<Point>& path) {
+    if (path.empty()) return;
+    std::vector<StrokeVec2> pts;
+    pts.reserve(path.size());
+    for (const Point& p : path) pts.push_back({static_cast<double>(p.x), static_cast<double>(p.y)});
+    appendSmoothStroke(cr, pts);
 }
 
 // A colour (0xRRGGBB) as cairo's source.
@@ -371,10 +394,10 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
                 cairo_set_line_width(cr, b.strokePx);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-                for (const auto& path : b.paths) {
-                    for (size_t i = 0; i < path.size(); ++i)
-                        i ? cairo_line_to(cr, path[i].x, path[i].y) : cairo_move_to(cr, path[i].x, path[i].y);
-                    if (path.size() == 1) cairo_line_to(cr, path[0].x + 0.1, path[0].y);
+                if (b.smoothPaths.size() == b.paths.size() && !b.smoothPaths.empty()) {
+                    for (const auto& path : b.smoothPaths) appendSmoothStroke(cr, path);
+                } else {
+                    for (const auto& path : b.paths) appendSmoothStroke(cr, path);
                 }
                 cairo_stroke(cr);
                 break;
@@ -402,6 +425,18 @@ void drawHighlights(Canvas& c, const std::vector<HighlightBox>& boxes, bool colo
 }
 
 // Ink in its colour on a color screen (`colour`: 0xRRGGBB), else black.
+void strokePaths(cairo_t* cr, const std::vector<std::vector<StrokeVec2>>& paths, int widthPx,
+                 std::optional<uint32_t> colour = std::nullopt) {
+    if (paths.empty()) return;
+    if (colour) rgb(cr, *colour);
+    else gray(cr, kInk);
+    cairo_set_line_width(cr, widthPx);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (const auto& path : paths) appendSmoothStroke(cr, path);
+    cairo_stroke(cr);
+}
+
 void strokePaths(cairo_t* cr, const std::vector<std::vector<Point>>& paths, int widthPx,
                  std::optional<uint32_t> colour = std::nullopt) {
     if (paths.empty()) return;
@@ -410,38 +445,15 @@ void strokePaths(cairo_t* cr, const std::vector<std::vector<Point>>& paths, int 
     cairo_set_line_width(cr, widthPx);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    for (const auto& path : paths) {
-        for (size_t i = 0; i < path.size(); ++i)
-            i ? cairo_line_to(cr, path[i].x, path[i].y) : cairo_move_to(cr, path[i].x, path[i].y);
-        if (path.size() == 1) cairo_line_to(cr, path[0].x + 0.1, path[0].y);
-    }
+    for (const auto& path : paths) appendSmoothStroke(cr, path);
     cairo_stroke(cr);
 }
 
-double distSq(Point p, Point a, Point b);
-
-// Douglas-Peucker: drops points within `eps` px of the line through their neighbours.
-void simplify(const std::vector<Point>& in, size_t from, size_t to, double eps, std::vector<bool>& keep) {
-    if (to <= from + 1) return;
-    double worst = -1;
-    size_t at = from;
-    for (size_t i = from + 1; i < to; ++i)
-        if (const double d = distSq(in[i], in[from], in[to]); d > worst) worst = d, at = i;
-    if (worst <= eps * eps) return;
-    keep[at] = true;
-    simplify(in, from, at, eps, keep);
-    simplify(in, at, to, eps, keep);
-}
-
-std::vector<Point> simplified(const std::vector<Point>& in, double eps = 1.0) {
-    if (in.size() < 3) return in;
-    std::vector<bool> keep(in.size(), false);
-    keep.front() = keep.back() = true;
-    simplify(in, 0, in.size() - 1, eps, keep);
-    std::vector<Point> out;
-    for (size_t i = 0; i < in.size(); ++i)
-        if (keep[i]) out.push_back(in[i]);
-    return out;
+std::vector<StrokeVec2> smoothCapturedStroke(const std::vector<Point>& in) {
+    std::vector<StrokeVec2> raw;
+    raw.reserve(in.size());
+    for (const Point& p : in) raw.push_back({static_cast<double>(p.x), static_cast<double>(p.y)});
+    return smoothStrokePoints(raw, 0.45);
 }
 
 // Distance from p to the segment a-b, squared.
@@ -453,7 +465,19 @@ double distSq(Point p, Point a, Point b) {
     return dx * dx + dy * dy;
 }
 
+double distSq(Point p, StrokeVec2 a, StrokeVec2 b) {
+    return stroke_detail::pointToSegDistSq({static_cast<double>(p.x), static_cast<double>(p.y)}, a, b);
+}
+
 bool pathNear(const std::vector<Point>& path, const std::vector<Point>& probe, double radius) {
+    const double r2 = radius * radius;
+    for (const Point& q : probe)
+        for (size_t i = 0; i < path.size(); ++i)
+            if (distSq(q, path[i], path[i + 1 < path.size() ? i + 1 : i]) <= r2) return true;
+    return false;
+}
+
+bool pathNear(const std::vector<StrokeVec2>& path, const std::vector<Point>& probe, double radius) {
     const double r2 = radius * radius;
     for (const Point& q : probe)
         for (size_t i = 0; i < path.size(); ++i)
@@ -1969,8 +1993,13 @@ bool ReaderScreen::canUndoInk() const {
 void ReaderScreen::undoInk(Nav& nav) {
     Rect gone;
     int pad = inkWidthPx();
-    auto take = [&](std::vector<std::vector<Point>>& paths) {
+    auto takePts = [&](std::vector<std::vector<Point>>& paths) {
         for (const Point& q : paths.back()) gone = gone.united({q.x, q.y, 1, 1});
+        paths.pop_back();
+    };
+    auto takeVec = [&](std::vector<std::vector<StrokeVec2>>& paths) {
+        for (const StrokeVec2& q : paths.back())
+            gone = gone.united({static_cast<int>(std::floor(q.x)), static_cast<int>(std::floor(q.y)), 2, 2});
         paths.pop_back();
     };
     // The newest group on this page: being written, being placed, or saved (by when it was written).
@@ -1981,9 +2010,9 @@ void ReaderScreen::undoInk(Nav& nav) {
     for (const auto& u : inkUndo_)
         if (u.page == page_) savedSeq = std::max(savedSeq, u.seq);
     if (inkPage_ == page_ && !inkPending_.empty()) {
-        take(inkPending_);
+        takeVec(inkPending_);
     } else if (sent && sent->seq >= savedSeq) {
-        take(sent->paths);
+        takeVec(sent->paths);
         sent->erased = true;  // placed again without it (or not saved at all, if none is left)
     } else {
         while (!inkUndo_.empty()) {
@@ -2020,10 +2049,11 @@ void ReaderScreen::undoInk(Nav& nav) {
             for (auto& b : highlights_)
                 if (b.annotationKey == key && b.paths.size() == strokes) {
                     pad = std::max(pad, b.strokePx);
-                    take(b.paths);
+                    takePts(b.paths);
+                    if (b.smoothPaths.size() == strokes) b.smoothPaths.pop_back();
                 }
             for (auto& s : inkSaved_)
-                if (s.key == key && s.paths.size() == strokes) take(s.paths);
+                if (s.key == key && s.paths.size() == strokes) takeVec(s.paths);
             highlights_.erase(std::remove_if(highlights_.begin(), highlights_.end(),
                                              [](const HighlightBox& b) { return b.kind == HighlightBox::Kind::Ink && b.paths.empty(); }),
                               highlights_.end());
@@ -4074,7 +4104,7 @@ bool ReaderScreen::onPen(const PenEvent& p, Nav& nav) {
             // that opens annotations, links, bookmarks, menus, or turns pages.
             if (!inkStroke_.empty()) {
                 if (inkPending_.empty()) inkFirstMs_ = inkDownMs_;
-                inkPending_.push_back(simplified(inkStroke_));
+                inkPending_.push_back(smoothCapturedStroke(inkStroke_));
             }
             inkStroke_.clear();
             inkLastMs_ = nav.nowMs();
@@ -4250,19 +4280,20 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
             probe.push_back({a.x + (b.x - a.x) * k / steps, a.y + (b.y - a.y) * k / steps});
     }
     const double radius = inkWidthPx() / 2.0 + 12;
-    auto near = [&](const std::vector<Point>& p, double r) { return pathNear(p, probe, r); };
+    auto nearPts = [&](const std::vector<Point>& p, double r) { return pathNear(p, probe, r); };
+    auto nearVec = [&](const std::vector<StrokeVec2>& p, double r) { return pathNear(p, probe, r); };
     bool changed = false;
 
     if (inkPage_ == page_) {
         const size_t before = inkPending_.size();
-        inkPending_.erase(std::remove_if(inkPending_.begin(), inkPending_.end(), [&](const auto& p) { return near(p, radius); }),
+        inkPending_.erase(std::remove_if(inkPending_.begin(), inkPending_.end(), [&](const auto& p) { return nearVec(p, radius); }),
                           inkPending_.end());
         changed |= inkPending_.size() != before;
     }
     for (auto& [id, sent] : inkSent_) {
         if (sent.page != page_) continue;
         const size_t n = sent.paths.size();
-        sent.paths.erase(std::remove_if(sent.paths.begin(), sent.paths.end(), [&](const auto& p) { return near(p, radius); }),
+        sent.paths.erase(std::remove_if(sent.paths.begin(), sent.paths.end(), [&](const auto& p) { return nearVec(p, radius); }),
                          sent.paths.end());
         if (sent.paths.size() != n) sent.erased = changed = true;
     }
@@ -4276,7 +4307,7 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
         if (b.kind != HighlightBox::Kind::Ink) continue;
         onPage.insert(b.annotationKey);
         for (size_t i = 0; i < b.paths.size(); ++i)
-            if (near(b.paths[i], b.strokePx / 2.0 + 12)) {
+            if (nearPts(b.paths[i], b.strokePx / 2.0 + 12)) {
                 auto& h = hits[b.annotationKey];
                 h.first.insert(i);
                 h.second = b.paths.size();
@@ -4285,7 +4316,7 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
     for (const auto& s : inkSaved_) {
         if (s.page != page_ || onPage.count(s.key)) continue;
         for (size_t i = 0; i < s.paths.size(); ++i)
-            if (near(s.paths[i], radius)) {
+            if (nearVec(s.paths[i], radius)) {
                 auto& h = hits[s.key];
                 h.first.insert(i);
                 h.second = s.paths.size();
@@ -4321,13 +4352,19 @@ void ReaderScreen::eraseAlong(const std::vector<Point>& path, Nav& nav) {
         for (auto& b : highlights_)
             if (b.annotationKey == key) {
                 std::vector<std::vector<Point>> left;
+                std::vector<std::vector<StrokeVec2>> leftSmooth;
+                const bool hasSmooth = b.smoothPaths.size() == b.paths.size();
                 for (size_t i = 0; i < b.paths.size(); ++i)
-                    if (!crossed.count(i)) left.push_back(b.paths[i]);
+                    if (!crossed.count(i)) {
+                        left.push_back(b.paths[i]);
+                        if (hasSmooth) leftSmooth.push_back(b.smoothPaths[i]);
+                    }
                 b.paths = std::move(left);
+                if (hasSmooth) b.smoothPaths = std::move(leftSmooth);
             }
         for (auto& s : inkSaved_)
             if (s.key == key) {
-                std::vector<std::vector<Point>> left;
+                std::vector<std::vector<StrokeVec2>> left;
                 for (size_t i = 0; i < s.paths.size(); ++i)
                     if (!crossed.count(i)) left.push_back(s.paths[i]);
                 s.paths = std::move(left);

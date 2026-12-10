@@ -107,6 +107,7 @@ public:
     uint64_t linkAt(int page, int index);
     // Handwriting on `page` placed for Zotero; every request is answered, in order.
     uint64_t ink(int page, std::vector<std::vector<Point>> paths, int widthPx);
+    uint64_t ink(int page, std::vector<std::vector<StrokeVec2>> paths, int widthPx);
     // A rectangle on `page` placed for Zotero (an Area event); answered in order with ink.
     uint64_t area(int page, Rect r);
     // A sticky note tapped at `at` on `page` placed for Zotero (also an Area event, in order).

@@ -42,6 +42,8 @@ public:
     std::vector<HighlightBox> highlights(int page, const std::vector<AnnotationRecord>&) override;
     std::optional<Selection> select(int page, Point from, Point to) override;
     std::optional<InkPlacement> inkPosition(int page, const std::vector<std::vector<Point>>& paths, int widthPx) override;
+    std::optional<InkPlacement> inkPositionSmooth(int page, const std::vector<std::vector<StrokeVec2>>& paths,
+                                                  int widthPx) override;
     std::optional<InkPlacement> areaPosition(int page, Rect r) override;
     std::optional<InkPlacement> notePosition(int page, Point at) override;
     Rect pageBox(int page) override;

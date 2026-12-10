@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/geometry.h"
+#include "core/stroke_smooth.h"
 #include "net/errors.h"
 #include "store/records.h"
 
@@ -127,6 +128,7 @@ struct HighlightBox {
     int strokePx = 3;                       // Ink: pen width on the page
     std::string color;                      // the Zotero colour ("#ffd400"): drawn in it on color screens
     bool hasComment = false;                // Highlight/Underline: carries a non-empty comment (quiet in-page dot)
+    std::vector<std::vector<StrokeVec2>> smoothPaths;  // Ink: exact sub-pixel device coordinates for smooth curve rendering
 };
 
 // Text the reader selected, with everything Zotero needs to place an annotation on it.
@@ -215,6 +217,21 @@ public:
     virtual std::optional<InkPlacement> inkPosition(int /*page*/, const std::vector<std::vector<Point>>& /*paths*/,
                                                     int /*widthPx*/) {
         return std::nullopt;
+    }
+    // Sub-pixel smoothed strokes placed for Zotero: engines that support smooth curve export
+    // (PDF) adaptively sample curved segments in floating point; default rounds and delegates.
+    virtual std::optional<InkPlacement> inkPositionSmooth(int page, const std::vector<std::vector<StrokeVec2>>& paths,
+                                                          int widthPx) {
+        std::vector<std::vector<Point>> rounded;
+        rounded.reserve(paths.size());
+        for (const auto& path : paths) {
+            std::vector<Point> pts;
+            pts.reserve(path.size());
+            for (const StrokeVec2& p : path)
+                pts.push_back({static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y))});
+            rounded.push_back(std::move(pts));
+        }
+        return inkPosition(page, rounded, widthPx);
     }
     // Where the page itself is drawn on the page area (a PDF page fitted with white around it);
     // empty: all of it.

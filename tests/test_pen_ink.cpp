@@ -1441,3 +1441,45 @@ TEST_CASE("symmetric pen actions: Pen=Underline + Side button=Highlight, immedia
     rig.reader->onPen(wUp, rig.nav);
     CHECK(rig.reader->pendingInkStrokes() == 1);
 }
+
+TEST_CASE("pen ink: smooth stroke sampling and sub-pixel PDF export keep curves smooth and corners crisp") {
+    // 1. Dots and straight lines stay minimal.
+    CHECK(sampleSmoothStrokePoints({{10.0, 20.0}}).size() == 1);
+    CHECK(sampleSmoothStrokePoints({{10.0, 20.0}, {110.0, 20.0}}).size() == 2);
+
+    // 2. Sharp V-corner is preserved verbatim without rounding off the apex.
+    const std::vector<StrokeVec2> vShape{{100.0, 100.0}, {150.0, 200.0}, {200.0, 100.0}};
+    const auto vSampled = sampleSmoothStrokePoints(vShape, 0.25);
+    bool sawApex = false;
+    for (const auto& pt : vSampled)
+        if (std::hypot(pt.x - 150.0, pt.y - 200.0) < 0.01) sawApex = true;
+    CHECK(sawApex);
+
+    // 3. Curved arc is adaptively subdivided in PdfEngine::inkPositionSmooth while straight line stays 2 pts.
+    UserError err;
+    auto pdf = loadEngine(DocType::Pdf, EngineEnv{}, &err);
+    REQUIRE(pdf);
+    REQUIRE(pdf->open("tests/data/pdf/sample.pdf", &err));
+    const std::vector<StrokeVec2> arc{{200.0, 300.0}, {240.0, 240.0}, {320.0, 240.0}, {360.0, 300.0}};
+    const std::vector<StrokeVec2> straight{{500.0, 800.0}, {650.0, 800.0}};
+    auto placed = pdf->inkPositionSmooth(1, {arc, straight}, 4);
+    REQUIRE(placed);
+    const auto pos = nlohmann::json::parse(placed->position);
+    REQUIRE(pos["paths"].size() == 2);
+    CHECK(pos["paths"][0].size() > arc.size() * 2);  // curved arc adaptively subdivided
+    CHECK(pos["paths"][1].size() == 4);              // straight line stays 2 points (4 numbers)
+
+    // 4. highlights() populates exact sub-pixel smoothPaths alongside integer paths.
+    AnnotationRecord a;
+    a.key = "INKSM001";
+    a.type = "ink";
+    a.color = "#000000";
+    a.position = placed->position;
+    auto boxes = pdf->highlights(1, {a});
+    REQUIRE(boxes.size() == 1);
+    REQUIRE(boxes[0].paths.size() == 2);
+    REQUIRE(boxes[0].smoothPaths.size() == 2);
+    CHECK(boxes[0].smoothPaths[0].size() == pos["paths"][0].size() / 2);
+    CHECK(std::abs(boxes[0].smoothPaths[0].front().x - 200.0) <= 1.0);
+    CHECK(std::abs(boxes[0].smoothPaths[0].back().x - 360.0) <= 1.0);
+}

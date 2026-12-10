@@ -623,10 +623,10 @@ private:
     bool toldInkLost_ = false, toldAreaLost_ = false;  // what the close gave up on, said once per kind
     std::optional<Point> wipeFrom_;  // a stroke we ignored started here (wet ink may show it)
     std::vector<Point> inkStroke_, eraserPath_;
-    std::vector<std::vector<Point>> inkPending_;  // drawn, not yet sent
+    std::vector<std::vector<StrokeVec2>> inkPending_;  // smoothed strokes, not yet sent
     struct SentInk {
         int page = -1;
-        std::vector<std::vector<Point>> paths;
+        std::vector<std::vector<StrokeVec2>> paths;
         bool erased = false;  // a path was erased while it was being placed: place the rest again
         std::string colour = "#000000";
         uint64_t seq = 0;  // when it was written (inkSeq_): Undo takes the newest
@@ -637,7 +637,7 @@ private:
     struct SavedInk {
         std::string key;  // the annotation it became
         int page = -1;
-        std::vector<std::vector<Point>> paths;
+        std::vector<std::vector<StrokeVec2>> paths;
         std::string colour = "#000000";
         int widthPx = kInkWidthPx;
     };

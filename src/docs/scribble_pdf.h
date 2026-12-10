@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "core/stroke_smooth.h"
+
 namespace zk {
 
 inline constexpr const char* kScribblesFilename = "Scribbles.pdf";
@@ -66,17 +68,9 @@ struct ScribbleDoc {
 // Returns the 0-based index of the most recently modified page (or the last non-empty page for legacy docs).
 int scribbleLastModifiedPageIndex(const ScribbleDoc&);
 
-// Corner-preserving 1-pass stroke smoothing + Douglas-Peucker simplification in pixel space.
-struct ScribbleVec2 {
-    double x = 0.0, y = 0.0;
-};
-struct ScribbleCubic {
-    ScribbleVec2 c1, c2, end;
-    bool line = false;  // true -> emit straight line to `end` (preserves sharp corners / endpoints)
-};
-std::vector<ScribbleVec2> smoothStrokePoints(const std::vector<ScribbleVec2>& raw, double dpTolerancePx = 0.45);
-// Builds C1-continuous midpoint quadratic->cubic Bézier segments (preserving sharp cusps).
-std::vector<ScribbleCubic> buildSmoothStrokePath(const std::vector<ScribbleVec2>& pts);
+// Shared stroke smoothing & curve path types (aliased for existing Scribbles callers).
+using ScribbleVec2 = StrokeVec2;
+using ScribbleCubic = StrokeCubic;
 
 // JSON round-trip (stored in SQLite scribble_docs and embedded inside Scribbles.pdf).
 std::string serializeScribbleDoc(const ScribbleDoc&);

@@ -32,44 +32,6 @@ ScribblePageSize parseSize(const std::string& s) {
     return ScribblePageSize::A4;
 }
 
-double vecPointSegDistSq(ScribbleVec2 p, ScribbleVec2 a, ScribbleVec2 b) {
-    const double dx = b.x - a.x, dy = b.y - a.y;
-    const double len2 = dx * dx + dy * dy;
-    if (len2 < 1e-9) return (p.x - a.x) * (p.x - a.x) + (p.y - a.y) * (p.y - a.y);
-    const double t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0);
-    const double px = a.x + t * dx, py = a.y + t * dy;
-    return (p.x - px) * (p.x - px) + (p.y - py) * (p.y - py);
-}
-
-void dpSimplifyVec(const std::vector<ScribbleVec2>& pts, size_t a, size_t b, double tolSq, std::vector<bool>& keep) {
-    if (b <= a + 1) return;
-    double best = -1.0;
-    size_t idx = a;
-    for (size_t i = a + 1; i < b; ++i) {
-        const double d = vecPointSegDistSq(pts[i], pts[a], pts[b]);
-        if (d > best) {
-            best = d;
-            idx = i;
-        }
-    }
-    if (best > tolSq) {
-        keep[idx] = true;
-        dpSimplifyVec(pts, a, idx, tolSq, keep);
-        dpSimplifyVec(pts, idx, b, tolSq, keep);
-    }
-}
-
-// Cosine of the turning angle between incoming segment (prev->cur) and outgoing (cur->next).
-// +1 = straight ahead, 0 = 90° turn, -1 = 180° reversal (sharp cusp).
-double turnCosine(ScribbleVec2 prev, ScribbleVec2 cur, ScribbleVec2 next) {
-    const double ax = cur.x - prev.x, ay = cur.y - prev.y;
-    const double bx = next.x - cur.x, by = next.y - cur.y;
-    const double la = std::hypot(ax, ay);
-    const double lb = std::hypot(bx, by);
-    if (la < 1e-6 || lb < 1e-6) return 1.0;
-    return (ax * bx + ay * by) / (la * lb);
-}
-
 const char* toolName(ScribbleTool t) {
     switch (t) {
         case ScribbleTool::Pen: return "pen";
@@ -324,71 +286,6 @@ int scribbleLastModifiedPageIndex(const ScribbleDoc& doc) {
         if (!doc.pages[static_cast<size_t>(i)].strokes.empty()) return i;
     }
     return 0;
-}
-
-std::vector<ScribbleVec2> smoothStrokePoints(const std::vector<ScribbleVec2>& raw, double dpTolerancePx) {
-    if (raw.size() <= 2) return raw;
-    // Step 1: drop consecutive duplicate/near-duplicate points (< 0.5 px) so stylus jitter clusters don't kink curves.
-    std::vector<ScribbleVec2> dedup;
-    dedup.reserve(raw.size());
-    dedup.push_back(raw.front());
-    for (size_t i = 1; i + 1 < raw.size(); ++i) {
-        const double dx = raw[i].x - dedup.back().x;
-        const double dy = raw[i].y - dedup.back().y;
-        if (dx * dx + dy * dy >= 0.25) dedup.push_back(raw[i]);
-    }
-    if (std::hypot(raw.back().x - dedup.back().x, raw.back().y - dedup.back().y) > 1e-4 || dedup.size() == 1) {
-        dedup.push_back(raw.back());
-    }
-    if (dedup.size() <= 2) return dedup;
-
-    // Step 2: 1-pass corner-preserving [0.25, 0.5, 0.25] smoothing (keeps endpoints & sharp cusps crisp).
-    std::vector<ScribbleVec2> sm = dedup;
-    for (size_t i = 1; i + 1 < dedup.size(); ++i) {
-        if (turnCosine(dedup[i - 1], dedup[i], dedup[i + 1]) < 0.2) continue;  // preserve sharp corners (v, z, 7, M)
-        sm[i].x = 0.25 * dedup[i - 1].x + 0.5 * dedup[i].x + 0.25 * dedup[i + 1].x;
-        sm[i].y = 0.25 * dedup[i - 1].y + 0.5 * dedup[i].y + 0.25 * dedup[i + 1].y;
-    }
-
-    // Step 3: gentle Douglas-Peucker simplification to stay compact while preserving curved fidelity.
-    if (dpTolerancePx <= 0.0 || sm.size() <= 2) return sm;
-    std::vector<bool> keep(sm.size(), false);
-    keep.front() = keep.back() = true;
-    dpSimplifyVec(sm, 0, sm.size() - 1, dpTolerancePx * dpTolerancePx, keep);
-    std::vector<ScribbleVec2> out;
-    out.reserve(sm.size());
-    for (size_t i = 0; i < sm.size(); ++i)
-        if (keep[i]) out.push_back(sm[i]);
-    return out;
-}
-
-std::vector<ScribbleCubic> buildSmoothStrokePath(const std::vector<ScribbleVec2>& pts) {
-    std::vector<ScribbleCubic> out;
-    if (pts.size() < 2) return out;
-    if (pts.size() == 2) {
-        out.push_back({pts[0], pts[1], pts[1], true});
-        return out;
-    }
-    out.reserve(pts.size());
-    ScribbleVec2 cur = pts[0];
-    for (size_t i = 1; i + 1 < pts.size(); ++i) {
-        const ScribbleVec2 q = pts[i];
-        const ScribbleVec2 next = pts[i + 1];
-        // Preserve genuine sharp cusps (> ~99° turn) as crisp vertices.
-        if (turnCosine(pts[i - 1], q, next) < -0.15) {
-            out.push_back({cur, q, q, true});
-            cur = q;
-            continue;
-        }
-        const ScribbleVec2 mid{(q.x + next.x) * 0.5, (q.y + next.y) * 0.5};
-        // Exact degree elevation of quadratic Bézier (cur, q, mid) to cubic Bézier (cur, c1, c2, mid).
-        const ScribbleVec2 c1{cur.x + (2.0 / 3.0) * (q.x - cur.x), cur.y + (2.0 / 3.0) * (q.y - cur.y)};
-        const ScribbleVec2 c2{mid.x + (2.0 / 3.0) * (q.x - mid.x), mid.y + (2.0 / 3.0) * (q.y - mid.y)};
-        out.push_back({c1, c2, mid, false});
-        cur = mid;
-    }
-    out.push_back({cur, pts.back(), pts.back(), true});
-    return out;
 }
 
 namespace {

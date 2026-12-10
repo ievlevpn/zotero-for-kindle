@@ -883,9 +883,9 @@ std::vector<HighlightBox> PdfEngine::highlights(int page, const std::vector<Anno
     fz_always(ctx_) { fz_drop_page(ctx_, p); }
     fz_catch(ctx_) { return out; }
     const Rect frame{0, 0, layout_.width, layout_.height};
-    auto toDevice = [&](double x, double y) {
+    auto toDeviceVec = [&](double x, double y) {
         const fz_point q = fz_transform_point(fz_make_point(static_cast<float>(x), static_cast<float>(y)), userToPage);
-        return Point{static_cast<int>(std::lround(q.x * scale + dx)), static_cast<int>(std::lround(q.y * scale + dy))};
+        return StrokeVec2{q.x * scale + dx, q.y * scale + dy};
     };
     for (const auto& a : anns) {
         const PdfPosition pos = parsePosition(a.position);
@@ -898,12 +898,18 @@ std::vector<HighlightBox> PdfEngine::highlights(int page, const std::vector<Anno
             Rect extent;
             for (const auto& xy : pos.paths) {
                 std::vector<Point> path;
+                std::vector<StrokeVec2> smoothPath;
+                path.reserve(xy.size() / 2);
+                smoothPath.reserve(xy.size() / 2);
                 for (size_t i = 0; i + 1 < xy.size(); i += 2) {
-                    path.push_back(toDevice(xy[i], xy[i + 1]));
+                    const StrokeVec2 dv = toDeviceVec(xy[i], xy[i + 1]);
+                    smoothPath.push_back(dv);
+                    path.push_back({static_cast<int>(std::lround(dv.x)), static_cast<int>(std::lround(dv.y))});
                     extent = extent.united({path.back().x - b.strokePx, path.back().y - b.strokePx, 2 * b.strokePx + 1,
                                             2 * b.strokePx + 1});
                 }
                 b.paths.push_back(std::move(path));
+                b.smoothPaths.push_back(std::move(smoothPath));
             }
             if (!b.paths.empty() && !extent.intersected(frame).empty()) {
                 b.rect = extent;
@@ -1181,6 +1187,53 @@ std::optional<InkPlacement> PdfEngine::inkPosition(int page, const std::vector<s
         if (path.empty()) continue;
         nlohmann::json xy = nlohmann::json::array();
         for (const Point& d : path) {
+            const fz_point q = fz_make_point(static_cast<float>((d.x - dx) / scale), static_cast<float>((d.y - dy) / scale));
+            top = std::min(top, static_cast<double>(q.y));
+            const fz_point u = fz_transform_point(q, pageToUser);
+            xy.push_back(round2(u.x));
+            xy.push_back(round2(u.y));
+        }
+        jpaths.push_back(std::move(xy));
+    }
+    if (jpaths.empty()) return std::nullopt;
+    InkPlacement out;
+    out.position = nlohmann::json{{"pageIndex", pdfPage}, {"width", round2(widthPx / scale)}, {"paths", jpaths}}.dump();
+    char sort[40];
+    std::snprintf(sort, sizeof sort, "%05d|%06d|%05d", pdfPage, 0, static_cast<int>(std::max(0.0, std::floor(top))));
+    out.sortIndex = sort;
+    out.pageLabel = label[0] ? label : std::to_string(pdfPage + 1);
+    return out;
+}
+
+std::optional<InkPlacement> PdfEngine::inkPositionSmooth(int page, const std::vector<std::vector<StrokeVec2>>& paths,
+                                                         int widthPx) {
+    double scale, dx, dy;
+    if (!doc_ || paths.empty() || !fit(page, scale, dx, dy)) return std::nullopt;
+    fz_page* p = nullptr;
+    fz_var(p);
+    fz_matrix userToPage = fz_identity;
+    fz_rect media = fz_empty_rect;
+    char label[64] = "";
+    bool ok = true;
+    const int pdfPage = src(page);
+    fz_try(ctx_) {
+        p = fz_load_page(ctx_, doc_, pdfPage);
+        if (pdf_page* pp = pdf_page_from_fz_page(ctx_, p)) pdf_page_transform(ctx_, pp, &media, &userToPage);
+        fz_page_label(ctx_, p, label, sizeof label);
+    }
+    fz_always(ctx_) { fz_drop_page(ctx_, p); }
+    fz_catch(ctx_) { ok = false; }
+    if (!ok) return std::nullopt;
+    const fz_matrix pageToUser = fz_invert_matrix(userToPage);
+    nlohmann::json jpaths = nlohmann::json::array();
+    double top = 1e18;
+    for (const auto& path : paths) {
+        if (path.empty()) continue;
+        // Adaptively sample the smooth Bézier curve (0.25 px flatness) so Zotero's polyline paths
+        // look smooth while keeping straight lines sparse and sharp corners crisp.
+        const auto sampled = sampleSmoothStrokePoints(path, 0.25);
+        nlohmann::json xy = nlohmann::json::array();
+        for (const StrokeVec2& d : sampled) {
             const fz_point q = fz_make_point(static_cast<float>((d.x - dx) / scale), static_cast<float>((d.y - dy) / scale));
             top = std::min(top, static_cast<double>(q.y));
             const fz_point u = fz_transform_point(q, pageToUser);

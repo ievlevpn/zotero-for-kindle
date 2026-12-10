@@ -75,6 +75,10 @@ public:
     std::optional<InkPlacement> inkPosition(int page, const std::vector<std::vector<Point>>& paths, int w) override {
         return guard([&] { return e_->inkPosition(page, paths, w); }, std::optional<InkPlacement>{});
     }
+    std::optional<InkPlacement> inkPositionSmooth(int page, const std::vector<std::vector<StrokeVec2>>& paths,
+                                                  int w) override {
+        return guard([&] { return e_->inkPositionSmooth(page, paths, w); }, std::optional<InkPlacement>{});
+    }
     Rect pageBox(int page) override { return guard([&] { return e_->pageBox(page); }, Rect{}); }
     PageView pageView(int page) override { return guard([&] { return e_->pageView(page); }, PageView{}); }
     std::optional<InkPlacement> areaPosition(int page, Rect r) override {

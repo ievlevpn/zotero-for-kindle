@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/stroke_smooth.h"
 #include "ui/paint.h"
 #include "ui/text.h"
 #include "ui/theme.h"
@@ -471,11 +472,19 @@ int drawInkPreview(cairo_t* cr, Rect box, const std::string& position) {
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     for (const auto& path : paths) {
-        for (size_t i = 0; i < path.size(); ++i) {
-            const double x = box.x + (path[i].first - x0) * s, y = box.y + (y1 - path[i].second) * s;  // y up -> down
-            i ? cairo_line_to(cr, x, y) : cairo_move_to(cr, x, y);
+        std::vector<StrokeVec2> pts;
+        pts.reserve(path.size());
+        for (const auto& pt : path) pts.push_back({box.x + (pt.first - x0) * s, box.y + (y1 - pt.second) * s});  // y up -> down
+        if (pts.empty()) continue;
+        cairo_move_to(cr, pts[0].x, pts[0].y);
+        if (pts.size() == 1) {
+            cairo_rel_line_to(cr, 0.1, 0);
+        } else {
+            for (const auto& seg : buildSmoothStrokePath(pts)) {
+                if (seg.line) cairo_line_to(cr, seg.end.x, seg.end.y);
+                else cairo_curve_to(cr, seg.c1.x, seg.c1.y, seg.c2.x, seg.c2.y, seg.end.x, seg.end.y);
+            }
         }
-        if (path.size() == 1) cairo_rel_line_to(cr, 0.1, 0);
     }
     cairo_stroke(cr);
     return usedH;

@@ -141,6 +141,7 @@ struct RenderWorker::Impl {
         uint64_t id = 0;
         int page = 0;
         std::vector<std::vector<Point>> paths;
+        std::vector<std::vector<StrokeVec2>> smoothPaths;
         int widthPx = 0;
         std::optional<Rect> area;   // an area instead of strokes
         std::optional<Point> note;  // a sticky note instead
@@ -542,9 +543,10 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         ev.kind = k.area || k.note ? RenderEvent::Kind::Area : RenderEvent::Kind::Ink;
         ev.requestId = k.id;
         ev.page = k.page;
-        ev.ink = k.note   ? engine->notePosition(k.page, *k.note)
-                 : k.area ? engine->areaPosition(k.page, *k.area)
-                          : engine->inkPosition(k.page, k.paths, k.widthPx);
+        ev.ink = k.note                  ? engine->notePosition(k.page, *k.note)
+                 : k.area                ? engine->areaPosition(k.page, *k.area)
+                 : !k.smoothPaths.empty() ? engine->inkPositionSmooth(k.page, k.smoothPaths, k.widthPx)
+                                         : engine->inkPosition(k.page, k.paths, k.widthPx);
         emit(std::move(ev));
     }
     if (a) {
@@ -883,7 +885,16 @@ uint64_t RenderWorker::ink(int page, std::vector<std::vector<Point>> paths, int 
     uint64_t id = 0;
     request(*impl_, [&] {
         id = impl_->nextPointId++;
-        impl_->inkRequests.push_back(Impl::InkRequest{id, page, std::move(paths), widthPx});
+        impl_->inkRequests.push_back(Impl::InkRequest{id, page, std::move(paths), {}, widthPx, std::nullopt, std::nullopt});
+    });
+    return id;
+}
+
+uint64_t RenderWorker::ink(int page, std::vector<std::vector<StrokeVec2>> paths, int widthPx) {
+    uint64_t id = 0;
+    request(*impl_, [&] {
+        id = impl_->nextPointId++;
+        impl_->inkRequests.push_back(Impl::InkRequest{id, page, {}, std::move(paths), widthPx, std::nullopt, std::nullopt});
     });
     return id;
 }
@@ -892,7 +903,7 @@ uint64_t RenderWorker::area(int page, Rect r) {
     uint64_t id = 0;
     request(*impl_, [&] {
         id = impl_->nextPointId++;
-        impl_->inkRequests.push_back(Impl::InkRequest{id, page, {}, 0, r});
+        impl_->inkRequests.push_back(Impl::InkRequest{id, page, {}, {}, 0, r, std::nullopt});
     });
     return id;
 }
@@ -901,7 +912,7 @@ uint64_t RenderWorker::note(int page, Point at) {
     uint64_t id = 0;
     request(*impl_, [&] {
         id = impl_->nextPointId++;
-        impl_->inkRequests.push_back(Impl::InkRequest{id, page, {}, 0, std::nullopt, at});
+        impl_->inkRequests.push_back(Impl::InkRequest{id, page, {}, {}, 0, std::nullopt, at});
     });
     return id;
 }
