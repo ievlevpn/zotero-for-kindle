@@ -2163,7 +2163,7 @@ bool ReaderScreen::editAt(Point p, Nav& nav) {
                                [&](const AnnotationRecord& r) { return r.key == k; }),
                 previewAnnotations_.end());
         };
-        editor_ = std::make_unique<AnnotationEditor>(*it, anchor, recentChips(nav.library()), "", std::move(store));
+        editor_ = std::make_unique<AnnotationEditor>(*it, anchor, recentChips(nav.library(), it->tags), "", std::move(store));
         nav.damage(editor_->rect(), Waveform::Ui);
         return true;
     }
@@ -2173,7 +2173,7 @@ bool ReaderScreen::editAt(Point p, Nav& nav) {
     for (const auto& h : highlights_)
         if (h.annotationKey == key) anchor = anchor.united(h.rect);
     linkId_ = 0;
-    editor_ = std::make_unique<AnnotationEditor>(*a, anchor, recentChips(nav.library()), annotationReadOnly(nav.library(), *a));
+    editor_ = std::make_unique<AnnotationEditor>(*a, anchor, recentChips(nav.library(), a->tags), annotationReadOnly(nav.library(), *a));
     nav.damage(editor_->rect(), Waveform::Ui);
     if (a->type == "image")  // its frame turns to ink while selected
         for (const Rect& r : frameEdges(anchor, 3)) nav.damage(r.intersected(activePageArea()), Waveform::Ui);
@@ -2338,14 +2338,21 @@ void ReaderScreen::onBarTap(Point p, Nav& nav) {
             break;
         }
         case AnnotationBar::Action::AddTag:
-            pickAnnotationTag(nav, [this, n = &nav](const std::string& tag) {
-                if (!selection_) return;  // gone meanwhile (the page changed)
-                if (std::find(selTags_.begin(), selTags_.end(), tag) == selTags_.end()) selTags_.push_back(tag);
-                if (bar_) {
-                    bar_->tags().setChips(selectionChips(*n, tag));
-                    bar_->tags().setOn(selTags_);
-                }
-            });
+            pickAnnotationTags(
+                nav, selTags_,
+                [this, n = &nav](const std::string& tag, bool on) -> std::optional<std::vector<std::string>> {
+                    if (!selection_) return std::nullopt;  // gone meanwhile (the page changed)
+                    if (on) {
+                        if (std::find(selTags_.begin(), selTags_.end(), tag) == selTags_.end()) selTags_.push_back(tag);
+                    } else {
+                        selTags_.erase(std::remove(selTags_.begin(), selTags_.end(), tag), selTags_.end());
+                    }
+                    if (bar_) {
+                        bar_->tags().setChips(selectionChips(*n, on ? tag : ""));
+                        bar_->tags().setOn(selTags_);
+                    }
+                    return selTags_;
+                });
             break;
         case AnnotationBar::Action::Highlight:
             saveSelection("highlight", "", nav);
@@ -3896,7 +3903,7 @@ bool ReaderScreen::openNoteAt(Point p, Nav& nav, bool forcePopup) {
         }
     }
     linkId_ = 0;
-    notePopup_ = std::make_unique<NotePopup>(*a, noteIcon(best->rect), activePageArea(), recentChips(nav.library()),
+    notePopup_ = std::make_unique<NotePopup>(*a, noteIcon(best->rect), activePageArea(), recentChips(nav.library(), a->tags),
                                              annotationReadOnly(nav.library(), *a));
     nav.damage(notePopup_->rect(), Waveform::Ui);
     return true;
@@ -3918,18 +3925,22 @@ void ReaderScreen::onNotePopup(const Gesture& g, Nav& nav) {
     }
     if (act == NotePopup::Action::AddTag) {
         notePicking_ = true;
-        pickAnnotationTag(nav, [this, n = &nav, key = notePopup_->key()](const std::string& tag) {
-            const auto tags = setAnnotationTag(*n, key, tag, true);
-            if (tags) n->sync().pushSoon();
-            if (!notePopup_ || notePopup_->key() != key) return;  // closed meanwhile
-            if (!tags) {
-                notePopup_.reset();
-                return;
-            }
-            if (auto now = n->library().annotation(key)) notePopup_->setNote(*now);
-            notePopup_->tags().setChips(recentChips(n->library()));
-            notePopup_->tags().setOn(*tags);
-        });
+        pickAnnotationTags(
+            nav, notePopup_->tags().on(),
+            [this, n = &nav, key = notePopup_->key()](const std::string& tag, bool on)
+                -> std::optional<std::vector<std::string>> {
+                const auto tags = setAnnotationTag(*n, key, tag, on);
+                if (tags) n->sync().pushSoon();
+                if (!notePopup_ || notePopup_->key() != key) return tags;  // closed meanwhile
+                if (!tags) {
+                    notePopup_.reset();
+                    return std::nullopt;
+                }
+                if (auto now = n->library().annotation(key)) notePopup_->setNote(*now);
+                notePopup_->tags().setChips(recentChips(n->library(), *tags));
+                notePopup_->tags().setOn(*tags);
+                return tags;
+            });
         return;
     }
     const std::string key = notePopup_->key();
@@ -4584,12 +4595,25 @@ bool ReaderScreen::openScribble(Nav& nav, int page1Based) {
         s.scribblePageSize = static_cast<int>(sz);
         saveSettings(n->library(), n->device(), s);
     };
+    cb.onSideButtonChanged = [n = &nav](ScribbleDrawer::Tool t) {
+        const char* v = t == ScribbleDrawer::Tool::Highlighter ? "highlighter"
+                      : t == ScribbleDrawer::Tool::Marker      ? "marker"
+                      : t == ScribbleDrawer::Tool::Pen         ? "pen"
+                                                               : "eraser";
+        n->device().set("scribblePenButton", v);
+    };
 
     // On pen-enabled Kindles (and all Scribe models >= 1800 px), only the stylus draws so resting
     // hands or fingers never leave stray lines on the scratchpad.
     const bool allowFingerDraw = !penOnKindle_ && std::max(W(), H()) < 1800;
     const ScribblePageSize defaultSize = scribblePageSizeFromInt(loadSettings(nav.library(), nav.device()).scribblePageSize);
-    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw, defaultSize);
+    const std::string sbStr = nav.device().get("scribblePenButton").value_or("");
+    const ScribbleDrawer::Tool sideButton = sbStr == "highlighter" ? ScribbleDrawer::Tool::Highlighter
+                                          : sbStr == "marker"      ? ScribbleDrawer::Tool::Marker
+                                          : sbStr == "pen"         ? ScribbleDrawer::Tool::Pen
+                                                                   : ScribbleDrawer::Tool::Eraser;
+    scribble_ = std::make_unique<ScribbleDrawer>(std::move(doc), std::move(cb), colorOn_, allowFingerDraw, defaultSize,
+                                                 sideButton);
     if (page1Based > 0) scribble_->goToPage(page1Based);
     scribblePinArmed_ = false;
     scribbleSlice_ = 0;

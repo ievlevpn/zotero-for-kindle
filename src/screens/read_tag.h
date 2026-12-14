@@ -57,6 +57,10 @@ public:
         const char* unit = "item";  // "3 items"
         bool addNew = false;
         bool reading = false;  // over the reader or its panels: turns with them
+        // Multi-toggle edit mode: currently attached tags are pinned at the top with checkmarks,
+        // tapping toggles a tag in-place without closing, and Done/Back closes the picker.
+        std::vector<std::string> selected;
+        std::function<std::optional<std::vector<std::string>>(const std::string& tag, bool on)> onToggle;
     };
     explicit TagPickerScreen(std::function<void(const std::string& tag)> chosen) : chosen_(std::move(chosen)) {}
     TagPickerScreen(std::function<void(const std::string& tag)> chosen, Options o)
@@ -71,8 +75,13 @@ public:
     bool showsTabBar() const override { return false; }
     bool isReading() const override { return options_.reading; }
 
+    bool multiSelect() const { return static_cast<bool>(options_.onToggle); }
+    bool isSelected(const std::string& tag) const;
+    const std::vector<std::string>& selected() const { return selected_; }
     const std::vector<std::pair<std::string, int64_t>>& suggestions() const { return shown_; }
     std::vector<Rect> suggestionRects() const;
+    Rect fieldRect() const;
+    Rect doneRect() const;
     // "Add “xyz”": the typed tag (trimmed) when it is new; "" when there is no such row.
     std::string newTag() const;
     Rect addRect() const;  // the Add row (empty if none)
@@ -80,13 +89,18 @@ public:
 
 private:
     void filter();
-    void choose(const std::string& tag, Nav&);
+    void choose(const std::string& tag, Nav&, bool fromNew = false);
     void leave(Nav&);
+    int pageSize() const;
+    int pageCount() const;
+    size_t pageStart() const;
 
     std::function<void(const std::string&)> chosen_;
     Options options_;
     TextField field_;
+    std::vector<std::string> selected_;
     std::vector<std::pair<std::string, int64_t>> tags_, shown_;
+    int page_ = 0;
     int bottom_ = 0;
 };
 

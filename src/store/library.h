@@ -463,6 +463,12 @@ public:
     void removeBookmark(const std::string& attachmentKey, const std::string& position);
     void setSettingsVersion(int64_t);
     std::vector<std::pair<std::string, int64_t>> topTags(int n);
+    // Synced Zotero /tags listing (covers all tags in the library, including annotation-only tags
+    // when annotations haven't been pulled locally).
+    void replaceLibraryTags(int64_t lib, const std::vector<std::pair<std::string, int64_t>>& tags);
+    std::vector<std::pair<std::string, int64_t>> libraryTags();
+    int64_t tagsVersion(int64_t lib = kMyLibrary);
+    void setTagsVersion(int64_t lib, int64_t version);
     // lib: only that library's (with parentKey "": a group's top-level collections).
     std::vector<CollectionEntry> childCollections(const std::string& parentKey /* "" = top level */,
                                                   int64_t lib = kAllLibraries);

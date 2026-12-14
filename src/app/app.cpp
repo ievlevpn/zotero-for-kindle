@@ -451,8 +451,11 @@ void App::redrawAll(Waveform w) {
 
 void App::paintNow(Rect r, Waveform w, const std::function<void(cairo_t*)>& paint) {
     if (caller_ && caller_ != visibleTop()) return;
-    display_.setKeyboardShown(!keyboard_.bounds().empty());
-    r = r.intersected({0, 0, logicalW(), logicalH()});
+    const Rect kb = keyboard_.bounds();
+    display_.setKeyboardShown(!kb.empty());
+    const Rect clip = (!kb.empty() && kb.y > 0 && kb.y < logicalH()) ? Rect{0, 0, logicalW(), kb.y}
+                                                                      : Rect{0, 0, logicalW(), logicalH()};
+    r = r.intersected(clip);
     if (r.empty()) return;
     const Rect devR = toDeviceRect(r);
     if (devR.empty()) return;
@@ -512,7 +515,8 @@ void App::showKeyboard(KeyboardMode mode) {
 }
 
 void App::hideKeyboard() {
-    const bool wasOpen = !keyboard_.bounds().empty() || inkSuspendedForKeyboard_;
+    const Rect kb = keyboard_.bounds();
+    const bool wasOpen = !kb.empty() || inkSuspendedForKeyboard_;
     keyboard_.hide();
     if (!wasOpen) return;
     display_.setKeyboardShown(false);
@@ -520,6 +524,7 @@ void App::hideKeyboard() {
         inkSuspendedForKeyboard_ = false;
         display_.suspendSystemInk(false);
     }
+    if (!kb.empty()) damage(kb, Waveform::Quality);
 }
 
 void App::presentInk(bool force) {
@@ -889,20 +894,28 @@ void App::step(int timeout_ms) {
 }
 
 void App::flush() {
-    display_.setKeyboardShown(!keyboard_.bounds().empty());  // before anything is shown under it
+    const Rect kb = keyboard_.bounds();
+    display_.setKeyboardShown(!kb.empty());  // before anything is shown under it
+    if (!lastKb_.empty() && (kb.empty() || kb.y > lastKb_.y)) pending_.push_back({lastKb_, Waveform::Quality});
+    lastKb_ = kb;
     if (pending_.empty() || !visibleTop()) return;
     const Rect all{0, 0, logicalW(), logicalH()};
+    // Never paint or trigger an e-ink refresh over the system keyboard (avoids clobbering
+    // Amazon's HWR mode-switcher toolbar icons at the top of the keyboard window).
+    const Rect visible = (!kb.empty() && kb.y > 0 && kb.y < logicalH()) ? Rect{0, 0, logicalW(), kb.y} : all;
     Rect fast, ui, quality, full;
     // Fast regions are merged, unless the screen draws a moving frame (an area being dragged):
     // then its thin edges stay apart, while few, not refreshed as the whole box they enclose.
     std::vector<Rect> fastParts;
     for (const auto& [r, w] : pending_) {
+        const Rect clipped = r.intersected(visible);
+        if (clipped.empty()) continue;
         Rect& u = w == Waveform::Fast || w == Waveform::Ink         ? fast
                 : w == Waveform::Ui || w == Waveform::Highlight     ? ui
                 : w == Waveform::Quality                            ? quality
                                                                     : full;
-        u = u.united(r.intersected(all));
-        if (w == Waveform::Fast && !r.intersected(all).empty()) fastParts.push_back(r.intersected(all));
+        u = u.united(clipped);
+        if (w == Waveform::Fast) fastParts.push_back(clipped);
     }
     constexpr size_t kFastParts = 16;
     const bool fastApart = visibleTop()->fastPartsApart() && fastParts.size() <= kFastParts && fastParts.size() > 1 &&

@@ -105,6 +105,28 @@ public:
         // The user's groups (FakeZoteroHub has some): none here.
         if (req.method == "GET" && path == "groups") return ok(r, json::object());
 
+        // /tags?limit=100&start=0: all tags across items (including annotations).
+        if (req.method == "GET" && path == "tags") {
+            std::map<std::string, int64_t> counts;
+            for (const auto& [k, obj] : items) {
+                if (obj["data"].value("deleted", 0) != 0) continue;
+                if (!obj["data"].contains("tags") || !obj["data"]["tags"].is_array()) continue;
+                for (const auto& t : obj["data"]["tags"])
+                    if (t.is_object() && !t.value("tag", "").empty()) counts[t["tag"].get<std::string>()]++;
+            }
+            const int start = q.count("start") ? std::stoi(q["start"]) : 0;
+            const int limit = q.count("limit") ? std::stoi(q["limit"]) : 100;
+            r.headers["total-results"] = std::to_string(counts.size());
+            json arr = json::array();
+            int idx = 0;
+            for (const auto& [name, cnt] : counts) {
+                if (idx >= start && static_cast<int>(arr.size()) < limit)
+                    arr.push_back({{"tag", name}, {"meta", {{"numItems", cnt}}}});
+                ++idx;
+            }
+            return ok(r, arr);
+        }
+
         // /settings[?since=N]; POST /settings {key: {value, version}} (per-setting version check)
         if (req.method == "GET" && path == "settings") {
             const int64_t since = q.count("since") ? std::stoll(q["since"]) : 0;

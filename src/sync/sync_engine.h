@@ -101,6 +101,7 @@ private:
     int conflictUnsynced(const std::string& attachmentKey, bool refetch = true);
     bool pushOnce(SyncReport&, bool& preconditionFailed);
     bool pushDeletions(SyncReport&, bool& preconditionFailed);
+    void pullTags(SyncReport&);
     void pullPositions(SyncReport&);
     std::vector<ReadingPosition> sendablePositions();
     bool pushPositions(SyncReport&, bool& preconditionFailed);

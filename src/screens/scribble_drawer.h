@@ -36,12 +36,16 @@ public:
         std::function<void()> onDeletedAll;
         // Called when the user changes the page size in the drawer overflow menu (persist as default).
         std::function<void(ScribblePageSize)> onDefaultSizeChanged;
+        // Called when the user changes the pen side-button tool in the overflow menu (persist on device).
+        std::function<void(Tool)> onSideButtonChanged;
     };
 
     ScribbleDrawer(ScribbleDoc doc, Callbacks cb, bool color, bool allowFingerDraw = true,
-                   ScribblePageSize defaultSize = ScribblePageSize::A4);
+                   ScribblePageSize defaultSize = ScribblePageSize::A4, Tool sideButtonTool = Tool::Eraser);
     void setAllowFingerDraw(bool allow) { allowFingerDraw_ = allow; }
     bool allowFingerDraw() const { return allowFingerDraw_; }
+    Tool sideButtonTool() const { return sideButtonTool_; }
+    void setSideButtonTool(Tool t) { sideButtonTool_ = t; }
 
     Rect rect() const;        // full drawer bounds
     Rect barRect() const;     // lean single icon bar at top of drawer
@@ -115,11 +119,15 @@ private:
     ScribbleVec2 toPxVec(ScribblePoint pt) const;
     Rect scrollTrackRect() const;
     Rect strokeBounds(const ScribbleStroke& st) const;
-    std::string activeColor() const;
-    float activeLogicalWidth() const;
-    int activeWidthPx() const;
+    std::string activeColor(Tool t) const;
+    std::string activeColor() const { return activeColor(tool_); }
+    float activeLogicalWidth(Tool t) const;
+    float activeLogicalWidth() const { return activeLogicalWidth(tool_); }
+    int activeWidthPx(Tool t) const;
+    int activeWidthPx() const { return activeWidthPx(tool_); }
     void closePopovers();
-    void beginStroke(Point p, Nav& nav);
+    void beginStroke(Point p, Nav& nav, Tool t, bool fromSideButton = false);
+    void beginStroke(Point p, Nav& nav) { beginStroke(p, nav, tool_, false); }
     void extendStroke(Point p, Nav& nav);
     void endStroke(Nav& nav);
     void eraseAt(Point p, Nav& nav);
@@ -139,6 +147,9 @@ private:
     bool expanded_ = false;
     bool pinArmed_ = false;
     Tool tool_ = Tool::Pen;
+    Tool sideButtonTool_ = Tool::Eraser;
+    Tool strokeTool_ = Tool::Pen;
+    bool buttonStroke_ = false;
     std::string inkColor_ = "#000000";
     std::string hlColor_ = "#ffd400";
     int widthIdx_ = 1;  // 0 thin, 1 medium, 2 thick

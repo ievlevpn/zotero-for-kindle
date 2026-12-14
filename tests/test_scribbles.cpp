@@ -957,7 +957,7 @@ TEST_CASE("library migration: schema 12 database upgrades in place to 13 without
     db.setUserVersion(12);
 
     Library lib(db);
-    CHECK(db.userVersion() == 14);
+    CHECK(db.userVersion() == 15);
     CHECK(lib.libraryVersion() == 99);
     const auto rows = lib.rows(ListQuery{});
     REQUIRE(rows.size() == 1);
@@ -1264,9 +1264,9 @@ TEST_CASE("scribble drawer: deleting the only page clears badge to 0, closes dra
     auto* drawer = reader->scribbleDrawer();
     REQUIRE(drawer);
 
-    // Open overflow menu (⋯) -> Delete page -> confirm Delete page.
+    // Open overflow menu (⋯) -> Delete page (row 4) -> confirm Delete page.
     reader->onGesture(tapAt(drawer->moreRect().center()), nav);
-    reader->onGesture(tapAt(drawer->overflowRowRect(3).center()), nav);
+    reader->onGesture(tapAt(drawer->overflowRowRect(4).center()), nav);
     REQUIRE(drawer->deleteModalOpen());
     reader->onGesture(tapAt(drawer->deleteButtonRect(0).center()), nav);
 
@@ -2327,4 +2327,65 @@ TEST_CASE("scribble data-loss safeguards: remote undownloaded, unreadable local,
         CHECK(reader->scribbleOpen());
         CHECK(reader->scribbleDrawer()->pageCount() == 1);
     }
+}
+
+TEST_CASE("scribble drawer: pen side button defaults to Eraser, cycles in overflow menu, and switches tool per stroke") {
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+    ScribbleDoc doc;
+    ScribbleDrawer::Callbacks cb;
+    std::vector<ScribbleDrawer::Tool> savedTools;
+    cb.onSideButtonChanged = [&](ScribbleDrawer::Tool t) { savedTools.push_back(t); };
+
+    ScribbleDrawer drawer(doc, cb, true, false);
+    CHECK(drawer.tool() == ScribbleDrawer::Tool::Pen);
+    CHECK(drawer.sideButtonTool() == ScribbleDrawer::Tool::Eraser);
+
+    const Rect sheet = drawer.pageSheetRect();
+    const Point a{sheet.x + 120, sheet.y + 120};
+    const Point b{sheet.x + 260, sheet.y + 120};
+    auto penEv = [](PenEvent::Type t, Point p, bool button = false) {
+        PenEvent e;
+        e.type = t;
+        e.pos = p;
+        e.button = button;
+        return e;
+    };
+
+    // Draw one normal Pen stroke.
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Down, a, false), nav));
+    drawer.onPen(penEv(PenEvent::Type::Move, b, false), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, b, false), nav);
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 1);
+    CHECK(drawer.doc().pages[0].strokes[0].tool == ScribbleTool::Pen);
+
+    // Hold side button (default Eraser): erases the stroke without changing the selected Pen tool!
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Down, {sheet.x + 190, sheet.y + 120}, true), nav));
+    drawer.onPen(penEv(PenEvent::Type::Up, {sheet.x + 190, sheet.y + 120}, true), nav);
+    CHECK(drawer.doc().pages[0].strokes.empty());
+    CHECK(drawer.tool() == ScribbleDrawer::Tool::Pen);
+
+    // Open overflow menu (⋯) and tap Side button row (row 2): cycles Eraser -> Highlighter.
+    drawer.onGesture(tapAt(drawer.moreRect().center()), nav);
+    drawer.onGesture(tapAt(drawer.overflowRowRect(2).center()), nav);
+    CHECK(drawer.sideButtonTool() == ScribbleDrawer::Tool::Highlighter);
+    REQUIRE(savedTools.size() == 1);
+    CHECK(savedTools[0] == ScribbleDrawer::Tool::Highlighter);
+    // Close overflow menu by tapping outside.
+    drawer.onGesture(tapAt({sheet.x + 40, sheet.y + 40}), nav);
+    REQUIRE_FALSE(drawer.hasModal());
+
+    // Holding side button now draws a Highlighter stroke, then normal pen still draws Pen!
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Down, a, true), nav));
+    drawer.onPen(penEv(PenEvent::Type::Move, b, true), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, b, true), nav);
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 1);
+    CHECK(drawer.doc().pages[0].strokes[0].tool == ScribbleTool::Highlighter);
+
+    REQUIRE(drawer.onPen(penEv(PenEvent::Type::Down, {a.x, a.y + 60}, false), nav));
+    drawer.onPen(penEv(PenEvent::Type::Move, {b.x, b.y + 60}, false), nav);
+    drawer.onPen(penEv(PenEvent::Type::Up, {b.x, b.y + 60}, false), nav);
+    REQUIRE(drawer.doc().pages[0].strokes.size() == 2);
+    CHECK(drawer.doc().pages[0].strokes[1].tool == ScribbleTool::Pen);
 }

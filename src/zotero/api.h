@@ -57,6 +57,12 @@ struct SettingsListing {
     std::map<std::string, std::pair<nlohmann::json, int64_t>> settings;  // key -> (value, version)
 };
 
+struct TagListing {
+    int64_t libraryVersion = 0;
+    bool notModified = false;  // 304 to If-Modified-Since-Version
+    std::vector<std::pair<std::string, int64_t>> tags;  // tag name -> numItems
+};
+
 struct WriteResult {
     std::map<int, std::string> successKeys;    // batch index -> key
     std::map<int, std::string> unchangedKeys;  // batch index -> key (server already has identical content)
@@ -111,6 +117,9 @@ public:
     // gone, 400 or 413 (Zotero refused what was sent) failed[0] with Zotero's message.
     std::optional<WriteResult> patchItem(const std::string& key, const nlohmann::json& data, int64_t itemVersion,
                                          UserError*);
+    // GET /tags (paginated, limit=100): every tag in the library (including annotation tags),
+    // without downloading annotations. Returns notModified on 304 to If-Modified-Since-Version.
+    std::optional<TagListing> tags(int64_t ifModifiedSince, UserError*);
     // GET /settings?since=N: the user library's synced settings changed since N.
     std::optional<SettingsListing> settings(int64_t since, UserError*);
     // POST /settings {key: {value, version}}: 204 carries the new library version; a setting whose

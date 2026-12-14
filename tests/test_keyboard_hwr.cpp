@@ -416,3 +416,42 @@ TEST_CASE("keyboard hwr: free-text screens request Handwriting and Setup keeps P
     CHECK(nav.keyboardFake.lastMode == KeyboardMode::Plain);
     CHECK(setup.keyboardMode() == KeyboardMode::Plain);
 }
+
+TEST_CASE("keyboard clip: App::flush never presents inside keyboard bounds, and repaints keyboard area on hide") {
+    ScopedMetrics m(kPw5);
+    FakeDisplay display;
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeSync sync;
+    FakeLipc lipc;
+    // Screen coordinates: kPw5.origin.y == 101, so screen y 1081 maps to window y 980..1547.
+    lipc.props["com.lab126.keyboard bounds"] = "0:1081:1236:567";
+    auto kb = makeLipcKeyboard(lipc, std::make_unique<FakeHwrReceiver>(true));
+    int64_t now = 1000;
+    App app(display, lib, sync, *kb, [&] { return now; });
+
+    struct DummyScreen final : Screen {
+        void draw(Canvas&) override {}
+        void onGesture(const Gesture&, Nav&) override {}
+    };
+    app.setRoot(0, std::make_unique<DummyScreen>());
+    app.start();
+    app.step(0);
+    display.presents.clear();
+
+    // Open keyboard and request a full-screen redraw: present must stay strictly above kb.y (980).
+    app.keyboard().show(KeyboardMode::Handwriting);
+    app.redrawAll(Waveform::Quality);
+    app.step(0);
+    REQUIRE_FALSE(display.presents.empty());
+    for (const auto& p : display.presents) {
+        CHECK(p.rect.y + p.rect.h <= 980);
+    }
+
+    // Hiding the keyboard repaints the uncovered region cleanly.
+    display.presents.clear();
+    app.keyboard().hide();
+    app.step(0);
+    REQUIRE_FALSE(display.presents.empty());
+    CHECK(display.presents.back().rect.y + display.presents.back().rect.h >= 1547);
+}

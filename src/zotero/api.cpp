@@ -302,6 +302,50 @@ std::optional<WriteResult> ZoteroApi::createItems(const json& array, int64_t ifU
     return out;
 }
 
+std::optional<TagListing> ZoteroApi::tags(int64_t ifModifiedSince, UserError* err) {
+    constexpr int kPageSize = 100;
+    constexpr int kMaxPages = 100;  // up to 10,000 tags
+    TagListing out;
+    int64_t totalResults = -1;
+    for (int page = 0; page < kMaxPages; ++page) {
+        const int start = page * kPageSize;
+        HttpRequest req;
+        req.url = libraryUrl("/tags?limit=" + std::to_string(kPageSize) + "&start=" + std::to_string(start));
+        if (page == 0 && ifModifiedSince > 0)
+            req.headers.emplace_back("If-Modified-Since-Version", std::to_string(ifModifiedSince));
+        HttpResponse r = send(req, err);
+        if (page == 0 && r.curlCode == 0 && r.status == 304) {
+            out.notModified = true;
+            out.libraryVersion = ifModifiedSince;
+            return out;
+        }
+        if (r.curlCode || r.status != 200) return std::nullopt;
+        if (page == 0) {
+            out.libraryVersion = libraryVersionOf(r);
+            if (auto it = r.headers.find("total-results"); it != r.headers.end()) {
+                try {
+                    totalResults = std::stoll(it->second);
+                } catch (...) {
+                    totalResults = -1;
+                }
+            }
+        }
+        auto j = json::parse(r.body, nullptr, false);
+        if (!j.is_array()) return setError(err, badBody("tags: not an array")), std::nullopt;
+        for (const auto& entry : j) {
+            if (!entry.is_object()) continue;
+            const std::string name = entry.value("tag", "");
+            if (name.empty()) continue;
+            int64_t count = 0;
+            if (entry.contains("meta") && entry["meta"].is_object()) count = entry["meta"].value("numItems", int64_t{0});
+            out.tags.emplace_back(name, count);
+        }
+        if (static_cast<int>(j.size()) < kPageSize) break;
+        if (totalResults >= 0 && start + static_cast<int64_t>(j.size()) >= totalResults) break;
+    }
+    return out;
+}
+
 std::optional<SettingsListing> ZoteroApi::settings(int64_t since, UserError* err) {
     HttpRequest req;
     req.url = userUrl("/settings?since=" + std::to_string(since));

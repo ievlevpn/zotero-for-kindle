@@ -224,7 +224,10 @@ void SyncEngine::pullInto(SyncReport& rep, const std::function<void(const SyncPr
             rep.toVersion = from;
             const bool catchUp = lib_.backfillPending(libId_, "notes") || lib_.backfillPending(libId_, "attachmentTitles") ||
                                  !lib_.refetchQueue(libId_).empty() || (allOffline && lib_.annotationsVersion(libId_) < from);
-            if (!catchUp) return;  // nothing changed: no further requests
+            if (!catchUp) {
+                if (lib_.tagsVersion(libId_) == 0) pullTags(rep);  // one-time tag directory catch-up after upgrade
+                return;  // nothing changed: no further requests
+            }
             // Something of its own to catch up on: the listings as usual (without the condition).
             listing = api_.versions(kind, phase.since, &err, phase.itemType);
             if (!listing) return void(rep.error = err);
@@ -297,7 +300,25 @@ void SyncEngine::pullInto(SyncReport& rep, const std::function<void(const SyncPr
               static_cast<int>(gone->items.size() + gone->collections.size())});
     lib_.setLibraryVersion(libId_, rep.toVersion);
     if (allOffline) lib_.setAnnotationsVersion(libId_, rep.toVersion);
+    pullTags(rep);
     if (libId_ == kMyLibrary) pullPositions(rep);  // the user's settings, group files' positions too
+}
+
+// Library tag directory (GET /tags): loads every tag in the library (including annotation-only tags
+// when annotations aren't pulled locally) without fetching items or annotations. Best-effort so an
+// unavailable /tags response never blocks the rest of the sync.
+void SyncEngine::pullTags(SyncReport& rep) {
+    const int64_t have = lib_.tagsVersion(libId_);
+    if (have > 0 && rep.toVersion > 0 && have >= rep.toVersion) return;
+    UserError err;
+    auto listing = api_.tags(have, &err);
+    if (!listing) {
+        log(LogLevel::Warn, "sync: tags not fetched: %s", err.details.c_str());
+        return;
+    }
+    const int64_t ver = listing->libraryVersion > 0 ? listing->libraryVersion : rep.toVersion;
+    if (!listing->notModified) lib_.replaceLibraryTags(libId_, listing->tags);
+    if (ver > 0) lib_.setTagsVersion(libId_, ver);
 }
 
 // Reading positions: the settings lastPageIndex_u_<attachmentKey> changed since the last pull, and

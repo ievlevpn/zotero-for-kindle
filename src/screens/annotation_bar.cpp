@@ -186,12 +186,17 @@ void TagRow::place(Rect row) {
     rect_ = row;
     chipRects_.clear();
     const int n = static_cast<int>(chips_.size());
-    const int addW = std::min(kAddW, row.w);
+    int hiddenOn = 0;
+    for (const auto& t : on_)
+        if (!has(chips_, t)) ++hiddenOn;
+    const std::string addLabel = hiddenOn > 0 ? "+ Tag (+" + std::to_string(hiddenOn) + ")" : "+ Tag";
+    const int addNeed = hiddenOn > 0 ? std::max(kAddW, measureText(addLabel, {kSans, 7.0, 700}, 400, 1).width + 18) : kAddW;
+    const int addW = std::min(addNeed, row.w);
     if (n == 0) {
         addRect_ = {row.x, row.y, addW, row.h};
         return;
     }
-    // Right-aligned "+ Tag"; inline tags flow from the left after a small tag icon.
+    // Right-aligned "+ Tag" (with "+N" overflow badge if more attached tags exist); inline tags flow left.
     addRect_ = {row.x + row.w - addW, row.y, addW, row.h};
     const int startX = row.x + kTagIconW;
     const int room = std::max(0, addRect_.x - startX - kChipGap);
@@ -228,7 +233,11 @@ void TagRow::draw(cairo_t* cr) const {
             centredText(cr, tagText, kChipText, r, Align::Center);
         }
     }
-    centredText(cr, "+ Tag", {kSans, 7.0, 700, false, kInk}, addRect_, chips_.empty() ? Align::Left : Align::Right);
+    int hiddenOn = 0;
+    for (const auto& t : on_)
+        if (!has(chips_, t)) ++hiddenOn;
+    const std::string addLabel = hiddenOn > 0 ? "+ Tag (+" + std::to_string(hiddenOn) + ")" : "+ Tag";
+    centredText(cr, addLabel, {kSans, 7.0, 700, false, kInk}, addRect_, chips_.empty() ? Align::Left : Align::Right);
 }
 
 int TagRow::hit(Point p) const {
@@ -237,9 +246,21 @@ int TagRow::hit(Point p) const {
     return addRect_.contains(p) ? kAdd : -1;
 }
 
-std::vector<std::string> recentChips(Library& lib) {
-    std::vector<std::string> out = lib.recentAnnotationTags();
-    if (out.size() > TagRow::kChips) out.resize(TagRow::kChips);
+std::vector<std::string> recentChips(Library& lib, const std::vector<std::string>& attached) {
+    std::vector<std::string> out;
+    const auto recent = lib.recentAnnotationTags();
+    for (const auto& t : recent) {
+        if (out.size() >= TagRow::kChips) break;
+        if (has(attached, t)) out.push_back(t);
+    }
+    for (const auto& t : attached) {
+        if (out.size() >= TagRow::kChips) break;
+        if (!has(out, t)) out.push_back(t);
+    }
+    for (const auto& t : recent) {
+        if (out.size() >= TagRow::kChips) break;
+        if (!has(out, t)) out.push_back(t);
+    }
     return out;
 }
 
@@ -256,32 +277,55 @@ std::optional<std::vector<std::string>> setAnnotationTag(Nav& nav, const std::st
     return a.tags;
 }
 
+namespace {
+TagPickerScreen::Tags allAnnotationTagCandidates(Library& lib) {
+    // Order: recent annotation tags, local annotation tags (most used), synced Zotero /tags
+    // directory (includes annotation-only tags from Zotero without pulling all annotations),
+    // and local item tags.
+    TagPickerScreen::Tags out;
+    std::set<std::string> seen;
+    const auto used = lib.annotationTags();
+    auto countOf = [&](const std::string& t) -> int64_t {
+        for (const auto& u : used)
+            if (u.first == t) return u.second;
+        return 0;
+    };
+    for (const auto& t : lib.recentAnnotationTags())
+        if (seen.insert(t).second) out.emplace_back(t, countOf(t));
+    for (const auto& u : used)
+        if (seen.insert(u.first).second) out.push_back(u);
+    for (const auto& t : lib.libraryTags())
+        if (seen.insert(t.first).second) out.emplace_back(t.first, 0);
+    for (const auto& t : lib.topTags(1 << 20))
+        if (seen.insert(t.first).second) out.emplace_back(t.first, 0);
+    return out;
+}
+}  // namespace
+
 void pickAnnotationTag(Nav& nav, std::function<void(const std::string&)> chosen, bool reading) {
     TagPickerScreen::Options o;
-    o.source = [](Library& lib) {
-        // The recent ones first, then those on annotations (most used), then the items' tags.
-        TagPickerScreen::Tags out;
-        std::set<std::string> seen;
-        const auto used = lib.annotationTags();
-        auto countOf = [&](const std::string& t) -> int64_t {
-            for (const auto& u : used)
-                if (u.first == t) return u.second;
-            return 0;
-        };
-        for (const auto& t : lib.recentAnnotationTags())
-            if (seen.insert(t).second) out.emplace_back(t, countOf(t));
-        for (const auto& u : used)
-            if (seen.insert(u.first).second) out.push_back(u);
-        for (const auto& t : lib.topTags(1 << 20))
-            if (seen.insert(t.first).second) out.emplace_back(t.first, 0);
-        return out;
-    };
+    o.source = allAnnotationTagCandidates;
     o.placeholder = "Search or add a tag";
     o.note = "Put a tag on this highlight. Tags you use here come first.";
     o.unit = "note";
     o.addNew = true;
     o.reading = reading;
     nav.push(std::make_unique<TagPickerScreen>(std::move(chosen), std::move(o)));
+}
+
+void pickAnnotationTags(
+    Nav& nav, std::vector<std::string> currentTags,
+    std::function<std::optional<std::vector<std::string>>(const std::string& tag, bool on)> onToggle, bool reading) {
+    TagPickerScreen::Options o;
+    o.source = allAnnotationTagCandidates;
+    o.placeholder = "Search or add a tag";
+    o.note = "Tap tags to add or remove them. Tap Done when finished.";
+    o.unit = "note";
+    o.addNew = true;
+    o.reading = reading;
+    o.selected = std::move(currentTags);
+    o.onToggle = std::move(onToggle);
+    nav.push(std::make_unique<TagPickerScreen>(std::function<void(const std::string&)>{}, std::move(o)));
 }
 
 // ---- the bar ----------------------------------------------------------------------------------
@@ -831,36 +875,49 @@ AnnotationEditor::Result AnnotationEditor::onTap(Point p, Nav& nav) {
         Nav* n = &nav;
         const std::string key = annotation_.key;
         if (store_.edit) {
-            pickAnnotationTag(nav, [self, n](const std::string& tag) {
-                auto alive = self.lock();
-                AnnotationEditor* e = alive ? *alive : nullptr;
-                if (!e) return;
-                if (!has(e->annotation_.tags, tag)) e->annotation_.tags.push_back(tag);
-                e->store_.edit(e->annotation_);
-                e->changed_ = true;
-                std::vector<std::string> chips;
-                chips.push_back(tag);
-                for (const auto& t : recentChips(n->library()))
-                    if (t != tag && chips.size() < TagRow::kChips) chips.push_back(t);
-                e->bar_.tags().setChips(std::move(chips));
-                e->bar_.tags().setOn(e->annotation_.tags);
-            });
+            pickAnnotationTags(
+                nav, annotation_.tags,
+                [self, n](const std::string& tag, bool on) -> std::optional<std::vector<std::string>> {
+                    auto alive = self.lock();
+                    AnnotationEditor* e = alive ? *alive : nullptr;
+                    if (!e) return std::nullopt;
+                    auto& tags = e->annotation_.tags;
+                    if (on) {
+                        if (!has(tags, tag)) tags.push_back(tag);
+                    } else {
+                        tags.erase(std::remove(tags.begin(), tags.end(), tag), tags.end());
+                    }
+                    e->store_.edit(e->annotation_);
+                    e->changed_ = true;
+                    std::vector<std::string> chips;
+                    if (on) chips.push_back(tag);
+                    for (const auto& t : tags)
+                        if (!has(chips, t) && chips.size() < TagRow::kChips) chips.push_back(t);
+                    for (const auto& t : recentChips(n->library()))
+                        if (!has(chips, t) && chips.size() < TagRow::kChips) chips.push_back(t);
+                    e->bar_.tags().setChips(std::move(chips));
+                    e->bar_.tags().setOn(tags);
+                    return tags;
+                });
             return Result::Open;
         }
-        pickAnnotationTag(nav, [self, n, key](const std::string& tag) {
-            auto tags = setAnnotationTag(*n, key, tag, true);
-            auto alive = self.lock();
-            AnnotationEditor* e = alive ? *alive : nullptr;
-            if (!e) {
-                if (tags) n->sync().pushSoon();
-                return;
-            }
-            if (!tags) return;
-            if (auto now = n->library().annotation(key)) e->annotation_ = *now;
-            e->changed_ = true;
-            e->bar_.tags().setChips(recentChips(n->library()));
-            e->bar_.tags().setOn(*tags);
-        });
+        pickAnnotationTags(
+            nav, annotation_.tags,
+            [self, n, key](const std::string& tag, bool on) -> std::optional<std::vector<std::string>> {
+                auto tags = setAnnotationTag(*n, key, tag, on);
+                auto alive = self.lock();
+                AnnotationEditor* e = alive ? *alive : nullptr;
+                if (!e) {
+                    if (tags) n->sync().pushSoon();
+                    return tags;
+                }
+                if (!tags) return std::nullopt;
+                if (auto now = n->library().annotation(key)) e->annotation_ = *now;
+                e->changed_ = true;
+                e->bar_.tags().setChips(recentChips(n->library(), *tags));
+                e->bar_.tags().setOn(*tags);
+                return tags;
+            });
     } else if (hit.action == AnnotationBar::Action::Comment) {
         enter(State::Comment, nav);
     } else if (hit.action == AnnotationBar::Action::Convert) {

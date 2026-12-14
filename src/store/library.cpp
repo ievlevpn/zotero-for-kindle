@@ -26,7 +26,7 @@ using nlohmann::json;
 
 namespace {
 
-constexpr int64_t kSchemaVersion = 14;
+constexpr int64_t kSchemaVersion = 15;
 
 // The files the Kindle reads (isReadableType), kept in Zotero (not linked), as SQL over attachments
 // (`a` the table's alias with its dot, or ""). Excludes our companion Scribbles.pdf notebook so
@@ -164,6 +164,17 @@ CREATE TABLE IF NOT EXISTS attachment_trashes (
   key TEXT PRIMARY KEY,
   lib INTEGER NOT NULL DEFAULT 0,
   version INTEGER NOT NULL DEFAULT 0
+);
+)sql";
+
+// Full library tag directory fetched from Zotero GET /tags (schema 15), covering annotation-only
+// tags even when annotations aren't pulled locally.
+const char* kLibraryTags = R"sql(
+CREATE TABLE IF NOT EXISTS library_tags (
+  lib INTEGER NOT NULL DEFAULT 0,
+  tag TEXT NOT NULL,
+  numItems INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (lib, tag)
 );
 )sql";
 
@@ -684,6 +695,7 @@ void Library::migrate() {
             db_.exec(kLibraries);
             db_.exec(kScribbleDocs);
             db_.exec(kAttachmentTrashes);
+            db_.exec(kLibraryTags);
             if (has("attachments"))
                 db_.exec("CREATE INDEX IF NOT EXISTS attachments_relation ON attachments(relationKey) WHERE relationKey != '';");
             if (has("items")) db_.exec("CREATE INDEX IF NOT EXISTS items_lib ON items(lib, parentKey);");
@@ -725,6 +737,7 @@ void Library::migrate() {
         db_.exec(kLibraries);
         db_.exec(kScribbleDocs);
         db_.exec(kAttachmentTrashes);
+        db_.exec(kLibraryTags);
         db_.exec("CREATE INDEX items_lib ON items(lib, parentKey);"
                  "CREATE INDEX collections_lib ON collections(lib, parentKey);");
         db_.setUserVersion(kSchemaVersion);
@@ -1807,6 +1820,44 @@ std::vector<std::pair<std::string, int64_t>> Library::topTags(int n) {
     });
 }
 
+void Library::replaceLibraryTags(int64_t lib, const std::vector<std::pair<std::string, int64_t>>& tags) {
+    guarded([&] {
+        auto tx = begin();
+        Stmt del = db_.prepare("DELETE FROM library_tags WHERE lib = ?");
+        del.bind(1, lib).step();
+        Stmt ins = db_.prepare("INSERT OR REPLACE INTO library_tags(lib, tag, numItems) VALUES(?1, ?2, ?3)");
+        for (const auto& [tag, count] : tags) {
+            if (tag.empty()) continue;
+            ins.reset();
+            ins.bind(1, lib).bind(2, tag).bind(3, count).step();
+        }
+        tx.commit();
+    });
+}
+
+std::vector<std::pair<std::string, int64_t>> Library::libraryTags() {
+    return guarded([&] {
+        Stmt st = db_.prepare("SELECT tag, SUM(numItems) FROM library_tags WHERE 1=1" + shownLib("") +
+                              " GROUP BY tag ORDER BY 2 DESC, 1");
+        std::vector<std::pair<std::string, int64_t>> out;
+        while (st.step()) out.emplace_back(st.text(0), st.integer(1));
+        return out;
+    });
+}
+
+int64_t Library::tagsVersion(int64_t lib) {
+    const std::string v = metaValue("tags_version:" + std::to_string(lib));
+    try {
+        return v.empty() ? 0 : std::stoll(v);
+    } catch (...) {
+        return 0;
+    }
+}
+
+void Library::setTagsVersion(int64_t lib, int64_t version) {
+    setMetaValue("tags_version:" + std::to_string(lib), std::to_string(version));
+}
+
 namespace {
 void markKept(std::vector<CollectionEntry>& entries, const std::vector<std::string>& kept) {
     for (auto& e : entries) e.kept = std::find(kept.begin(), kept.end(), e.collection.key) != kept.end();
@@ -2761,7 +2812,7 @@ LibraryRemoval Library::removeLibraryData(int64_t lib, bool evenUnsent) {
             for (const auto* keys : {&items, &attachments, &annotations, &notes, &collections})
                 forKeys(*keys, "DELETE FROM object_versions WHERE key = ?");
             for (const char* table : {"items", "attachments", "annotations", "notes", "collections",
-                                      "scribble_docs", "attachment_trashes"}) {
+                                      "scribble_docs", "attachment_trashes", "library_tags"}) {
                 Stmt st = db_.prepare(std::string("DELETE FROM ") + table + " WHERE lib = ?");
                 st.bind(1, lib).step();
             }

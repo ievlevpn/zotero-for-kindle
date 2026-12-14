@@ -84,8 +84,9 @@ std::string annotationAuthor(Library&, const AnnotationRecord&);
 std::string annotationReadOnly(Library&, const AnnotationRecord&);
 constexpr const char* kReadOnlyGroup = "This group library is read-only";
 
-// The chips' tags: the first TagRow::kChips of the tags put on annotations most recently here.
-std::vector<std::string> recentChips(Library&);
+// The chips' tags: the first TagRow::kChips of the tags put on annotations most recently here,
+// optionally prioritizing the annotation's own attached tags first so active tags stay visible.
+std::vector<std::string> recentChips(Library&, const std::vector<std::string>& attached = {});
 // Adds `tag` to the annotation as it is now in the library (on), or takes it off; an added tag
 // becomes the most recent. Saved as an edit to be sent (plugins told). Returns the annotation's
 // tags afterwards; nullopt if it is gone (deleted, or a sync removed it).
@@ -93,6 +94,12 @@ std::optional<std::vector<std::string>> setAnnotationTag(Nav&, const std::string
 // + Tag: the tag picker over the screen (the library's tags, recent ones first, and "Add "xyz""
 // for a new one); `reading`: opened from the reader or its panels (it turns with them).
 void pickAnnotationTag(Nav&, std::function<void(const std::string& tag)> chosen, bool reading = true);
+// Multi-toggle + Tag editor: pins `currentTags` at the top with checkmarks, loads recent + local
+// annotation + synced Zotero /tags + item tags, and stays open until Done/Back.
+void pickAnnotationTags(
+    Nav&, std::vector<std::string> currentTags,
+    std::function<std::optional<std::vector<std::string>>(const std::string& tag, bool on)> onToggle,
+    bool reading = true);
 
 class AnnotationBar {
 public:

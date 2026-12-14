@@ -596,3 +596,39 @@ TEST_CASE("sync: remote Scribbles.pdf update or deletion invalidates clean local
     REQUIRE_FALSE(rig.pull().error);
     CHECK_FALSE(rig.lib.scribbleDoc("PAPER010").has_value());
 }
+
+TEST_CASE("sync: GET /tags loads annotation-only tags without pulling all annotations") {
+    Rig rig;
+    rig.server.put(FakeZotero::item("PAPER020", "Tagged Paper"));
+    auto att = FakeZotero::attachment("ATT00020", "PAPER020", "11112222");
+    rig.server.put(att);
+    // An annotation on an UNTRACKED attachment carrying tags that don't exist on any bibliographic item.
+    auto ann = FakeZotero::annotation("ANN00020", "ATT00020", "some quote");
+    ann["tags"] = json::array({{{"tag", "proof-sketch"}}, {{"tag", "key-lemma"}}});
+    rig.server.put(ann);
+
+    rig.lib.setAllAnnotationsOffline(false);
+    REQUIRE_FALSE(rig.lib.allAnnotationsOffline());
+    REQUIRE_FALSE(rig.pull().error);
+
+    // Annotation itself was NOT pulled locally (attachment is untracked), yet its tags ARE in libraryTags()!
+    CHECK_FALSE(rig.lib.annotation("ANN00020").has_value());
+    CHECK(rig.lib.annotationTags().empty());
+    const auto allTags = rig.lib.libraryTags();
+    bool sawProof = false, sawLemma = false;
+    for (const auto& [name, cnt] : allTags) {
+        if (name == "proof-sketch" && cnt == 1) sawProof = true;
+        if (name == "key-lemma" && cnt == 1) sawLemma = true;
+    }
+    CHECK(sawProof);
+    CHECK(sawLemma);
+    CHECK(rig.lib.tagsVersion(kMyLibrary) == rig.lib.libraryVersion());
+
+    // Subsequent no-op pull makes zero /tags requests.
+    const size_t reqsBefore = rig.server.sent.size();
+    REQUIRE_FALSE(rig.pull().error);
+    bool hitTags = false;
+    for (size_t i = reqsBefore; i < rig.server.sent.size(); ++i)
+        if (rig.server.sent[i].url.find("/tags") != std::string::npos) hitTags = true;
+    CHECK_FALSE(hitTags);
+}

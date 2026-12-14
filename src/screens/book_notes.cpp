@@ -144,7 +144,7 @@ void BookNotesScreen::onGesture(const Gesture& g, Nav& nav) {
         for (size_t k = 0; k < rects.size(); ++k)
             if (rects[k].contains(g.pos)) {
                 const AnnotationRecord& a = all_[static_cast<size_t>(pager_.offset()) + k];
-                editor_ = std::make_unique<AnnotationEditor>(a, rects[k], recentChips(nav.library()),
+                editor_ = std::make_unique<AnnotationEditor>(a, rects[k], recentChips(nav.library(), a.tags),
                                                              annotationReadOnly(nav.library(), a));
                 nav.damage(editor_->rect(), Waveform::Ui);
                 return;

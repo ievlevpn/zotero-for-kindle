@@ -273,6 +273,7 @@ private:
     bool background_ = false;  // a system dialog or the screensaver is over the app
     Rect inkDirty_;
     Rect hlDirty_;
+    Rect lastKb_;  // last keyboard bounds observed in flush() (repainted if it shrinks or hides)
     int64_t lastInkPresentMs_ = -1'000'000;
     std::function<void()> pollHook_;
     PluginSink* pluginSink_ = &nullPluginSink();

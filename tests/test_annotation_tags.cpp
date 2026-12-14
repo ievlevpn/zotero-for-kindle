@@ -308,9 +308,12 @@ TEST_CASE("annotation tags: + Tag opens the picker: the library's tags, recent f
     CHECK(p->newTag().empty());  // "method" exists: no Add row
     CHECK(p->addRect().empty());
     p->onGesture(tapAt(p->suggestionRects()[0].center()), rig.nav);
-    CHECK(rig.nav.pops == 1);
+    CHECK(rig.nav.pops == 0);  // stays open in multi-toggle mode until Done/Back
     CHECK(rig.tags("TAGME001") == std::vector<std::string>{"method"});
     CHECK(rig.lib.recentAnnotationTags().front() == "method");
+    // Tapping Done closes the picker.
+    p->onGesture(tapAt(p->doneRect().center()), rig.nav);
+    CHECK(rig.nav.pops == 1);
     // Back in the reader the bar shows it filled, leading the chips.
     rig.reader->onShow(rig.nav);
     REQUIRE(rig.reader->annotationEditor());
@@ -731,6 +734,57 @@ TEST_CASE("annotation tags: multi-word substring search and case-sensitive prior
     REQUIRE(picker3.suggestions().size() == 2);
     CHECK(picker3.suggestions()[0].first == "Слово Тест");  // matching case prioritized
     CHECK(picker3.suggestions()[1].first == "тест слово");  // case-insensitive match still found
+}
+
+TEST_CASE("annotation tags: + Tag pins overflow attached tags for removal and includes synced Zotero /tags") {
+    ReaderRig rig;
+    // Synced Zotero /tags directory contains an annotation-only tag not present on any local item/annotation.
+    rig.lib.replaceLibraryTags(kMyLibrary, {{"zotero-only-tag", 42}, {"another-remote", 7}});
+
+    // Give TAGME001 six tags (more than the 4 chip slots in TagRow).
+    auto a = *rig.lib.annotation("TAGME001");
+    a.tags = {"t1", "t2", "t3", "t4", "t5-overflow", "t6-overflow"};
+    rig.lib.upsertAnnotation(a);
+    rig.annotationsReady();
+
+    rig.tap(kOnBox);
+    REQUIRE(rig.reader->annotationEditor());
+    // TagRow holds at most 4 chips, so 2 attached tags overflow into "+ Tag (+2)".
+    CHECK(rig.reader->annotationEditor()->bar().tags().chips().size() == TagRow::kChips);
+    rig.tap(rig.reader->annotationEditor()->bar().tags().addRect().center());
+    TagPickerScreen* p = rig.picker();
+    REQUIRE(p->multiSelect());
+
+    // All 6 attached tags are pinned at the top and marked selected, plus synced /tags are searchable.
+    REQUIRE(p->suggestions().size() >= 8);
+    CHECK(p->isSelected("t5-overflow"));
+    CHECK(p->isSelected("t6-overflow"));
+    bool sawRemote = false;
+    for (const auto& s : p->suggestions()) sawRemote |= s.first == "zotero-only-tag";
+    CHECK(sawRemote);
+
+    // Search for "t6-overflow", toggle it off (stays open), then search "zotero-only" and add it, then tap Done.
+    type(*p, rig.nav, "t6-overflow");
+    REQUIRE(p->suggestions().size() == 1);
+    p->onGesture(tapAt(p->suggestionRects()[0].center()), rig.nav);
+    CHECK(rig.nav.pops == 0);
+    CHECK_FALSE(p->isSelected("t6-overflow"));
+    const auto afterRemove = rig.tags("TAGME001");
+    CHECK(std::find(afterRemove.begin(), afterRemove.end(), "t6-overflow") == afterRemove.end());
+
+    // Clear query and add synced remote tag.
+    for (int i = 0; i < 12; ++i) p->onKey({KeyEvent::Code::Backspace, ""}, rig.nav);
+    type(*p, rig.nav, "zotero-only");
+    REQUIRE(p->suggestions().size() == 1);
+    p->onGesture(tapAt(p->suggestionRects()[0].center()), rig.nav);
+    CHECK(p->isSelected("zotero-only-tag"));
+    CHECK(rig.nav.pops == 0);
+
+    p->onGesture(tapAt(p->doneRect().center()), rig.nav);
+    CHECK(rig.nav.pops == 1);
+    const auto finalTags = rig.tags("TAGME001");
+    CHECK(std::find(finalTags.begin(), finalTags.end(), "zotero-only-tag") != finalTags.end());
+    CHECK(std::find(finalTags.begin(), finalTags.end(), "t6-overflow") == finalTags.end());
 }
 
 // ---- goldens (PW5) -----------------------------------------------------------------------------------
