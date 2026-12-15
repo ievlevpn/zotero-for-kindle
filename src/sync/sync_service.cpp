@@ -365,7 +365,6 @@ void SyncService::run() {
             }
         }
         busy_ = cmd.kind != Command::Kind::KeepDownloads && cmd.kind != Command::Kind::SyncWhenOnline;  // don't block openBook while polling Wi-Fi
-        std::optional<KeepAwakeScope> awake;
         try {
             if (cmd.kind == Command::Kind::SyncWhenOnline) {
                 // Wi-Fi comes back a few seconds after wake; wait for it here, quietly, with
@@ -407,12 +406,13 @@ void SyncService::run() {
                 busy_ = true;
                 cmd.kind = Command::Kind::Sync;
             }
-            // Online (or not waiting): the work itself. Not kept downloads: they never hold the
-            // Kindle awake beyond the sync before them (if it sleeps, they stop with Wi-Fi).
-            if (deps_.keepAwake && cmd.kind != Command::Kind::KeepDownloads) awake.emplace(*deps_.keepAwake);
+            // Never hold preventScreenSaver during sync/push/downloads: on Kindle OS,
+            // preventScreenSaver=1 blocks the physical power button, and all sync/download
+            // operations here are atomic and resumable across sleep.
             switch (cmd.kind) {
                 case Command::Kind::SyncWhenOnline: break;  // turned into Sync above
                 case Command::Kind::Push: {
+                    if (cmd.request == 0 && !deps_.wifiUp()) break;  // offline pushSoon: wait for next online sync
                     if (const auto until = zoteroWaitUntil(w)) {
                         // The edits wait for Zotero's quiet to end, then go up: re-armed for then.
                         std::lock_guard<std::mutex> lock(mutex_);
@@ -426,6 +426,10 @@ void SyncService::run() {
                     break;
                 }
                 case Command::Kind::Sync: {
+                    if (cmd.request == 0 && !cmd.flag && !deps_.wifiUp()) {
+                        lastSync = Clock::now();  // offline periodic sync: skip network attempt quietly
+                        break;
+                    }
                     if (const auto until = zoteroWaitUntil(w)) {
                         // Zotero asked for quiet until then: not asked again before (whoever asks).
                         lastSync = Clock::now();

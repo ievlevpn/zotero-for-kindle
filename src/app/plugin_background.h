@@ -49,7 +49,6 @@ public:
 
 private:
     void release();
-    KeepAwake& keep_;
     std::function<void(uint64_t)> run_;
     std::function<void()> cancel_;
     std::function<bool()> ready_;

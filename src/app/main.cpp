@@ -501,7 +501,6 @@ int main(int argc, char** argv) {
     // What each account's session (its library, sync, plugin data and caches) is opened with.
     SessionDeps sessionDeps;
     sessionDeps.makeHttp = [] { return std::make_unique<CurlHttp>(kCaBundle); };
-    sessionDeps.keepAwake = &keepAwake;
     sessionDeps.wallMs = wallMs;
     sessionDeps.pluginDataInPluginsDir = gPluginDevLoop;  // the developer loop: the author's own folder
     std::unique_ptr<Display> display = makeDisplay();
@@ -721,7 +720,6 @@ int main(int argc, char** argv) {
         }
         // What waits for time here (the loop otherwise sleeps until input or a worker's wake):
         if (!startConfirmed) app.wakeAt(startedMs + kSafeModeConfirmMs);
-        if (backgroundRound.holding()) app.wakeAt(backgroundRound.endsAt());
         if (auto at = updateConfirm.wakeAt(app.nowMs())) app.wakeAt(*at);
     });
     UpdateNotice updateNotice(updater, wallMs);  // "Version X is available": a weekly check after a sync

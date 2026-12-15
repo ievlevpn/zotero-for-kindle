@@ -34,7 +34,7 @@ struct SyncDeps {
     std::function<bool()> wifiEnabled;  // optional; false = Airplane Mode (bail out immediately without polling)
     int onlinePollMs = 3000;
     int onlineGiveUpMs = 45'000;
-    int pushDelayMs = 10'000;  // pushSoon(): this long after the last change
+    int pushDelayMs = 45'000;  // pushSoon(): batch rapid highlights/edits before waking Wi-Fi
     // Whether pulls collect events for plugins (asked on the worker; must be cheap and thread-safe):
     // false while no plugin is on. Unset: always.
     std::function<bool()> pluginEventsWanted;

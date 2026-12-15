@@ -445,30 +445,59 @@ public:
     // Waits for input, a worker's wake or `timeout_ms` (-1: no limit; nothing is due).
     bool pollEvents(std::vector<InputEvent>& out, int timeout_ms) override {
         if (!dpy_) return false;
-        if (uiWakePending()) timeout_ms = 0;  // e.g. one from before the pipe existed
+        const size_t initialOut = out.size();
+        const int64_t deadline = timeout_ms > 0 ? nowMs() + timeout_ms : -1;
         bool penReady = false;
-        if (!XPending(dpy_)) {  // (XPending also sends what is queued for the server)
-            // A negative fd is skipped by poll(): the pen may be gone. In the background the app
-            // ignores the pen, so a pen hovering over the screensaver or a system dialog mustn't
-            // wake it at the digitizer's rate; what it sent is read (and dropped) at the next wake,
-            // and an overflow there is a SYN_DROPPED the decoder already handles.
-            const int penFd = pen_ && !background_ ? pen_->fd() : -1;
-            pollfd p[3] = {{ConnectionNumber(dpy_), POLLIN, 0}, {penFd, POLLIN, 0}, {gWakePipe[0], POLLIN, 0}};
-            poll(p, 3, timeout_ms);
-            penReady = p[1].fd >= 0 && (p[1].revents & POLLIN) != 0;
-            if (p[1].fd >= 0 && (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
-                log(LogLevel::Warn, "pen: the digitizer went away");
-                pen_.reset();
-                penReady = false;
-                InputEvent e;  // whatever it was doing has ended
-                e.kind = InputEvent::Kind::Pen;
-                e.pen.type = PenEvent::Type::Leave;
-                e.pen.t_ms = nowMs();
-                out.push_back(e);
+        for (;;) {
+            penReady = false;
+            bool wokeForOther = false;
+            if (uiWakePending()) {
+                timeout_ms = 0;  // e.g. one from before the pipe existed
+                wokeForOther = true;
             }
-        } else if (pen_ && rawPen_ && !background_ && pen_->fd() >= 0) {
-            pollfd pf{pen_->fd(), POLLIN, 0};
-            penReady = poll(&pf, 1, 0) > 0 && (pf.revents & POLLIN) != 0;
+            if (!XPending(dpy_)) {  // (XPending also sends what is queued for the server)
+                // A negative fd is skipped by poll(): the pen may be gone. In the background the app
+                // ignores the pen, so a pen hovering over the screensaver or a system dialog mustn't
+                // wake it at the digitizer's rate; what it sent is read (and dropped) at the next wake,
+                // and an overflow there is a SYN_DROPPED the decoder already handles.
+                const int penFd = pen_ && !background_ ? pen_->fd() : -1;
+                pollfd p[3] = {{ConnectionNumber(dpy_), POLLIN, 0}, {penFd, POLLIN, 0}, {gWakePipe[0], POLLIN, 0}};
+                int waitMs = timeout_ms;
+                if (deadline >= 0) waitMs = static_cast<int>(std::max<int64_t>(0, deadline - nowMs()));
+                const int pr = poll(p, 3, waitMs);
+                penReady = p[1].fd >= 0 && (p[1].revents & POLLIN) != 0;
+                if (pr <= 0 || (p[0].revents != 0) || (p[2].revents != 0)) wokeForOther = true;
+                if (p[1].fd >= 0 && (p[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    log(LogLevel::Warn, "pen: the digitizer went away");
+                    pen_.reset();
+                    penReady = false;
+                    wokeForOther = true;
+                    InputEvent e;  // whatever it was doing has ended
+                    e.kind = InputEvent::Kind::Pen;
+                    e.pen.type = PenEvent::Type::Leave;
+                    e.pen.t_ms = nowMs();
+                    out.push_back(e);
+                }
+            } else {
+                wokeForOther = true;
+                if (pen_ && rawPen_ && !background_ && pen_->fd() >= 0) {
+                    pollfd pf{pen_->fd(), POLLIN, 0};
+                    penReady = poll(&pf, 1, 0) > 0 && (pf.revents & POLLIN) != 0;
+                }
+            }
+            // The pen first: its strokes are what must not wait (palm touches queued behind it are
+            // then dropped by the app while the pen is near). Only poll fb0/rotate when pen/touch
+            // input actually arrives (or on ConfigureNotify / Foreground), never on idle timer wakeups.
+            if (penReady && pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
+                lastTurnCheckMs_ = nowMs();
+                updatePenView();
+            }
+            if (pen_) pen_->read(out, nowMs());
+            // When poll() woke solely for throttled hover-only pen samples (PenDecoder emitted
+            // nothing), keep sleeping in poll() instead of waking App::step() at 100-240 Hz.
+            if (wokeForOther || out.size() > initialOut || gRaiseRequested || timeout_ms == 0 ||
+                (deadline >= 0 && nowMs() >= deadline))
+                break;
         }
         // Taken before the loop reads the workers' queues: a wake after this one wakes the next wait.
         uiWakeTaken();
@@ -481,14 +510,6 @@ public:
             gRaiseRequested = 0;
             raise();
         }
-        // The pen first: its strokes are what must not wait (palm touches queued behind it are
-        // then dropped by the app while the pen is near). Only poll fb0/rotate when pen/touch
-        // input actually arrives (or on ConfigureNotify / Foreground), never on idle timer wakeups.
-        if (penReady && pen_ && rawPen_ && nowMs() - lastTurnCheckMs_ > 1000) {  // a 180-degree turn sends no event
-            lastTurnCheckMs_ = nowMs();
-            updatePenView();
-        }
-        if (pen_) pen_->read(out, nowMs());
         while (XPending(dpy_)) {
             XEvent ev;
             XNextEvent(dpy_, &ev);

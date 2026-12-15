@@ -31,7 +31,7 @@ void StallWatchdog::beat(const char* doing) {
     doing_ = doing;
     lastBeatMs_ = nowMs();
     const bool idle = std::strcmp(doing, "idle") == 0;
-    if (idle_.exchange(idle) && !idle) {  // work again: the thread times it from now
+    if (idle_.exchange(idle) != idle) {  // state changed: wake to time work, or cancel the 5 s timer on idle
         std::lock_guard<std::mutex> lock(mutex_);
         cv_.notify_all();
     }
@@ -46,7 +46,13 @@ void StallWatchdog::run() {
             cv_.wait(lock, [this] { return stop_ || !idle_; });
             fired = false;
         }
-        if (cv_.wait_for(lock, every, [this] { return stop_; })) break;
+        if (cv_.wait_for(lock, every, [this] { return stop_ || idle_.load(); })) {
+            if (stop_) break;
+            if (idle_) {
+                fired = false;
+                continue;
+            }
+        }
         if (idle_) continue;
         const int64_t stalled = nowMs() - lastBeatMs_;
         if (stalled < timeoutMs_) {

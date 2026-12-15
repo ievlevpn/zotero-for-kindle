@@ -53,6 +53,7 @@ struct Rig {
     std::atomic<int64_t> wallMs{1'762'000'000'000};
     int onlineGiveUpMs = 120'000;
     int openCapFloorMs = 600'000;
+    int pushDelayMs = 45'000;
 
     Rig() {
         char tmpl[] = "/tmp/zk-svc-XXXXXX";
@@ -90,6 +91,7 @@ struct Rig {
         deps.onlinePollMs = 20;
         deps.onlineGiveUpMs = onlineGiveUpMs;
         deps.openCapFloorMs = openCapFloorMs;
+        deps.pushDelayMs = pushDelayMs;
         service = std::make_unique<SyncService>(std::move(deps));
         service->start();
     }
@@ -137,7 +139,7 @@ TEST_CASE("sync service: a sync runs on the worker and the UI's own connection s
     Db db = Db::open(rig.db());
     Library ui(db);
     CHECK(ui.recentItems(10).size() == 1);
-    CHECK(rig.lipc.setsCopy().back() == "com.lab126.powerd preventScreenSaver 0");  // keep-awake released
+    CHECK(rig.lipc.setsCopy().empty());  // sync never blocks the Kindle power button with preventScreenSaver
 }
 
 TEST_CASE("sync service: sync requests made while busy are coalesced") {
@@ -216,7 +218,7 @@ TEST_CASE("sync service: stop returns quickly while a request hangs, and release
     const auto t0 = Clock::now();
     rig.service->stop();
     CHECK(msSince(t0) < 2000);
-    CHECK(rig.lipc.setsCopy().back() == "com.lab126.powerd preventScreenSaver 0");
+    CHECK(rig.lipc.setsCopy().empty());
 }
 
 TEST_CASE("sync service: stop interrupts a Retry-After wait") {
@@ -395,22 +397,55 @@ TEST_CASE("sync service: opening a book goes ahead of a queued sync") {
     CHECK(count(events, SyncEvent::Kind::SyncFinished) == 1);  // only the running one finished first
 }
 
-TEST_CASE("sync service: waiting for Wi-Fi doesn't hold the Kindle awake; the sync once online does") {
+TEST_CASE("sync service: waiting for Wi-Fi and syncing never hold preventScreenSaver") {
     Rig rig;
     rig.wifi = false;
     rig.onlineGiveUpMs = 300;
     rig.start();
     rig.service->syncWhenOnline();  // woken with Wi-Fi off
     std::this_thread::sleep_for(std::chrono::milliseconds(600));  // the wait has run out
-    for (const auto& s : rig.lipc.setsCopy()) CHECK(s.find("preventScreenSaver 1") == std::string::npos);
+    CHECK(rig.lipc.setsCopy().empty());
     rig.wifi = true;
     rig.service->syncWhenOnline();
     rig.waitFor(Rig::is(SyncEvent::Kind::SyncFinished));
-    const auto sets = rig.lipc.setsCopy();
-    REQUIRE(sets.size() >= 2);
-    CHECK(sets.front() == "com.lab126.powerd preventScreenSaver 1");
     rig.service->stop();
-    CHECK(rig.lipc.setsCopy().back() == "com.lab126.powerd preventScreenSaver 0");
+    CHECK(rig.lipc.setsCopy().empty());
+}
+
+TEST_CASE("sync service: offline pushSoon skips network requests quietly") {
+    Rig rig;
+    rig.start();
+    rig.service->syncNow();
+    rig.waitFor(Rig::is(SyncEvent::Kind::SyncFinished));
+    rig.service->stop();
+
+    // Queue a local unsent annotation, then go offline and trigger pushSoon().
+    {
+        Db db = Db::open(rig.db());
+        Library ui(db);
+        AnnotationRecord a;
+        a.key = "OFFLINE1";
+        a.parentKey = "ABCD1234";
+        a.type = "highlight";
+        a.text = "offline note";
+        a.dirty = true;
+        a.createdHere = true;
+        ui.upsertAnnotation(a);
+    }
+
+    rig.wifi = false;
+    rig.pushDelayMs = 50;
+    std::atomic<int> httpCalls{0};
+    rig.route = [&httpCalls, base = rig.route](const HttpRequest& r) {
+        ++httpCalls;
+        return base(r);
+    };
+    rig.start();
+    rig.service->pushSoon();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    rig.service->stop();
+    CHECK(httpCalls.load() == 0);
+    CHECK(rig.lipc.setsCopy().empty());
 }
 
 TEST_CASE("sync service: Airplane Mode (wifiEnabled == false) bails out of syncWhenOnline immediately") {

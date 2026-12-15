@@ -103,8 +103,14 @@ bool WetInk::post(int num, int delta) {
 }
 
 bool WetInk::take(int num, int timeoutMs) {
-    sembuf op{static_cast<unsigned short>(num), -1, static_cast<short>(timeoutMs ? 0 : IPC_NOWAIT)};
-    if (!timeoutMs) return semop(sem_, &op, 1) == 0;
+    sembuf op{static_cast<unsigned short>(num), -1, static_cast<short>(timeoutMs == 0 ? IPC_NOWAIT : 0)};
+    if (timeoutMs == 0) return semop(sem_, &op, 1) == 0;
+    if (timeoutMs < 0) {
+        while (semop(sem_, &op, 1) != 0) {
+            if (errno != EINTR || stop_) return false;
+        }
+        return true;
+    }
     timespec ts{timeoutMs / 1000, (timeoutMs % 1000) * 1000000L};
     return semtimedop(sem_, &op, 1, &ts) == 0;
 }
@@ -174,6 +180,7 @@ bool WetInk::connect(unsigned long window, int canvasW, int canvasH) {
     post(kMessages, 1);
     post(kWake, 1);
     mode_ = Mode::Paused;
+    penActive_.store(false, std::memory_order_release);
     log(LogLevel::Info, "wet ink: connected, window 0x%lx, canvas %dx%d", window, canvasW, canvasH);
     return true;
 }
@@ -206,6 +213,9 @@ bool WetInk::setMode(Mode m) {
     if (m == mode_) return true;
     if (!sendMode(m == Mode::Pen ? kModePen : kModeDisabled)) return false;
     mode_ = m;
+    const bool active = m == Mode::Pen;
+    penActive_.store(active, std::memory_order_release);
+    if (active) post(kNews, 1);  // wake ackLoop out of indefinite paused sleep
     return true;
 }
 
@@ -243,7 +253,8 @@ void WetInk::ackLoop() {
     } reply;
     bool warned = false;
     while (!stop_) {
-        const bool news = take(kNews, kAckMaxMs);
+        const bool active = penActive_.load(std::memory_order_acquire);
+        const bool news = take(kNews, active ? kAckMaxMs : -1);
         if (stop_) break;
         int acked = 0;
         while (take(kStroke, 0)) {

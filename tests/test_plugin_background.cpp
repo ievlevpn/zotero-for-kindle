@@ -90,14 +90,14 @@ TEST_CASE("background: runs after a successful sync, not after a failed one") {
     round.onSyncEvent(syncFinished(false), true, 0);
     CHECK(runs == 1);
     CHECK(round.holding());
-    CHECK(lipc.sets == std::vector<std::string>{"com.lab126.powerd preventScreenSaver 1"});
+    CHECK(lipc.sets.empty());  // never blocks the Kindle power button with preventScreenSaver
 
-    // The hold ends when the host reports the round done ...
+    // The round ends when the host reports it done ...
     round.done(last);
     CHECK_FALSE(round.holding());
-    CHECK(lipc.sets.back() == "com.lab126.powerd preventScreenSaver 0");
+    CHECK(lipc.sets.empty());
     round.done(last);  // a stray report changes nothing
-    CHECK(lipc.sets.size() == 2);
+    CHECK(lipc.sets.empty());
 
     // ... or at the cap (35 s) ...
     round.onSyncEvent(syncFinished(false), true, 100'000);
@@ -106,8 +106,8 @@ TEST_CASE("background: runs after a successful sync, not after a failed one") {
     CHECK(round.holding());
     round.tick(100'000 + BackgroundRound::kCapMs);
     CHECK_FALSE(round.holding());
-    CHECK(lipc.sets.back() == "com.lab126.powerd preventScreenSaver 0");
-    CHECK(cancels == 0);  // the host's own 30 s budget ends the task; the cap only lets the Kindle sleep
+    CHECK(lipc.sets.empty());
+    CHECK(cancels == 0);  // the host's own 30 s budget ends the task
 
     // ... or when the Kindle goes to sleep, which also cuts the task short.
     round.onSyncEvent(syncFinished(false), true, 200'000);

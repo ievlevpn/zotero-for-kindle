@@ -43,14 +43,14 @@ public:
 private:
     WetInk(int sem, int queue) : sem_(sem), queue_(queue) {}
     bool post(int num, int delta);
-    bool take(int num, int timeoutMs);  // 0: don't wait
+    bool take(int num, int timeoutMs);  // 0: don't wait, < 0: block indefinitely
     bool send(long type, const void* data, size_t n);
     bool sendMode(uint8_t m);
     bool handshake();
     void ackLoop();
 
     int sem_, queue_;
-    std::atomic<bool> connected_{false}, stop_{false};
+    std::atomic<bool> connected_{false}, stop_{false}, penActive_{false};
     std::thread acker_;
     Mode mode_ = Mode::Paused;
     bool sendFailing_ = false;

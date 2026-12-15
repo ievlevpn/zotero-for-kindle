@@ -197,6 +197,7 @@ struct RenderWorker::Impl {
     std::map<int, int64_t> wordsOnPage;
     int current = -1;
     int pageCount = 0;
+    bool speculativePaused = false;  // set on background trimCaches(); cleared on next active work
     std::atomic<int64_t> wordPagesCounted{0};
     std::atomic<size_t> peakCachedBytes{0};
     // Before a page is rendered: the pages furthest from the current one go until the cache and the
@@ -414,7 +415,7 @@ void RenderWorker::Impl::run() {
     for (;;) {
         {
             std::unique_lock<std::mutex> lock(mutex);
-            const bool prerenderLeft = engine && current >= 0 && (!toPrerender().empty() || wordsDue());
+            const bool prerenderLeft = !speculativePaused && engine && current >= 0 && (!toPrerender().empty() || wordsDue());
             if (!postCurrent && !prerenderLeft)
                 cv.wait(lock, [&] {
                     return stop || open || layout || target.kind != Target::Kind::None || search || annotations ||
@@ -486,6 +487,9 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         gen = generation;
         stepEpoch = snapEpoch.load(std::memory_order_acquire);
     }
+    const bool hasActiveWork = o || l || t.kind != Target::Kind::None || s || a || sel || hit || place || marks ||
+                               linkAsk || !inks.empty() || color;
+    if (hasActiveWork) speculativePaused = false;
     if (o) {
         engine = make(o->type);
         if (!engine) {
@@ -519,7 +523,13 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         postCurrent = true;
     }
     if (!engine) return;
-    if (trim) engine->trimCaches();
+    if (trim) {
+        engine->trimCaches();
+        if (!hasActiveWork && !postCurrent) {
+            speculativePaused = true;  // going to background: don't start pre-rendering or word-counting
+            return;
+        }
+    }
     if (color) {  // every page again, in color or gray
         engine->setColor(color->first);
         colorPages = color->first;
@@ -686,7 +696,7 @@ void RenderWorker::Impl::step(bool& postCurrent) {
         return;
     }
     // Idle: pre-render the next page, then the previous one (as fits), unless something new arrives.
-    if (activeLayout.hasZoom()) return;
+    if (speculativePaused || activeLayout.hasZoom()) return;
     for (int p : toPrerender()) {
         if (hasNewWork()) return;
         publishSnapshot(p, buildPageSnapshot(p, false));
