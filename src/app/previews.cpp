@@ -57,7 +57,7 @@ PluginEvents::PreviewOpener previewOpener(std::function<PreviewCache*()> cache, 
                               : saveStr == "allow" ? ReaderScreen::PreviewSaveMode::Allow
                                                    : ReaderScreen::PreviewSaveMode::None;
         PreviewDoc doc{ev.value.value("url", ""), ev.value.value("html", ""), ev.value.value("title", ""),
-                       ev.value.value("baseUrl", ""), saveMode};
+                       ev.value.value("baseUrl", ""), saveMode, ev.value.value("file", "")};
         PreviewScreen::Deps d;
         d.cache = c;
         PluginHost* h = host();

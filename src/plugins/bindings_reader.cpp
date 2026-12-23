@@ -3,11 +3,17 @@
 // for a url); the screen thread downloads and opens it (ReaderOpen, see host.h) and answers with
 // PluginHost::answerReader, which settles the promise. Waiting for that is free, as waiting for the
 // user's confirmation is.
+#include <filesystem>
+
+#include "core/open_guard.h"
 #include "plugins/plugin_ctx.h"
 #include "plugins/plugin_http.h"
+#include "screens/preview.h"
 
 namespace zk::plugins {
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr size_t kMaxHtmlBytes = 10u << 20;
 constexpr size_t kMaxTitleChars = 300;
@@ -19,9 +25,65 @@ std::string clipped(const std::string& s, size_t chars) {
     return s;
 }
 
+bool resolveReaderFile(JSContext* c, PluginCtx& p, const std::string& rel, fs::path& outFull) {
+    auto outside = [&] {
+        JS_ThrowPlainError(c, "zk.reader.open: \"%s\" is outside the plugin's data folder", rel.c_str());
+        return false;
+    };
+    if (rel.empty()) {
+        JS_ThrowTypeError(c, "zk.reader.open: `file` must be a non-empty relative path");
+        return false;
+    }
+    if (rel.find('\0') != std::string::npos || rel[0] == '/') return outside();
+    fs::path clean;
+    size_t i = 0;
+    while (i <= rel.size()) {
+        size_t j = rel.find('/', i);
+        if (j == std::string::npos) j = rel.size();
+        const std::string seg = rel.substr(i, j - i);
+        if (seg == "..") return outside();
+        if (!seg.empty() && seg != ".") clean /= seg;
+        i = j + 1;
+    }
+    if (clean.empty()) {
+        JS_ThrowTypeError(c, "zk.reader.open: `file` must name a file inside the plugin's data folder");
+        return false;
+    }
+    std::error_code ec;
+    ZK_NOTE_OPEN(p.dataDir);
+    const fs::path base = fs::weakly_canonical(p.dataDir, ec);
+    if (ec) {
+        JS_ThrowPlainError(c, "zk.reader.open: the data folder can't be reached: %s", ec.message().c_str());
+        return false;
+    }
+    const fs::path full = fs::weakly_canonical(base / clean, ec);
+    if (ec) {
+        JS_ThrowPlainError(c, "zk.reader.open: \"%s\" can't be resolved: %s", rel.c_str(), ec.message().c_str());
+        return false;
+    }
+    const fs::path inside = full.lexically_relative(base);
+    if (inside.empty() || inside == "." || *inside.begin() == "..") return outside();
+    if (!fs::is_regular_file(full, ec)) {
+        JS_ThrowPlainError(c, "zk.reader.open: \"%s\" doesn't exist (or isn't a file)", rel.c_str());
+        return false;
+    }
+    const auto size = fs::file_size(full, ec);
+    if (ec) {
+        JS_ThrowPlainError(c, "zk.reader.open: \"%s\" can't be read: %s", rel.c_str(), ec.message().c_str());
+        return false;
+    }
+    if (size > PreviewCache::kMaxDownloadBytes) {
+        JS_ThrowRangeError(c, "zk.reader.open: \"%s\" is over 50 MB", rel.c_str());
+        return false;
+    }
+    outFull = full;
+    return true;
+}
+
 JSValue jsReaderOpen(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
     PluginCtx& p = ctxOf(c);
-    constexpr const char* kShape = "zk.reader.open: expected { url, title? } or { html, title, baseUrl? }";
+    constexpr const char* kShape =
+        "zk.reader.open: expected { url, title? }, { html, title, baseUrl? }, or { file, title? }";
     std::string raw;
     if (argc > 0) {
         size_t len = 0;
@@ -33,7 +95,8 @@ JSValue jsReaderOpen(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
     const auto doc = nlohmann::json::parse(raw, nullptr, false);
     if (!doc.is_object()) return JS_ThrowTypeError(c, "%s", kShape);
     for (auto it = doc.begin(); it != doc.end(); ++it)
-        if (it.key() != "url" && it.key() != "html" && it.key() != "title" && it.key() != "baseUrl" && it.key() != "save")
+        if (it.key() != "url" && it.key() != "html" && it.key() != "file" && it.key() != "title" &&
+            it.key() != "baseUrl" && it.key() != "save")
             return JS_ThrowTypeError(c, "zk.reader.open: unknown field \"%s\"", it.key().c_str());
     const auto str = [&](const char* k) -> const nlohmann::json* {
         auto it = doc.find(k);
@@ -41,6 +104,7 @@ JSValue jsReaderOpen(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
     };
     const auto* url = str("url");
     const auto* html = str("html");
+    const auto* file = str("file");
     const auto* title = str("title");
     const auto* base = str("baseUrl");
     std::string saveMode;
@@ -53,8 +117,9 @@ JSValue jsReaderOpen(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
             return JS_ThrowTypeError(c, "zk.reader.open: `save` must be a boolean or \"prompt\"");
         }
     }
-    if ((!url) == (!html) || (url && !url->is_string()) || (html && !html->is_string()) || (title && !title->is_string()) ||
-        (base && (!base->is_string() || url)))
+    const int sources = (url ? 1 : 0) + (html ? 1 : 0) + (file ? 1 : 0);
+    if (sources != 1 || (url && !url->is_string()) || (html && !html->is_string()) || (file && !file->is_string()) ||
+        (title && !title->is_string()) || (base && (!base->is_string() || !html)))
         return JS_ThrowTypeError(c, "%s", kShape);
     const std::string shownTitle = title ? clipped(oneLine(title->get<std::string>()), kMaxTitleChars) : "";
     nlohmann::json out = nlohmann::json::object();
@@ -77,6 +142,11 @@ JSValue jsReaderOpen(JSContext* c, JSValueConst, int argc, JSValueConst* argv) {
             return JS_ThrowPlainError(c, "%s", m.c_str());
         }
         out["url"] = u;
+        if (!shownTitle.empty()) out["title"] = shownTitle;
+    } else if (file) {
+        fs::path full;
+        if (!resolveReaderFile(c, p, file->get<std::string>(), full)) return JS_EXCEPTION;
+        out["file"] = full.string();
         if (!shownTitle.empty()) out["title"] = shownTitle;
     } else {
         out["html"] = html->get<std::string>();

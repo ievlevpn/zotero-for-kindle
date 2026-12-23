@@ -44,6 +44,7 @@ public:
 
     static std::string keyForUrl(const std::string& url);
     static std::string keyForHtml(const std::string& html);
+    static std::string keyForFile(const std::string& path, int64_t mtimeNs, uint64_t size);
 
     // The cached document (its file still there), marked as just read; nullopt if none.
     std::optional<PreviewEntry> find(const std::string& key);

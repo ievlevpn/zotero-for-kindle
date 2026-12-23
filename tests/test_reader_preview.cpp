@@ -119,7 +119,7 @@ TEST_CASE("reader preview: zk.reader.open only answers the user; it needs https 
     h.host->screenEvent(s, {{"kind", "tap"}, {"id", "untitled"}});
     CHECK(h.nextText() == "TypeError: zk.reader.open: an html document needs a `title`");
     h.host->screenEvent(s, {{"kind", "tap"}, {"id", "neither"}});
-    CHECK(h.nextText() == "TypeError: zk.reader.open: expected { url, title? } or { html, title, baseUrl? }");
+    CHECK(h.nextText() == "TypeError: zk.reader.open: expected { url, title? }, { html, title, baseUrl? }, or { file, title? }");
     CHECK_FALSE(h.next(Kind::ReaderOpen, 100));  // none of them reached the screen
 }
 
@@ -631,4 +631,106 @@ TEST_CASE("reader preview mode: Gazette/HTML font, size, margins, and spacing pe
     CHECK(second->layout().sizePt == doctest::Approx(13.5));
     CHECK(second->layout().lineSpacingPct == 150);
     CHECK(second->layout().marginLevel == 2);
+}
+
+TEST_CASE("reader preview: zk.reader.open({ file }) opens a local PDF inside data/ and rejects escapes") {
+    const char* js = R"JS(
+let said = "ready";
+const docs = {
+  ok: { file: "pdfs/note.pdf", title: "Local Note", save: true },
+  missing: { file: "pdfs/nope.pdf", title: "Missing" },
+  escape: { file: "../outside.pdf", title: "Escape" },
+  abs: { file: "/etc/passwd", title: "Abs" },
+};
+const tryOpen = (doc) => {
+  try {
+    zk.reader.open(doc).then(() => { said = "opened"; zk.ui.refresh(); }, (e) => { said = "rejected: " + e.message; zk.ui.refresh(); });
+    return "asked";
+  } catch (e) {
+    return e.name + ": " + e.message;
+  }
+};
+zk.screen("main", {
+  title: "Local",
+  render: () => zk.ui.column([zk.ui.text(said)]),
+  onEvent: (e) => { if (e.kind === "tap") said = tryOpen(docs[e.id]); },
+});
+)JS";
+    Host h(js, {});  // no net permission needed for local data/ files
+    const auto dataPdf = std::filesystem::path(h.fp.path("p/data/pdfs/note.pdf"));
+    std::filesystem::create_directories(dataPdf.parent_path());
+    {
+        std::ofstream out(dataPdf, std::ios::binary);
+        out << "%PDF-1.4\n%%EOF\n";
+    }
+
+    const uint64_t s = h.host->openScreen("p", "main");
+    CHECK(h.nextText() == "ready");
+
+    h.host->screenEvent(s, {{"kind", "tap"}, {"id", "escape"}});
+    CHECK(h.nextText().find("outside the plugin's data folder") != std::string::npos);
+
+    h.host->screenEvent(s, {{"kind", "tap"}, {"id", "abs"}});
+    CHECK(h.nextText().find("outside the plugin's data folder") != std::string::npos);
+
+    h.host->screenEvent(s, {{"kind", "tap"}, {"id", "missing"}});
+    CHECK(h.nextText().find("doesn't exist") != std::string::npos);
+
+    h.host->screenEvent(s, {{"kind", "tap"}, {"id", "ok"}});
+    auto open = h.next(Kind::ReaderOpen);
+    REQUIRE(open);
+    CHECK(open->value["title"] == "Local Note");
+    CHECK(open->value["save"] == "allow");
+    CHECK(std::filesystem::weakly_canonical(open->value["file"].get<std::string>()) == std::filesystem::weakly_canonical(dataPdf));
+    h.host->answerReader(open->requestId, "");
+    CHECK(h.nextText() == "asked");
+    CHECK(h.nextText() == "opened");
+
+    // Verify PreviewScreen::show caches local PDF without removing the original data/ file,
+    // and preserves reading position across reopens.
+    Db db{Db::open(":memory:")};
+    Library lib{db};
+    FakeNav nav{lib};
+    int64_t now = 1000;
+    const auto cacheDir = std::filesystem::path(h.fp.path("preview-cache"));
+    PreviewCache cache(cacheDir.string(), [&] { return now += 10; });
+
+    PreviewEntry openedEntry;
+    int readerOpens = 0;
+    auto makeDeps = [&](std::string* errOut) {
+        PreviewScreen::Deps d;
+        d.cache = &cache;
+        d.makeReader = [&](const PreviewEntry& e) {
+            openedEntry = e;
+            readerOpens++;
+            ItemRow row;
+            row.title = e.title;
+            row.attachmentKey = "preview:" + e.key;
+            row.badge = "PDF";
+            return std::make_unique<ReaderScreen>(
+                row, e.file, DocType::Pdf,
+                [] { return std::make_unique<RenderWorker>([](DocType) { return std::unique_ptr<DocumentEngine>(std::make_unique<FakeEngine>()); }); },
+                6);
+        };
+        d.answer = [errOut](const std::string& e) { *errOut = e; };
+        return d;
+    };
+
+    std::string err1 = "unset";
+    PreviewDoc pdoc;
+    pdoc.file = dataPdf.string();
+    pdoc.title = "Local Note";
+    pdoc.saveMode = ReaderScreen::PreviewSaveMode::Allow;
+    PreviewScreen::show(pdoc, makeDeps(&err1), nav);
+    CHECK(err1.empty());
+    CHECK(readerOpens == 1);
+    CHECK(openedEntry.type == PreviewType::Pdf);
+    CHECK(std::filesystem::exists(dataPdf));  // original plugin file untouched!
+
+    cache.savePosition(openedEntry.key, "page:7");
+    std::string err2 = "unset";
+    PreviewScreen::show(pdoc, makeDeps(&err2), nav);
+    CHECK(err2.empty());
+    CHECK(readerOpens == 2);
+    CHECK(openedEntry.position == "page:7");
 }

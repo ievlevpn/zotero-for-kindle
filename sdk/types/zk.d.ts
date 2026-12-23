@@ -2007,6 +2007,9 @@ declare namespace zk {
      * - `html`: a page the plugin already has (an article it extracted), opened like a saved web
      *   page. No scripts run; images aren't fetched (`data:` URLs show). `baseUrl` resolves its
      *   relative links.
+     * - `file`: a PDF, EPUB or HTML file inside the plugin's own `data/` folder (relative path, as
+     *   in {@link zk.files}, at most 50 MB, no network permission needed). Opened offline at once
+     *   with its reading place remembered while unchanged. Needs app 0.18.28.
      * - `save`: `true` enables temporary highlighting/notes in Preview, adds a **Save** button to
      *   the reader menu, and asks *Save or Discard?* on Back when annotations exist; `"prompt"`
      *   always asks *Save or Discard?* on Back. The screen's `reader` close event then carries
@@ -2026,11 +2029,14 @@ declare namespace zk {
      * @example
      * if (e.kind === "tap" && e.id === "card") await zk.reader.open({ url: `https://arxiv.org/pdf/${card.arxiv}`, title: card.title, save: "prompt" });
      * @example
+     * await zk.reader.open({ file: "pdfs/notes.pdf", title: "Lecture Notes", save: true });
+     * @example
      * await zk.reader.open({ html: article, title: card.title, baseUrl: card.link, save: true });
      */
     function open(
       doc:
         | { url: string; title?: string; save?: boolean | "prompt" }
+        | { file: string; title?: string; save?: boolean | "prompt" }
         | { html: string; title: string; baseUrl?: string; save?: boolean | "prompt" },
     ): Promise<void>;
   }

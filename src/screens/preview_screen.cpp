@@ -75,10 +75,19 @@ std::string firstBytes(const std::string& path, size_t n) {
     return s;
 }
 
+std::string fallbackTitle(const PreviewDoc& doc) {
+    if (!doc.title.empty()) return doc.title;
+    if (!doc.file.empty()) {
+        const std::string name = fs::path(doc.file).filename().string();
+        if (!name.empty()) return name;
+    }
+    return titleFromUrl(doc.url);
+}
+
 }  // namespace
 
 PreviewScreen::PreviewScreen(PreviewDoc doc, Deps deps) : doc_(std::move(doc)), deps_(std::move(deps)) {
-    title_ = !doc_.title.empty() ? doc_.title : titleFromUrl(doc_.url);
+    title_ = fallbackTitle(doc_);
 }
 
 PreviewScreen::~PreviewScreen() {
@@ -102,6 +111,53 @@ void PreviewScreen::tell(const std::string& error) {
 std::optional<PreviewEntry> PreviewScreen::ready(const PreviewDoc& doc, PreviewCache& cache, const std::string& title,
                                                  std::string* error) {
     if (!doc.url.empty()) return cache.find(PreviewCache::keyForUrl(doc.url));  // read before: no download, its place kept
+    if (!doc.file.empty()) {
+        std::error_code ec;
+        if (!fs::is_regular_file(doc.file, ec)) {
+            *error = "The file couldn't be found";
+            return std::nullopt;
+        }
+        const uint64_t size = fs::file_size(doc.file, ec);
+        if (ec) {
+            *error = "Couldn't read the file";
+            return std::nullopt;
+        }
+        if (size > PreviewCache::kMaxDownloadBytes) {
+            *error = "The file is over 50 MB";
+            return std::nullopt;
+        }
+        const auto wt = fs::last_write_time(doc.file, ec);
+        const int64_t mtimeNs = ec ? 0 : std::chrono::duration_cast<std::chrono::nanoseconds>(wt.time_since_epoch()).count();
+        const std::string key = PreviewCache::keyForFile(doc.file, mtimeNs, size);
+        if (auto e = cache.find(key)) return e;
+        const PreviewType type = sniffPreviewType("", firstBytes(doc.file, 1024));
+        if (type == PreviewType::Unknown) {
+            *error = "This isn't a PDF, EPUB or web page";
+            return std::nullopt;
+        }
+        const std::string part = cache.partPath(key);
+        if (type == PreviewType::Html) {
+            std::ostringstream ss;
+            ss << std::ifstream(doc.file, std::ios::binary).rdbuf();
+            std::ofstream out(part, std::ios::binary | std::ios::trunc);
+            out << previewHtmlPage(ss.str(), title, "");
+            if (!out) {
+                fs::remove(part, ec);
+                *error = "Couldn't write the page";
+                return std::nullopt;
+            }
+        } else {
+            fs::copy_file(doc.file, part, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                fs::remove(part, ec);
+                *error = "Couldn't open the file: " + ec.message();
+                return std::nullopt;
+            }
+        }
+        auto added = cache.add(key, part, type, title, error);
+        if (!added) fs::remove(part, ec);
+        return added;
+    }
     // A page the plugin has: written out, and opened like a web snapshot.
     const std::string key = PreviewCache::keyForHtml(doc.html);
     if (auto e = cache.find(key)) return e;
@@ -135,7 +191,7 @@ std::unique_ptr<ReaderScreen> PreviewScreen::reader(const PreviewEntry& e, const
 }
 
 void PreviewScreen::show(PreviewDoc doc, Deps deps, Nav& nav) {
-    const std::string title = !doc.title.empty() ? doc.title : titleFromUrl(doc.url);
+    const std::string title = fallbackTitle(doc);
     std::string error;
     if (auto e = ready(doc, *deps.cache, title, &error)) {
         if (auto r = reader(*e, doc, deps)) {

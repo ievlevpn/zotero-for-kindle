@@ -160,6 +160,9 @@ PreviewCache::PreviewCache(std::string dir, std::function<int64_t()> clock) : di
 
 std::string PreviewCache::keyForUrl(const std::string& url) { return "u" + md5Hex(url); }
 std::string PreviewCache::keyForHtml(const std::string& html) { return "h" + md5Hex(html); }
+std::string PreviewCache::keyForFile(const std::string& path, int64_t mtimeNs, uint64_t size) {
+    return "f" + md5Hex(path + "\n" + std::to_string(mtimeNs) + "\n" + std::to_string(size));
+}
 
 std::string PreviewCache::partPath(const std::string& key) {
     std::error_code ec;

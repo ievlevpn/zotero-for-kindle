@@ -27,6 +27,7 @@ struct PreviewDoc {
     std::string html;  // or the page itself
     std::string title, baseUrl;
     ReaderScreen::PreviewSaveMode saveMode = ReaderScreen::PreviewSaveMode::None;
+    std::string file;  // or a local PDF/EPUB/HTML file inside the plugin's data folder
 };
 
 class PreviewScreen final : public Screen {
