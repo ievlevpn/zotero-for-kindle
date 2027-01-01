@@ -122,3 +122,37 @@ TEST_CASE("config: saving creates the private directory with mode 0700") {
     REQUIRE(::stat(dir.c_str(), &st) == 0);
     CHECK((st.st_mode & 0777) == 0700);
 }
+
+TEST_CASE("config: WebDAV TLS options round-trip through JSON, dropped import, and env file") {
+    TempDir dir;
+    Config c = sample();
+    c.webdavCaBundle = "/mnt/us/zotero/webdav-ca.pem";
+    c.webdavPinnedPubkey = "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    REQUIRE(saveConfig(dir.path.string(), c));
+    auto loaded = loadConfig(dir.path.string());
+    REQUIRE(loaded);
+    CHECK(loaded->webdavCaBundle == "/mnt/us/zotero/webdav-ca.pem");
+    CHECK(loaded->webdavPinnedPubkey == "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+
+    TempDir drop, priv;
+    const fs::path dropped = drop.path / "config.json";
+    write(dropped, R"({"apiKey":"abcdefghijklmnopqrstuvwx","webdavUrl":"https://203.0.113.10:8443/zotero/",)"
+                   R"("webdavCaBundle":"  /mnt/us/zotero/ca.pem  ","webdavPinnedPubkey":" sha256//abc= \n"})");
+    REQUIRE(importDroppedConfig(dropped.string(), priv.path.string()));
+    auto imp = loadConfig(priv.path.string());
+    REQUIRE(imp);
+    CHECK(imp->webdavCaBundle == "/mnt/us/zotero/ca.pem");
+    CHECK(imp->webdavPinnedPubkey == "sha256//abc=");
+
+    const fs::path env = dir.path / "tls.env";
+    write(env,
+          "ZK_ZOTERO_USER_ID=7654321\n"
+          "ZK_ZOTERO_API_KEY=abcdefghijklmnopqrstuvwx\n"
+          "ZK_WEBDAV_URL=https://203.0.113.10:8443/zotero/\n"
+          "ZK_WEBDAV_CA_BUNDLE=/tmp/my-ca.pem\n"
+          "ZK_WEBDAV_PINNED_PUBKEY='sha256//xyz='\n");
+    auto fromEnv = configFromEnvFile(env.string());
+    REQUIRE(fromEnv);
+    CHECK(fromEnv->webdavCaBundle == "/tmp/my-ca.pem");
+    CHECK(fromEnv->webdavPinnedPubkey == "sha256//xyz=");
+}

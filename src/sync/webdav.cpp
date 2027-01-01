@@ -47,6 +47,12 @@ void setError(UserError* err, UserError e) {
     if (err) *err = std::move(e);
 }
 
+std::string trimTls(const std::string& s) {
+    const size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+}
+
 }  // namespace
 
 std::string localFileName(const AttachmentRecord& a) {
@@ -83,9 +89,9 @@ std::string md5OfFile(const std::string& path) {
     return hex;
 }
 
-WebDav::WebDav(Http& http, std::string baseUrl, std::string user, std::string password)
+WebDav::WebDav(Http& http, std::string baseUrl, std::string user, std::string password, WebDavTls tls)
     : http_(http), base_(std::move(baseUrl)), user_(std::move(user)), password_(std::move(password)), host_(hostOf(base_)),
-      freeSpace_(statvfsFree) {
+      tls_{trimTls(tls.caBundle), trimTls(tls.pinnedPubkey)}, freeSpace_(statvfsFree) {
     if (base_.empty()) return;
     if (base_.back() != '/') base_ += '/';
     // Zotero desktop takes the server's address and adds zotero/ itself; accept that address too.
@@ -99,6 +105,9 @@ HttpRequest WebDav::get(const std::string& name) const {
     req.url = base_ + name;
     req.user = user_;
     req.password = password_;
+    req.caBundle = tls_.caBundle;
+    req.pinnedPubkey = tls_.pinnedPubkey;
+    if (!tls_.pinnedPubkey.empty() && isIpLiteral(host_)) req.verifyHost = false;
     if (isTailnetHost(host_)) req.connectTimeoutS = 5;  // so "Tailscale isn't running" comes quickly
     return req;
 }

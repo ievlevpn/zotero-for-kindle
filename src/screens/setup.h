@@ -99,6 +99,9 @@ private:
 
     TextField fields_[kFields];
     int64_t initialUserId_ = 0;
+    std::string initialWebdavUrl_;
+    std::string initialWebdavCaBundle_;
+    std::string initialWebdavPinnedPubkey_;
     bool imported_ = false;
     std::string configDir_;
     Checker checker_;

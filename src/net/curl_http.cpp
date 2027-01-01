@@ -166,7 +166,21 @@ HttpResponse CurlHttp::send(const HttpRequest& req) {
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, onHeader);
     curl_easy_setopt(h, CURLOPT_HEADERDATA, &resp);
-    if (!caBundle_.empty()) curl_easy_setopt(h, CURLOPT_CAINFO, caBundle_.c_str());
+    const std::string& ca = !req.caBundle.empty() ? req.caBundle : caBundle_;
+    if (!ca.empty()) curl_easy_setopt(h, CURLOPT_CAINFO, ca.c_str());
+    const bool pinSet = !req.pinnedPubkey.empty();
+    if (pinSet) curl_easy_setopt(h, CURLOPT_PINNEDPUBLICKEY, req.pinnedPubkey.c_str());
+    // When the caller explicitly configures custom TLS verification (CA bundle or public-key pin),
+    // never allow a typo'd http:// URL to silently skip TLS and send credentials in cleartext.
+    if (!req.caBundle.empty() || pinSet) curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "https");
+    // Hostname verification may only be skipped when a public-key pin is also active and the URL
+    // targets an IP literal (IP-direct TLS). Peer chain verification (CURLOPT_SSL_VERIFYPEER)
+    // always stays enabled, and redirects are disabled so relaxed host matching can never follow
+    // a redirect elsewhere.
+    if (!req.verifyHost && pinSet && isIpLiteral(hostOf(req.url))) {
+        curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
+    }
     SocketGate gate{&req, &resp};
     if (req.allowAddress) {
         curl_easy_setopt(h, CURLOPT_OPENSOCKETFUNCTION, onOpenSocket);

@@ -110,6 +110,13 @@
         <input id="webdavUser" autocomplete="username">
         <label for="webdavPassword">WebDAV password</label>
         <input id="webdavPassword" type="password" autocomplete="current-password">
+        <details>
+          <summary>Custom TLS / IP-direct WebDAV (optional)</summary>
+          <label for="webdavCaBundle">Custom CA bundle path on Kindle</label>
+          <input id="webdavCaBundle" class="mono" placeholder="/mnt/us/zotero/webdav-ca.pem" autocomplete="off" spellcheck="false">
+          <label for="webdavPinnedPubkey">Pinned public key</label>
+          <input id="webdavPinnedPubkey" class="mono" placeholder="sha256//..." autocomplete="off" spellcheck="false">
+        </details>
       </details>
 
       <button class="btn full" style="margin-top:16px" type="submit">Download config.json</button>
@@ -127,10 +134,14 @@ document.getElementById("cfg-form").addEventListener("submit", (e) => {
   const durl = document.getElementById("webdavUrl").value.trim();
   const duser = document.getElementById("webdavUser").value.trim();
   const dpass = document.getElementById("webdavPassword").value;
+  const dca = document.getElementById("webdavCaBundle").value.trim();
+  const dpin = document.getElementById("webdavPinnedPubkey").value.trim();
   if (durl) {
     obj.webdavUrl = durl;
     if (duser) obj.webdavUser = duser;
     if (dpass) obj.webdavPassword = dpass;
+    if (dca) obj.webdavCaBundle = dca;
+    if (dpin) obj.webdavPinnedPubkey = dpin;
   }
   const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], { type: "application/json" });
   const a = document.createElement("a");

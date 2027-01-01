@@ -61,6 +61,18 @@ Leave out the three `webdav` lines if you use Zotero storage. `userId` is option
 }
 ```
 
+For self-hosted WebDAV servers with a private CA or IP-direct TLS (where SNI is blocked), two optional fields are
+also supported in `config.json` (and under *Custom TLS / IP-direct WebDAV* on the pairing page). They apply only to
+WebDAV requests; `api.zotero.org` verification is never changed:
+
+- `"webdavCaBundle"`: path on the Kindle to a PEM CA bundle or self-signed certificate (for example
+  `"/mnt/us/zotero/webdav-ca.pem"`). Files placed directly in `zotero/` survive app updates.
+- `"webdavPinnedPubkey"`: public key pin in libcurl format, e.g. `"sha256//<base64>"` (semicolon-separated hashes
+  are accepted for key rotation). When `webdavUrl` uses an IP address literal, hostname/CN matching is skipped while
+  certificate chain verification and public-key pinning remain enforced. To compute the pin from a certificate:
+  `openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64`
+  and prefix the result with `sha256//`.
+
 The app reads it at the next start and stores it in a protected place inside the Kindle's system storage. It then
 deletes the file from the USB drive.
 

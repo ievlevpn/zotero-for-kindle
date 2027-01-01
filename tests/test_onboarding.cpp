@@ -239,7 +239,7 @@ TEST_CASE("pair server: serves setup wizard and decrypts QR and 6-char code subm
     auto [stOk, respOk] = httpRequest(
         srv.port(), "POST", "/submit",
         makeEncryptedBody("qr", qrKey,
-                          R"({"apiKey":"goodkey123","webdavUrl":"https://dav.example.org/","webdavUser":"u","webdavPassword":"p"})"));
+                          R"({"apiKey":"goodkey123","webdavUrl":"https://dav.example.org/","webdavUser":"u","webdavPassword":"p","webdavCaBundle":" /mnt/us/zotero/ca.pem ","webdavPinnedPubkey":" sha256//pin= "})"));
     CHECK(stOk == 200);
     CHECK(respOk.find("\"ok\":true") != std::string::npos);
     CHECK(respOk.find("pavel") != std::string::npos);
@@ -250,6 +250,8 @@ TEST_CASE("pair server: serves setup wizard and decrypts QR and 6-char code subm
     CHECK(res->config.userId == 777);
     CHECK(res->config.apiKey == "goodkey123");
     CHECK(res->config.webdavUrl == "https://dav.example.org/");
+    CHECK(res->config.webdavCaBundle == "/mnt/us/zotero/ca.pem");
+    CHECK(res->config.webdavPinnedPubkey == "sha256//pin=");
     CHECK(res->accountName == "pavel");
     srv.stop();
 }

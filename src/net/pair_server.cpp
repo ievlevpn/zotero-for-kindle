@@ -517,6 +517,10 @@ std::string PairServer::handleSubmit(const std::string& body, int& statusOut) {
     cfg.webdavUrl = trim(pj.value("webdavUrl", std::string{}));
     cfg.webdavUser = trim(pj.value("webdavUser", std::string{}));
     cfg.webdavPassword = pj.value("webdavPassword", std::string{});
+    if (!cfg.webdavUrl.empty()) {
+        cfg.webdavCaBundle = trim(pj.value("webdavCaBundle", std::string{}));
+        cfg.webdavPinnedPubkey = trim(pj.value("webdavPinnedPubkey", std::string{}));
+    }
     if (cfg.apiKey.empty()) {
         statusOut = 400;
         return R"({"ok":false,"error":"Paste your Zotero API key first."})";
@@ -610,6 +614,13 @@ button.primary:disabled{opacity:.5;cursor:default}
     <input id="duser" autocomplete="username">
     <label for="dpass">WebDAV password</label>
     <input id="dpass" type="password" autocomplete="current-password">
+    <details id="dav-tls">
+      <summary>Custom TLS / IP-direct WebDAV (optional)</summary>
+      <label for="dca">Custom CA bundle path on Kindle</label>
+      <input id="dca" class="mono" placeholder="/mnt/us/zotero/webdav-ca.pem" autocomplete="off" spellcheck="false">
+      <label for="dpin">Pinned public key</label>
+      <input id="dpin" class="mono" placeholder="sha256//..." autocomplete="off" spellcheck="false">
+    </details>
   </details>
   <button class="primary" id="btn" type="submit">Connect Kindle</button>
   <div id="msg" class="msg"></div>
@@ -711,7 +722,9 @@ document.getElementById("f").addEventListener("submit",async e=>{
     apiKey,
     webdavUrl:document.getElementById("durl").value.trim(),
     webdavUser:document.getElementById("duser").value.trim(),
-    webdavPassword:document.getElementById("dpass").value
+    webdavPassword:document.getElementById("dpass").value,
+    webdavCaBundle:document.getElementById("dca").value.trim(),
+    webdavPinnedPubkey:document.getElementById("dpin").value.trim()
   });
   const nonce=new Uint8Array(12);
   crypto.getRandomValues(nonce);

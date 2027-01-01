@@ -1,5 +1,6 @@
 #include "net/errors.h"
 
+#include <arpa/inet.h>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -13,6 +14,8 @@ constexpr int kCurlCouldntResolveHost = 6;
 constexpr int kCurlCouldntConnect = 7;
 constexpr int kCurlOperationTimedOut = 28;
 constexpr int kCurlPeerFailedVerification = 60;
+constexpr int kCurlSslCacertBadFile = 77;
+constexpr int kCurlSslPinnedPubkeyNotMatch = 90;
 constexpr int kBlockedByGuard = -1;
 
 bool endsWith(const std::string& s, const std::string& suffix) {
@@ -56,6 +59,17 @@ bool isTailnetHost(const std::string& host) {
     return false;
 }
 
+bool isIpLiteral(const std::string& host) {
+    if (host.empty()) return false;
+    struct in_addr v4 {};
+    if (::inet_pton(AF_INET, host.c_str(), &v4) == 1) return true;
+    std::string inner = host;
+    if (inner.size() >= 2 && inner.front() == '[' && inner.back() == ']')
+        inner = inner.substr(1, inner.size() - 2);
+    struct in6_addr v6 {};
+    return ::inet_pton(AF_INET6, inner.c_str(), &v6) == 1;
+}
+
 std::string hostOf(const std::string& url) {
     size_t start = url.find("://");
     start = start == std::string::npos ? 0 : start + 3;
@@ -92,6 +106,10 @@ UserError classify(const HttpResponse& r, const NetState& net, const std::string
             case kCurlOperationTimedOut: return make(ErrorKind::HostNotAnswering, host + " isn't answering.", details);
             case kCurlPeerFailedVerification:
                 return make(ErrorKind::Certificate, "Certificate problem with " + host + ".", details);
+            case kCurlSslCacertBadFile:
+                return make(ErrorKind::Certificate, "Can't read the CA certificate file for " + host + ".", details);
+            case kCurlSslPinnedPubkeyNotMatch:
+                return make(ErrorKind::Certificate, "Public key of " + host + " doesn't match the pinned key.", details);
             default: return make(ErrorKind::Other, "Something went wrong talking to " + host + ".", details);
         }
     }

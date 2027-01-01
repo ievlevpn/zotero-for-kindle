@@ -54,7 +54,7 @@ UserError checkAccount(Http& http, Config& c, std::string* name) {
                 "This API key belongs to another Zotero user (ID " + std::to_string(key->userId) + ").", "userID mismatch"};
     if (c.userId <= 0) c.userId = key->userId;
     if (!c.webdavUrl.empty()) {
-        WebDav dav(http, c.webdavUrl, c.webdavUser, c.webdavPassword);
+        WebDav dav(http, c.webdavUrl, c.webdavUser, c.webdavPassword, WebDavTls{c.webdavCaBundle, c.webdavPinnedPubkey});
         if (!dav.check(&err)) return err;
     } else if (!key->canReadFiles) {  // books come from Zotero storage
         return {ErrorKind::ApiKeyRejected,
@@ -82,7 +82,9 @@ UserError checkKeyOwner(Http& http, const Config& c) {
 
 SetupScreen::SetupScreen(Config initial, bool imported, std::string configDir, Checker checker, Connected connected,
                          bool canGoBack)
-    : initialUserId_(initial.userId), imported_(imported), configDir_(std::move(configDir)),
+    : initialUserId_(initial.userId), initialWebdavUrl_(initial.webdavUrl),
+      initialWebdavCaBundle_(initial.webdavCaBundle), initialWebdavPinnedPubkey_(initial.webdavPinnedPubkey),
+      imported_(imported), configDir_(std::move(configDir)),
       checker_(std::move(checker)), connected_(std::move(connected)), canGoBack_(canGoBack) {
     fields_[0].setText(initial.apiKey);
     fields_[1].setText(initial.webdavUrl);
@@ -210,6 +212,10 @@ Config SetupScreen::config() const {
         c.webdavUrl = trimStr(fields_[1].text());
         c.webdavUser = trimStr(fields_[2].text());
         c.webdavPassword = fields_[3].text();
+        if (!c.webdavUrl.empty() && hostOf(c.webdavUrl) == hostOf(initialWebdavUrl_)) {
+            c.webdavCaBundle = initialWebdavCaBundle_;
+            c.webdavPinnedPubkey = initialWebdavPinnedPubkey_;
+        }
     }
     return c;
 }

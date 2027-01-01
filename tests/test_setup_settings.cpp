@@ -118,6 +118,55 @@ TEST_CASE("account check: a rejected key, a key without library access, a wrong 
     CHECK(checkAccount(http, keyOnly, &resolvedName).kind == ErrorKind::None);
     CHECK(keyOnly.userId == 42);
     CHECK(resolvedName == "ada");
+
+    // WebDAV custom TLS options apply only to WebDAV PROPFIND, never to api.zotero.org.
+    Config tlsCfg = good();
+    tlsCfg.webdavUrl = "https://203.0.113.10:8443/zotero/";
+    tlsCfg.webdavCaBundle = "/mnt/us/zotero/webdav-ca.pem";
+    tlsCfg.webdavPinnedPubkey = "sha256//pin123=";
+    FakeHttp tlsHttp;
+    tlsHttp.expect("GET", "https://api.zotero.org/keys/current", FakeHttp::ok(kKeyOk));
+    tlsHttp.expect("PROPFIND", "https://203.0.113.10:8443/zotero/", FakeHttp::status(207));
+    CHECK(checkAccount(tlsHttp, tlsCfg).kind == ErrorKind::None);
+    REQUIRE(tlsHttp.sent.size() == 2);
+    CHECK(tlsHttp.sent[0].caBundle.empty());
+    CHECK(tlsHttp.sent[0].pinnedPubkey.empty());
+    CHECK(tlsHttp.sent[0].verifyHost);
+    CHECK(tlsHttp.sent[1].caBundle == "/mnt/us/zotero/webdav-ca.pem");
+    CHECK(tlsHttp.sent[1].pinnedPubkey == "sha256//pin123=");
+    CHECK_FALSE(tlsHttp.sent[1].verifyHost);
+}
+
+TEST_CASE("setup: manual screen preserves imported WebDAV TLS options for the same host and drops them if changed") {
+    TempDir dir;
+    Db db = Db::open(":memory:");
+    Library lib(db);
+    FakeNav nav(lib);
+    Config init = good();
+    init.webdavUrl = "https://203.0.113.10:8443/zotero/";
+    init.webdavCaBundle = "/mnt/us/zotero/ca.pem";
+    init.webdavPinnedPubkey = "sha256//pin=";
+    SetupScreen setup(init, true, dir.path.string(), [](const Config&) { return UserError{}; },
+                      [](const Config&, Nav&) {});
+    CHECK(setup.config().webdavCaBundle == "/mnt/us/zotero/ca.pem");
+    CHECK(setup.config().webdavPinnedPubkey == "sha256//pin=");
+
+    // Editing the WebDAV URL to a different host drops the previous host's TLS overrides.
+    setup.onShow(nav);
+    setup.onGesture(tapAt(setup.fieldRect(1).center()), nav);
+    for (int i = 0; i < 40; ++i) setup.onKey({KeyEvent::Code::Backspace, ""}, nav);
+    for (char ch : std::string("https://other.example.org/zotero/"))
+        setup.onKey({KeyEvent::Code::Text, std::string(1, ch)}, nav);
+    CHECK(setup.config().webdavUrl == "https://other.example.org/zotero/");
+    CHECK(setup.config().webdavCaBundle.empty());
+    CHECK(setup.config().webdavPinnedPubkey.empty());
+
+    // Collapsing WebDAV clears all WebDAV settings including TLS overrides.
+    setup.onGesture(tapAt(setup.webdavToggleRect().center()), nav);
+    CHECK_FALSE(setup.webdavExpanded());
+    CHECK(setup.config().webdavUrl.empty());
+    CHECK(setup.config().webdavCaBundle.empty());
+    CHECK(setup.config().webdavPinnedPubkey.empty());
 }
 
 TEST_CASE("startup: no config means setup; a dropped config is imported and removed") {

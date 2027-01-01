@@ -29,6 +29,12 @@ std::optional<std::string> readFile(const std::string& path) {
     return ss.str();
 }
 
+std::string trim(const std::string& s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+}
+
 std::optional<Config> parse(const std::string& text) {
     auto j = json::parse(text, nullptr, false);
     if (!j.is_object()) return std::nullopt;
@@ -40,14 +46,10 @@ std::optional<Config> parse(const std::string& text) {
     c.webdavUrl = str("webdavUrl");
     c.webdavUser = str("webdavUser");
     c.webdavPassword = str("webdavPassword");
+    c.webdavCaBundle = trim(str("webdavCaBundle"));
+    c.webdavPinnedPubkey = trim(str("webdavPinnedPubkey"));
     if (c.apiKey.empty() || c.userId < 0) return std::nullopt;  // userId can be resolved from /keys/current
     return c;
-}
-
-std::string trim(const std::string& s) {
-    size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return {};
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
 }
 
 }  // namespace
@@ -81,8 +83,10 @@ bool saveConfig(const std::string& dir, const Config& c) {
 }
 
 static bool writeConfigFile(const std::string& dir, const std::string& path, const Config& c) {
-    const json j = {{"userId", c.userId}, {"apiKey", c.apiKey}, {"webdavUrl", c.webdavUrl},
-                    {"webdavUser", c.webdavUser}, {"webdavPassword", c.webdavPassword}};
+    json j = {{"userId", c.userId}, {"apiKey", c.apiKey}, {"webdavUrl", c.webdavUrl},
+              {"webdavUser", c.webdavUser}, {"webdavPassword", c.webdavPassword}};
+    if (!c.webdavCaBundle.empty()) j["webdavCaBundle"] = c.webdavCaBundle;
+    if (!c.webdavPinnedPubkey.empty()) j["webdavPinnedPubkey"] = c.webdavPinnedPubkey;
     const std::string text = j.dump(2) + "\n";
     std::error_code mkec;
     const bool existed = std::filesystem::exists(dir);
@@ -143,6 +147,8 @@ std::optional<Config> configFromEnvFile(const std::string& path) {
         if (key == "ZK_WEBDAV_URL") c.webdavUrl = value;
         else if (key == "ZK_WEBDAV_USER") c.webdavUser = value;
         else if (key == "ZK_WEBDAV_PASSWORD") c.webdavPassword = value;
+        else if (key == "ZK_WEBDAV_CA_BUNDLE") c.webdavCaBundle = trim(value);
+        else if (key == "ZK_WEBDAV_PINNED_PUBKEY") c.webdavPinnedPubkey = trim(value);
         else if (key == "ZK_ZOTERO_USER_ID") c.userId = std::strtoll(value.c_str(), nullptr, 10);
         else if (key == "ZK_ZOTERO_API_KEY") c.apiKey = value;
     }

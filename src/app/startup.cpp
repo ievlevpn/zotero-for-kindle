@@ -110,7 +110,8 @@ Startup::Dropped takeDropped(const Paths& p, Startup& s) {
 
 bool sameConfig(const Config& a, const Config& b) {
     return a.userId == b.userId && a.apiKey == b.apiKey && a.webdavUrl == b.webdavUrl && a.webdavUser == b.webdavUser &&
-           a.webdavPassword == b.webdavPassword;
+           a.webdavPassword == b.webdavPassword && a.webdavCaBundle == b.webdavCaBundle &&
+           a.webdavPinnedPubkey == b.webdavPinnedPubkey;
 }
 
 }  // namespace

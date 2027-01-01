@@ -37,6 +37,9 @@ std::string rateLimitMessage(int64_t untilWallMs);
 // *.ts.net names and Tailscale's 100.64.0.0/10 addresses.
 bool isTailnetHost(const std::string& host);
 
+// IPv4 literal ("203.0.113.10") or IPv6 literal ("[::1]" or "::1").
+bool isIpLiteral(const std::string& host);
+
 // The host part of a URL: "https://a.b:8443/x" -> "a.b".
 std::string hostOf(const std::string& url);
 

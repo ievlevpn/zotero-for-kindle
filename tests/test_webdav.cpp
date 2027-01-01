@@ -217,3 +217,59 @@ TEST_CASE("webdav: the address as Zotero desktop takes it gets its zotero/ folde
         CHECK(err.kind == ErrorKind::NotOnServer);
     }
 }
+
+TEST_CASE("webdav: TLS options scope to WebDAV requests and only skip verifyHost for IP literals with a pin") {
+    // Domain host with CA + pin: verifyHost stays true.
+    {
+        FakeHttp http;
+        WebDav dav{http, "https://dav.example.com/zotero/", "u", "p",
+                   WebDavTls{"/mnt/us/zotero/ca.pem", "sha256//pin123="}};
+        http.expect("PROPFIND", "https://dav.example.com/zotero/", FakeHttp::status(207));
+        UserError err;
+        REQUIRE(dav.check(&err));
+        REQUIRE(http.sent.size() == 1);
+        CHECK(http.sent[0].caBundle == "/mnt/us/zotero/ca.pem");
+        CHECK(http.sent[0].pinnedPubkey == "sha256//pin123=");
+        CHECK(http.sent[0].verifyHost);
+    }
+    // IPv4 literal with pin: verifyHost is false on PROPFIND and GET.
+    {
+        FakeHttp http;
+        WebDav dav{http, "https://203.0.113.10:8443/zotero/", "u", "p",
+                   WebDavTls{"", "sha256//pin123="}};
+        http.expect("PROPFIND", "https://203.0.113.10:8443/zotero/", FakeHttp::status(207));
+        http.expect("GET", "https://203.0.113.10:8443/zotero/ABCD1234.prop", FakeHttp::status(404));
+        UserError err;
+        REQUIRE(dav.check(&err));
+        CHECK_FALSE(dav.prop("ABCD1234", &err));
+        REQUIRE(http.sent.size() == 2);
+        for (const auto& r : http.sent) {
+            CHECK(r.caBundle.empty());
+            CHECK(r.pinnedPubkey == "sha256//pin123=");
+            CHECK_FALSE(r.verifyHost);
+        }
+    }
+    // IPv6 literal with pin: verifyHost is false.
+    {
+        FakeHttp http;
+        WebDav dav{http, "https://[::1]:8443/zotero/", "u", "p", WebDavTls{"/tmp/ca.pem", "sha256//pin123="}};
+        http.expect("PROPFIND", "https://[::1]:8443/zotero/", FakeHttp::status(207));
+        UserError err;
+        REQUIRE(dav.check(&err));
+        REQUIRE(http.sent.size() == 1);
+        CHECK(http.sent[0].caBundle == "/tmp/ca.pem");
+        CHECK_FALSE(http.sent[0].verifyHost);
+    }
+    // IP literal with CA only (no pin): verifyHost stays true (cert must carry IP SAN).
+    {
+        FakeHttp http;
+        WebDav dav{http, "https://203.0.113.10:8443/zotero/", "u", "p", WebDavTls{"/mnt/us/zotero/ca.pem", ""}};
+        http.expect("PROPFIND", "https://203.0.113.10:8443/zotero/", FakeHttp::status(207));
+        UserError err;
+        REQUIRE(dav.check(&err));
+        REQUIRE(http.sent.size() == 1);
+        CHECK(http.sent[0].caBundle == "/mnt/us/zotero/ca.pem");
+        CHECK(http.sent[0].pinnedPubkey.empty());
+        CHECK(http.sent[0].verifyHost);
+    }
+}

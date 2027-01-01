@@ -47,6 +47,22 @@ TEST_CASE("classify: curl codes for a reachable network") {
     CHECK(classify(curlFail(7), allUp, dav, true).kind == ErrorKind::HostNotAnswering);
     CHECK(classify(curlFail(60), allUp, dav, true).kind == ErrorKind::Certificate);
     CHECK(classify(curlFail(60), allUp, dav, true).message == "Certificate problem with " + dav + ".");
+    CHECK(classify(curlFail(77), allUp, dav, false).kind == ErrorKind::Certificate);
+    CHECK(classify(curlFail(77), allUp, dav, false).message == "Can't read the CA certificate file for " + dav + ".");
+    CHECK(classify(curlFail(90), allUp, dav, false).kind == ErrorKind::Certificate);
+    CHECK(classify(curlFail(90), allUp, dav, false).message == "Public key of " + dav + " doesn't match the pinned key.");
+}
+
+TEST_CASE("isIpLiteral recognises IPv4 and IPv6 literals only") {
+    CHECK(isIpLiteral("203.0.113.10"));
+    CHECK(isIpLiteral("127.0.0.1"));
+    CHECK(isIpLiteral("[::1]"));
+    CHECK(isIpLiteral("::1"));
+    CHECK(isIpLiteral("[2001:db8::1]"));
+    CHECK_FALSE(isIpLiteral(""));
+    CHECK_FALSE(isIpLiteral("dav.example.com"));
+    CHECK_FALSE(isIpLiteral("203.0.113.10.evil.com"));
+    CHECK_FALSE(isIpLiteral("999.0.0.1"));
 }
 
 TEST_CASE("classify: WebDAV HTTP statuses") {

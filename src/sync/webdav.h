@@ -19,9 +19,15 @@ struct PropInfo {
     std::string hash;   // MD5 of the file, hex
 };
 
+struct WebDavTls {
+    std::string caBundle;      // optional custom CA PEM path (CURLOPT_CAINFO)
+    std::string pinnedPubkey;  // optional public key pin (CURLOPT_PINNEDPUBLICKEY, e.g. "sha256//...")
+};
+
 class WebDav final : public FileStore {
 public:
-    WebDav(Http&, std::string baseUrl /* zotero/ added if missing */, std::string user, std::string password);
+    WebDav(Http&, std::string baseUrl /* zotero/ added if missing */, std::string user, std::string password,
+           WebDavTls tls = {});
 
     std::optional<PropInfo> prop(const std::string& key, UserError*);
     // Can we log in and list the folder? (PROPFIND, Depth 0.) For the Setup screen.
@@ -48,6 +54,7 @@ private:
 
     Http& http_;
     std::string base_, user_, password_, host_;
+    WebDavTls tls_;
     std::function<uint64_t(const std::string&)> freeSpace_;
     std::function<void(int64_t, int64_t)> progress_;
 };

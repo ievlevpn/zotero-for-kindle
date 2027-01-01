@@ -14,6 +14,8 @@ struct Paths;
 struct Config {
     int64_t userId = 0;
     std::string apiKey, webdavUrl, webdavUser, webdavPassword;
+    std::string webdavCaBundle;      // optional custom CA PEM path for WebDAV only
+    std::string webdavPinnedPubkey;  // optional curl CURLOPT_PINNEDPUBLICKEY pin for WebDAV only
 };
 
 std::optional<Config> loadConfig(const std::string& dir);

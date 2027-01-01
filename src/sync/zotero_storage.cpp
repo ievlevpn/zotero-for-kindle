@@ -267,7 +267,8 @@ namespace {
 class WebDavAndGroups final : public FileStore {
 public:
     WebDavAndGroups(Http& http, const Config& c)
-        : webdav_(http, c.webdavUrl, c.webdavUser, c.webdavPassword), zotero_(http, c.userId, c.apiKey) {}
+        : webdav_(http, c.webdavUrl, c.webdavUser, c.webdavPassword, WebDavTls{c.webdavCaBundle, c.webdavPinnedPubkey}),
+          zotero_(http, c.userId, c.apiKey) {}
     bool download(const AttachmentRecord& a, const std::string& destDir, UserError* err) override {
         if (a.lib != kMyLibrary) return zotero_.download(a, destDir, err);
         return webdav_.download(a, destDir, err);

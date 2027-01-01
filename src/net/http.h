@@ -37,6 +37,15 @@ struct HttpRequest {
     // no cached one is reused); false refuses it (HttpResponse::addressRefused if none was allowed).
     std::function<bool(const sockaddr*, socklen_t)> allowAddress;
     bool noProxy = false;       // connect directly, whatever the environment's proxy settings
+    // Optional per-request TLS settings (used only by WebDav; never set for api.zotero.org or plugins):
+    // - caBundle: custom CA certificate path (CURLOPT_CAINFO) overriding CurlHttp's default bundle.
+    // - pinnedPubkey: peer public key pin (CURLOPT_PINNEDPUBLICKEY, e.g. "sha256//...").
+    // - verifyHost: when false (enforced only alongside pinnedPubkey on an IP-literal URL), skips
+    //   hostname/CN matching (CURLOPT_SSL_VERIFYHOST = 0) while keeping chain verification
+    //   (CURLOPT_SSL_VERIFYPEER = 1) and public-key pinning active.
+    std::string caBundle;
+    std::string pinnedPubkey;
+    bool verifyHost = true;
     std::function<void(int64_t done, int64_t total)> onProgress;  // download progress (bytes)
     std::shared_ptr<std::atomic<bool>> cancel;                    // set to abort the transfer
 };
